@@ -8,6 +8,8 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-11-28
+
 ### Changed
 - **Reorganized the web dashboard sidebar into a 2-tier hierarchy.** Replaced the 26 flat sidebar entries with 9 top-level domains (`Overview`, `Projects`, `Infrastructure`, `Observe`, `Storage`, `Network`, `Security`, `Access & IAM`, and `System`) with expandable Level-2 sub-menus, contextual in-page section sub-navigation, breadcrumbs, and full backward-compatible redirects for legacy URLs.
 - **Split Security into dedicated sub-pages for Rate limits, Cloudflare, SSL & TLS, and Exposure checks.** Rate limits now have their own full management screen supporting host, path prefix, HTTP methods, burst, IP/header key selection, enable/disable toggles, editing, deletion, and 24-hour block telemetry; Cloudflare Zero Trust is organized into focused tabs (`Account & zones`, `Tunnel & connectors`, `Publish domains`, `Access & SSH`, `Readiness`).
