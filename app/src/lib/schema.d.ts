@@ -3215,6 +3215,262 @@ export interface paths {
         patch: operations["patch_v1_services__id__database"];
         trace?: never;
     };
+    "/api/v1/services/{id}/db/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List database sessions with state, duration, current query and blocking sessions (pg_stat_activity, processlist, or CLIENT LIST) */
+        get: operations["get_v1_services__id__db_activity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}/db/activity/{session}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel the running statement of a session; terminate=true closes the whole session. The session id comes from …/db/activity. Needs write access and, for agent grants, agent_access=read_write */
+        post: operations["post_v1_services__id__db_activity__session__cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}/db/execute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run SQL that changes data or schema (INSERT, UPDATE, DELETE, CREATE INDEX [CONCURRENTLY], ALTER, VACUUM, ANALYZE, …). Several statements separated by ';' run in one transaction when the engine allows it (transactional=true: all or nothing). Needs write access and, for agent grants, agent_access=read_write. DROP, TRUNCATE, ALTER … DROP and DELETE/UPDATE without WHERE return 409 confirmation_required until confirm_destructive=true. Client commands (\d, \!, SOURCE, …), COPY, LOAD DATA and server file access are refused */
+        post: operations["post_v1_services__id__db_execute"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}/db/explain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Show the query plan of one statement. Body: sql (without EXPLAIN); analyze=true runs it and reports real timings (read statements only). Use it to check that a new index is used */
+        post: operations["post_v1_services__id__db_explain"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}/db/insights": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Run health checks and get findings, each with a suggested SQL statement or Redis command: missing, unused, duplicate or invalid indexes, foreign keys without index, tables without primary key, dead rows, long-running or blocked sessions, cache hit ratio, connection and memory limits, failed persistence, slow queries. Review a suggestion, then run it with …/db/execute or …/db/redis/execute */
+        get: operations["get_v1_services__id__db_insights"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}/db/key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one Redis key: type, TTL, memory, length and value (first 64 KiB of a string, or the first `limit` elements). Query: key (required), db (0-15), limit (1-1000, default 200) */
+        get: operations["get_v1_services__id__db_key"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}/db/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Scan Redis keys with type, TTL and memory, without blocking the server. Query: pattern (glob, default *), cursor (start with 0, then pass the returned cursor until it is 0), count (1-1000 per step, default 200), type (string, list, set, zset, hash, stream), db (0-15) */
+        get: operations["get_v1_services__id__db_keys"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}/db/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Database health numbers for Postgres, MySQL, MariaDB or Redis: connections, size, cache hit ratio, throughput counters, memory, uptime. Allowed whatever agent_access is. History for charts: GET /api/v1/metrics?service_id=<id>&metrics=db_connections,db_tps,db_ops_per_sec,db_cache_hit_ratio,db_size_bytes,db_memory_bytes */
+        get: operations["get_v1_services__id__db_overview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}/db/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run one read-only SQL statement (SELECT, WITH, SHOW, EXPLAIN, VALUES, TABLE, DESCRIBE) in a read-only session and get columns and rows (values are text or null). Body: sql; optional max_rows and timeout_secs, capped by the settings. Statements that change anything are refused with write_statement: use …/db/execute */
+        post: operations["post_v1_services__id__db_query"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}/db/redis/execute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run a Redis command that changes data or settings (SET, DEL, EXPIRE, HSET, LPUSH, ZADD, CONFIG SET maxmemory, SLOWLOG RESET, EVAL, …). Needs write access and, for agent grants, agent_access=read_write. FLUSHDB, FLUSHALL, SCRIPT FLUSH and FUNCTION FLUSH/DELETE need confirm_destructive=true */
+        post: operations["post_v1_services__id__db_redis_execute"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}/db/redis/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run one read-only Redis command (GET, MGET, HGETALL, LRANGE, SMEMBERS, ZRANGE, SCAN, TTL, TYPE, INFO, SLOWLOG GET, MEMORY USAGE, CONFIG GET, …). Body: args array (preferred), or a command line; db 0-15. KEYS, MONITOR, SUBSCRIBE, blocking pops, SELECT and MULTI are refused with the alternative to use */
+        post: operations["post_v1_services__id__db_redis_query"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}/db/rows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Browse rows of one table. Query: name (required), schema, limit (default 100, at most max_rows), offset, order_by (column name), order (asc|desc). result.truncated=true means more rows follow; raise offset */
+        get: operations["get_v1_services__id__db_rows"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}/db/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the database console settings of a database service: agent_access (off, read, read_write) is what agent grants (AI agents, the iOS app) may do with its data; max_rows and timeout_secs are the per-query defaults and ceilings */
+        get: operations["get_v1_services__id__db_settings"];
+        /** Change the database console settings (admin): agent_access off|read|read_write, max_rows 1-5000, timeout_secs 1-300. Agent grants may lower agent_access but never raise it */
+        put: operations["put_v1_services__id__db_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}/db/table": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Describe one table: columns (type, nullable, default) and indexes (definition, size, scans). Query: name (required), schema (default public on Postgres; the service database on MySQL/MariaDB) */
+        get: operations["get_v1_services__id__db_table"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}/db/tables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List tables and views of a SQL database with row estimates and sizes */
+        get: operations["get_v1_services__id__db_tables"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/services/{id}/deploy": {
         parameters: {
             query?: never;
@@ -5075,6 +5331,245 @@ export interface components {
             engine: string;
             versions: string[];
         };
+        DbCancelRequest: {
+            /** @description Close the whole session instead of cancelling its current statement. */
+            terminate?: boolean | null;
+        };
+        DbCancelResult: {
+            /** @description The server accepted the request. */
+            ok: boolean;
+            session: string;
+            terminated: boolean;
+        };
+        DbColumn: {
+            comment?: string | null;
+            data_type: string;
+            default_value?: string | null;
+            name: string;
+            nullable: boolean;
+        };
+        DbConsoleSettings: {
+            /**
+             * @description `off`, `read`, or `read_write`: what AI agents and apps signed in with
+             *     an agent grant may do with this database's data.
+             */
+            agent_access: string;
+            /**
+             * Format: int32
+             * @description Default and maximum rows one query returns (1 to 5000).
+             */
+            max_rows: number;
+            /**
+             * Format: int32
+             * @description Default and maximum seconds one statement may run (1 to 300).
+             */
+            timeout_secs: number;
+            /** Format: date-time */
+            updated_at?: string | null;
+        };
+        DbExecuteRequest: {
+            /** @description Required when a statement drops, truncates, or changes every row. */
+            confirm_destructive?: boolean | null;
+            /** Format: int64 */
+            max_rows?: number | null;
+            /** @description One or more statements separated by `;`. */
+            sql: string;
+            /** Format: int64 */
+            timeout_secs?: number | null;
+        };
+        DbExecuteResponse: {
+            /** Format: int64 */
+            elapsed_ms: number;
+            statements: components["schemas"]["DbStatementResult"][];
+            /** @description All statements ran in one transaction (all applied or none). */
+            transactional: boolean;
+        };
+        DbExplainRequest: {
+            /** @description Run it and report real timings. Only allowed for read statements. */
+            analyze?: boolean | null;
+            /** @description The statement to explain. */
+            sql: string;
+        };
+        /** @description Something worth looking at, with how to fix it. */
+        DbFinding: {
+            /** @description `performance`, `indexes`, `maintenance`, `capacity`, `reliability`, or `schema`. */
+            category: string;
+            /** @description Stable machine name of the check, e.g. `unused_index`. */
+            check: string;
+            detail: string;
+            /** @description Table, index, session or setting the finding is about. */
+            object?: string | null;
+            /** @description `critical`, `warning`, or `info`. */
+            severity: string;
+            /**
+             * @description SQL or Redis command that addresses it. Review before running it with
+             *     the execute endpoint.
+             */
+            suggestion?: string | null;
+            title: string;
+        };
+        DbIndex: {
+            definition: string;
+            is_primary: boolean;
+            is_unique: boolean;
+            is_valid: boolean;
+            name: string;
+            /**
+             * Format: int64
+             * @description Index scans since statistics were reset (Postgres).
+             */
+            scans?: number | null;
+            /** Format: int64 */
+            size_bytes?: number | null;
+        };
+        DbInsights: {
+            /** Format: date-time */
+            checked_at: string;
+            engine: string;
+            /** @description Critical first, then warnings, then information. */
+            findings: components["schemas"]["DbFinding"][];
+            /** @description Checks that could not run, with the reason. */
+            skipped: string[];
+            slow_queries?: components["schemas"]["QueryResult"] | null;
+        };
+        DbKey: {
+            key: string;
+            /** Format: int64 */
+            memory_bytes: number;
+            /**
+             * Format: int64
+             * @description Milliseconds to expiry; -1 without expiry.
+             */
+            ttl_ms: number;
+            type: string;
+        };
+        DbKeyDetail: {
+            key: string;
+            /**
+             * Format: int64
+             * @description Elements (or bytes for strings) in the key.
+             */
+            length?: number | null;
+            /** Format: int64 */
+            memory_bytes?: number | null;
+            truncated: boolean;
+            /** Format: int64 */
+            ttl_ms: number;
+            type: string;
+            /**
+             * @description String value (first 64 KiB), list/set items, `[field, value]` /
+             *     `[member, score]` pairs, or `[id, [[field, value]]]` stream entries.
+             */
+            value: Record<string, never>;
+        };
+        DbKeyPage: {
+            /** @description Pass back as `cursor` for the next page; `0` means the scan is complete. */
+            cursor: string;
+            keys: components["schemas"]["DbKey"][];
+        };
+        DbOverview: {
+            agent_access: string;
+            /**
+             * @description Metric names with history for this engine: pass them to
+             *     `GET /api/v1/metrics?service_id=…&metrics=…` (at most 8 per call).
+             */
+            chart_metrics: string[];
+            /** Format: date-time */
+            checked_at: string;
+            engine: string;
+            /** @description Version reported by the running server. */
+            server_version?: string | null;
+            stats: components["schemas"]["DbStat"][];
+            version: string;
+        };
+        DbQueryRequest: {
+            /** Format: int64 */
+            max_rows?: number | null;
+            /** @description One read-only statement (SELECT, WITH, SHOW, EXPLAIN, VALUES, TABLE, DESCRIBE). */
+            sql: string;
+            /** Format: int64 */
+            timeout_secs?: number | null;
+        };
+        DbQueryResponse: {
+            /** Format: int64 */
+            elapsed_ms: number;
+            result: components["schemas"]["QueryResult"];
+            /** @description The statement with string literals hidden. */
+            statement: string;
+        };
+        DbRedisRequest: {
+            /** @description Arguments, e.g. `["HGETALL", "user:1"]`. Preferred over `command`. */
+            args?: string[] | null;
+            /** @description A command line as typed in redis-cli, e.g. `SET "a key" value EX 60`. */
+            command?: string | null;
+            /** @description Required for FLUSHDB, FLUSHALL, SCRIPT FLUSH and FUNCTION FLUSH/DELETE. */
+            confirm_destructive?: boolean | null;
+            /**
+             * Format: int32
+             * @description Logical database, 0 to 15. Defaults to 0.
+             */
+            db?: number | null;
+        };
+        DbRedisResponse: {
+            command: string;
+            /** Format: int64 */
+            elapsed_ms: number;
+            /** @description `read` or `write`. */
+            kind: string;
+            /** @description The reply as JSON (strings, numbers, arrays, maps, or null). */
+            reply: Record<string, never>;
+        };
+        DbSession: {
+            blocked_by?: string | null;
+            client?: string | null;
+            database?: string | null;
+            /** Format: int64 */
+            duration_secs?: number | null;
+            id: string;
+            query?: string | null;
+            state?: string | null;
+            user_name?: string | null;
+            waiting_on?: string | null;
+        };
+        /** @description One number on the overview. */
+        DbStat: {
+            /** @description Stable machine name, e.g. `cache_hit_ratio`. */
+            key: string;
+            label: string;
+            /** @description `count`, `bytes`, `percent`, `seconds`, `ms`, or `ratio`. */
+            unit: string;
+            /** Format: double */
+            value: number;
+        };
+        DbStatementResult: {
+            /** Format: int64 */
+            affected_rows?: number | null;
+            index: number;
+            /** @description `read` or `write`. */
+            kind: string;
+            result?: components["schemas"]["QueryResult"] | null;
+            statement: string;
+            /** @description Command tag such as `UPDATE 3`. */
+            tag?: string | null;
+        };
+        DbTable: {
+            /** Format: int64 */
+            index_bytes?: number | null;
+            /** @description `table`, `view`, `materialized view`, `base table`, … */
+            kind: string;
+            name: string;
+            /** Format: int64 */
+            rows_estimate?: number | null;
+            schema: string;
+            /** Format: int64 */
+            total_bytes?: number | null;
+        };
+        DbTableDetail: {
+            columns: components["schemas"]["DbColumn"][];
+            indexes: components["schemas"]["DbIndex"][];
+            name: string;
+            schema: string;
+        };
         DeployBody: {
             health_kind?: string | null;
             health_path?: string | null;
@@ -6228,6 +6723,13 @@ export interface components {
             key: string;
             value: string;
         };
+        /** @description Rows returned by a statement. Every value is text or `null`. */
+        QueryResult: {
+            columns: string[];
+            rows: (string | null)[][];
+            /** @description More rows existed than were returned. */
+            truncated: boolean;
+        };
         RateLimitStat: {
             /** Format: int64 */
             allowed: number;
@@ -6492,6 +6994,14 @@ export interface components {
             api_token?: string | null;
             /** @description Optional legacy zone id. When supplied, this zone is enabled. */
             zone_id?: string;
+        };
+        SaveDbConsoleSettings: {
+            /** @description `off`, `read`, or `read_write`. Agents may only lower it. */
+            agent_access?: string | null;
+            /** Format: int32 */
+            max_rows?: number | null;
+            /** Format: int32 */
+            timeout_secs?: number | null;
         };
         SaveDepartment: {
             description?: string | null;
@@ -12410,6 +12920,354 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ServiceView"];
+                };
+            };
+        };
+    };
+    get_v1_services__id__db_activity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List database sessions with state, duration, current query and blocking sessions (pg_stat_activity, processlist, or CLIENT LIST) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbSession"][];
+                };
+            };
+        };
+    };
+    post_v1_services__id__db_activity__session__cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DbCancelRequest"];
+            };
+        };
+        responses: {
+            /** @description Cancel the running statement of a session; terminate=true closes the whole session. The session id comes from …/db/activity. Needs write access and, for agent grants, agent_access=read_write */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbCancelResult"];
+                };
+            };
+        };
+    };
+    post_v1_services__id__db_execute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DbExecuteRequest"];
+            };
+        };
+        responses: {
+            /** @description Run SQL that changes data or schema (INSERT, UPDATE, DELETE, CREATE INDEX [CONCURRENTLY], ALTER, VACUUM, ANALYZE, …). Several statements separated by ';' run in one transaction when the engine allows it (transactional=true: all or nothing). Needs write access and, for agent grants, agent_access=read_write. DROP, TRUNCATE, ALTER … DROP and DELETE/UPDATE without WHERE return 409 confirmation_required until confirm_destructive=true. Client commands (\d, \!, SOURCE, …), COPY, LOAD DATA and server file access are refused */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbExecuteResponse"];
+                };
+            };
+        };
+    };
+    post_v1_services__id__db_explain: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DbExplainRequest"];
+            };
+        };
+        responses: {
+            /** @description Show the query plan of one statement. Body: sql (without EXPLAIN); analyze=true runs it and reports real timings (read statements only). Use it to check that a new index is used */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbQueryResponse"];
+                };
+            };
+        };
+    };
+    get_v1_services__id__db_insights: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Run health checks and get findings, each with a suggested SQL statement or Redis command: missing, unused, duplicate or invalid indexes, foreign keys without index, tables without primary key, dead rows, long-running or blocked sessions, cache hit ratio, connection and memory limits, failed persistence, slow queries. Review a suggestion, then run it with …/db/execute or …/db/redis/execute */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbInsights"];
+                };
+            };
+        };
+    };
+    get_v1_services__id__db_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read one Redis key: type, TTL, memory, length and value (first 64 KiB of a string, or the first `limit` elements). Query: key (required), db (0-15), limit (1-1000, default 200) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbKeyDetail"];
+                };
+            };
+        };
+    };
+    get_v1_services__id__db_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scan Redis keys with type, TTL and memory, without blocking the server. Query: pattern (glob, default *), cursor (start with 0, then pass the returned cursor until it is 0), count (1-1000 per step, default 200), type (string, list, set, zset, hash, stream), db (0-15) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbKeyPage"];
+                };
+            };
+        };
+    };
+    get_v1_services__id__db_overview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Database health numbers for Postgres, MySQL, MariaDB or Redis: connections, size, cache hit ratio, throughput counters, memory, uptime. Allowed whatever agent_access is. History for charts: GET /api/v1/metrics?service_id=<id>&metrics=db_connections,db_tps,db_ops_per_sec,db_cache_hit_ratio,db_size_bytes,db_memory_bytes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbOverview"];
+                };
+            };
+        };
+    };
+    post_v1_services__id__db_query: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DbQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Run one read-only SQL statement (SELECT, WITH, SHOW, EXPLAIN, VALUES, TABLE, DESCRIBE) in a read-only session and get columns and rows (values are text or null). Body: sql; optional max_rows and timeout_secs, capped by the settings. Statements that change anything are refused with write_statement: use …/db/execute */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbQueryResponse"];
+                };
+            };
+        };
+    };
+    post_v1_services__id__db_redis_execute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DbRedisRequest"];
+            };
+        };
+        responses: {
+            /** @description Run a Redis command that changes data or settings (SET, DEL, EXPIRE, HSET, LPUSH, ZADD, CONFIG SET maxmemory, SLOWLOG RESET, EVAL, …). Needs write access and, for agent grants, agent_access=read_write. FLUSHDB, FLUSHALL, SCRIPT FLUSH and FUNCTION FLUSH/DELETE need confirm_destructive=true */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbRedisResponse"];
+                };
+            };
+        };
+    };
+    post_v1_services__id__db_redis_query: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DbRedisRequest"];
+            };
+        };
+        responses: {
+            /** @description Run one read-only Redis command (GET, MGET, HGETALL, LRANGE, SMEMBERS, ZRANGE, SCAN, TTL, TYPE, INFO, SLOWLOG GET, MEMORY USAGE, CONFIG GET, …). Body: args array (preferred), or a command line; db 0-15. KEYS, MONITOR, SUBSCRIBE, blocking pops, SELECT and MULTI are refused with the alternative to use */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbRedisResponse"];
+                };
+            };
+        };
+    };
+    get_v1_services__id__db_rows: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Browse rows of one table. Query: name (required), schema, limit (default 100, at most max_rows), offset, order_by (column name), order (asc|desc). result.truncated=true means more rows follow; raise offset */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbQueryResponse"];
+                };
+            };
+        };
+    };
+    get_v1_services__id__db_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read the database console settings of a database service: agent_access (off, read, read_write) is what agent grants (AI agents, the iOS app) may do with its data; max_rows and timeout_secs are the per-query defaults and ceilings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbConsoleSettings"];
+                };
+            };
+        };
+    };
+    put_v1_services__id__db_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SaveDbConsoleSettings"];
+            };
+        };
+        responses: {
+            /** @description Change the database console settings (admin): agent_access off|read|read_write, max_rows 1-5000, timeout_secs 1-300. Agent grants may lower agent_access but never raise it */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbConsoleSettings"];
+                };
+            };
+        };
+    };
+    get_v1_services__id__db_table: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Describe one table: columns (type, nullable, default) and indexes (definition, size, scans). Query: name (required), schema (default public on Postgres; the service database on MySQL/MariaDB) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbTableDetail"];
+                };
+            };
+        };
+    };
+    get_v1_services__id__db_tables: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List tables and views of a SQL database with row estimates and sizes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbTable"][];
                 };
             };
         };

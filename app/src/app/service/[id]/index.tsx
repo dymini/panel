@@ -123,6 +123,13 @@ export default function ServiceDetail() {
       </Card>
 
       <SectionTitle>Quản lý</SectionTitle>
+      {data?.kind === "database" ? (
+        <ListItem
+          title="Cơ sở dữ liệu"
+          subtitle="Sức khỏe, biểu đồ, truy vấn, dữ liệu và phân tích"
+          onPress={() => router.push(`/service/${id}/database`)}
+        />
+      ) : null}
       <ListItem title="Nhật ký (logs)" subtitle="Xem log container gần đây" onPress={() => router.push(`/service/${id}/logs`)} />
       <ListItem title="Biến môi trường" subtitle="Xem, thêm, sửa, xóa env" onPress={() => router.push(`/service/${id}/env`)} />
       <ListItem title="Tên miền" subtitle="Domain và SSL" onPress={() => router.push(`/service/${id}/domains`)} />
