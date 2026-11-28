@@ -1324,7 +1324,7 @@ fn confirm_or_explain(
     }
     let list = destructive
         .iter()
-        .map(|(index, reason)| format!("statement {}: {reason}", index + 1))
+        .map(|(index, reason)| format!("Statement {}: {reason}", index + 1))
         .collect::<Vec<_>>()
         .join("; ");
     Err(ApiError::new(
@@ -1952,7 +1952,7 @@ mod tests {
             false,
         )
         .unwrap_err();
-        assert!(error.public_message().contains("statement 2: DROP"));
+        assert!(error.public_message().contains("Statement 2: DROP"));
         assert!(error.public_message().contains("confirm_destructive: true"));
         assert!(confirm_or_explain(&[(0, "x")], true).is_ok());
         assert!(confirm_or_explain(&[], false).is_ok());

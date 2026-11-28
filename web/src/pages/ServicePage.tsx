@@ -8,6 +8,7 @@ import { DeleteDialog } from "../components/DeleteDialog";
 import { BackupJobForm, BackupJobs } from "../components/backups";
 import { ServiceCachePanel } from "../components/cache";
 import { DatabasePanel, ServiceLogs } from "../components/DatabasePanel";
+import { DatabaseConsole, type DatabaseView } from "../components/database-console";
 import { Icon } from "../components/icons";
 import { LogViewer } from "../components/logs";
 import { MetricsGrid, SERVICE_CHARTS } from "../components/metrics";
@@ -55,7 +56,20 @@ type Tab =
   | "metrics"
   | "logs"
   | "terminal"
-  | "backups";
+  | "backups"
+  | DatabaseView;
+
+const DATABASE_SECTION: NavGroup<Tab> = {
+  label: msg("Database"),
+  items: [
+    { key: "db_health", label: msg("Health"), icon: "gauge" },
+    { key: "db_query", label: msg("Console"), icon: "terminal" },
+    { key: "db_data", label: msg("Data"), icon: "database" },
+    { key: "db_insights", label: msg("Insights"), icon: "zap" },
+    { key: "db_sessions", label: msg("Sessions"), icon: "users" },
+    { key: "db_access", label: msg("Agent access"), icon: "shield" },
+  ],
+};
 
 const SECTIONS: readonly NavGroup<Tab>[] = [
   {
@@ -88,7 +102,9 @@ const SECTIONS: readonly NavGroup<Tab>[] = [
   },
 ];
 
-const TABS = new Set<string>(SECTIONS.flatMap((group) => group.items.map((item) => item.key)));
+const TABS = new Set<string>(
+  [...SECTIONS, DATABASE_SECTION].flatMap((group) => group.items.map((item) => item.key)),
+);
 
 const isTab = (value: string | null): value is Tab => value !== null && TABS.has(value);
 
@@ -256,7 +272,12 @@ export function ServicePage() {
       )}
 
       <div className="grid items-start gap-x-8 gap-y-5 lg:grid-cols-[188px_minmax(0,1fr)]">
-        <SectionNav groups={SECTIONS} active={tab} onChange={openTab} label={t("Service sections")} />
+        <SectionNav
+          groups={current?.kind === "database" ? [...SECTIONS.slice(0, 1), DATABASE_SECTION, ...SECTIONS.slice(1)] : SECTIONS}
+          active={tab}
+          onChange={openTab}
+          label={t("Service sections")}
+        />
         <div className="min-w-0 space-y-6" aria-live="polite">
           {current ? (
             <Panel
@@ -449,6 +470,13 @@ function Panel({
   const id = service.id;
   const [creatingJob, setCreatingJob] = useState(false);
 
+  if (tab.startsWith("db_")) {
+    return service.kind === "database" ? (
+      <DatabaseConsole service={service as unknown as Schemas["ServiceView"]} view={tab as DatabaseView} />
+    ) : (
+      <Empty>{t("This section is only available for databases.")}</Empty>
+    );
+  }
   switch (tab) {
     case "general":
       return service.kind === "database" ? (

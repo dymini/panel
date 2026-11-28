@@ -19,7 +19,7 @@ import { Empty, Segmented, Skeleton } from "./ui";
 export const RANGES = ["15m", "1h", "6h", "24h", "7d", "30d"] as const;
 export type Range = (typeof RANGES)[number];
 
-export type Unit = "percent" | "bytes" | "bps" | "count" | "plain";
+export type Unit = "percent" | "ratio" | "rate" | "bytes" | "bps" | "count" | "plain";
 
 export interface ChartSpec {
   title: string;
@@ -63,6 +63,10 @@ export function formatValue(value: number | null | undefined, unit: Unit): strin
   switch (unit) {
     case "percent":
       return `${value.toFixed(1)}%`;
+    case "ratio":
+      return `${(value * 100).toFixed(1)}%`;
+    case "rate":
+      return `${value >= 100 ? Math.round(value).toLocaleString() : value.toFixed(1)}/s`;
     case "bytes":
       return formatBytes(value);
     case "bps":
@@ -196,10 +200,11 @@ function MetricChart({
             />
             <YAxis
               width={72}
+              allowDecimals={spec.unit !== "count"}
               tick={TICK}
               axisLine={false}
               tickLine={false}
-              domain={spec.unit === "percent" ? [0, 100] : [0, "auto"]}
+              domain={spec.unit === "percent" ? [0, 100] : spec.unit === "ratio" ? [0, 1] : [0, "auto"]}
               tickFormatter={(value: number) => formatValue(value, spec.unit)}
             />
             <Tooltip
