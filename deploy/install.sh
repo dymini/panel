@@ -548,11 +548,14 @@ if ! docker container inspect dymini-panel-traefik >/dev/null 2>&1; then
 		-v "$DATA/traefik:/etc/dymini-panel/traefik" \
 		"$TRAEFIK_IMAGE" --configFile=/etc/dymini-panel/traefik/traefik.yml >/dev/null
 fi
-# A migrated Rudder installation keeps its deployed services on the old
-# rudder-proxy network. Traefik resolves them by container name, so it joins
-# that network too until every service is redeployed onto dymini-panel-proxy.
+# A migrated Rudder installation keeps its deployed services and pre-rebrand
+# cloudflared replicas on the old rudder-proxy network, and old Traefik dynamic
+# routes still reference rudder / rudder-cache / rudder-traefik by container name.
+# Give the renamed control-plane containers their pre-rebrand DNS aliases on
+# rudder-proxy so Cloudflare tunnels and existing routes stay up seamlessly.
 if docker network inspect rudder-proxy >/dev/null 2>&1; then
-	docker network connect rudder-proxy dymini-panel-traefik >/dev/null 2>&1 || true
+	docker network disconnect rudder-proxy dymini-panel-traefik >/dev/null 2>&1 || true
+	docker network connect --alias rudder-traefik rudder-proxy dymini-panel-traefik >/dev/null 2>&1 || true
 fi
 CACHE_MEMORY="${DYMINI_PANEL_CACHE_MEMORY:-512m}"
 if ! docker container inspect dymini-panel-cache >/dev/null 2>&1; then
@@ -570,6 +573,10 @@ if ! docker container inspect dymini-panel-cache >/dev/null 2>&1; then
 fi
 if docker container inspect dymini-panel-cache >/dev/null 2>&1; then
 	docker update --memory "$CACHE_MEMORY" --memory-reservation 64m dymini-panel-cache >/dev/null 2>&1 || true
+	if docker network inspect rudder-proxy >/dev/null 2>&1; then
+		docker network disconnect rudder-proxy dymini-panel-cache >/dev/null 2>&1 || true
+		docker network connect --alias rudder-cache rudder-proxy dymini-panel-cache >/dev/null 2>&1 || true
+	fi
 fi
 
 address="$(hostname -I 2>/dev/null | cut -d ' ' -f 1)" || address=""
@@ -608,6 +615,10 @@ DATABASE_URL="$(database_url)" docker run -d --name "$PANEL" --restart unless-st
 	-v /proc:/host/proc:ro \
 	"$PANEL_IMAGE" >/dev/null
 docker network connect dymini-panel-proxy "$PANEL" >/dev/null 2>&1 || true
+if docker network inspect rudder-proxy >/dev/null 2>&1; then
+	docker network disconnect rudder-proxy "$PANEL" >/dev/null 2>&1 || true
+	docker network connect --alias rudder rudder-proxy "$PANEL" >/dev/null 2>&1 || true
+fi
 
 tries=0
 until docker exec "$PANEL" wget -q -O /dev/null http://127.0.0.1:3000/api/health 2>/dev/null; do

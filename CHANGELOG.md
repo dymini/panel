@@ -8,6 +8,9 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Fixed
+- **Keep Cloudflare tunnels and panel routes online during Rudder → Dymini Panel migration.** `install.sh` now attaches the renamed `dymini-panel-traefik`, `dymini-panel`, and `dymini-panel-cache` containers to the legacy `rudder-proxy` network with their pre-rebrand DNS aliases (`rudder-traefik`, `rudder`, `rudder-cache`), preventing 502 outages for existing `rudder-cloudflared` tunnel replicas and migrated Traefik dynamic routes.
+
 ## [0.16.1] - 2026-11-28
 
 ### Fixed
