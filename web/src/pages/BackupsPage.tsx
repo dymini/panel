@@ -16,19 +16,29 @@ export function BackupsPage() {
   });
   return (
     <>
-      <h1 className="text-2xl font-semibold">{t("Backups")}</h1>
-      <p className="text-sm text-muted">
-        {t(
-          "Database dumps and volume, bind, or host-path archives streamed to {link}. Database backups are easiest to create from the database's Backups tab.",
-          {
-            link: (
-              <Link className="text-accent" to="/s3-destinations">
-                {t("S3 destinations")}
-              </Link>
-            ),
-          },
-        )}
-      </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold">{t("Archive backups")}</h1>
+          <p className="mt-1 text-sm text-muted">
+            {t(
+              "Database dumps and volume, bind, or host-path archives streamed to {link}. Database backups are easiest to create from the database's Backups tab.",
+              {
+                link: (
+                  <Link className="text-accent" to="/storage/s3">
+                    {t("S3 destinations")}
+                  </Link>
+                ),
+              },
+            )}
+          </p>
+        </div>
+        <Link
+          to="/system/backups"
+          className="text-xs font-medium text-accent hover:underline"
+        >
+          {t("Manage panel backups")}
+        </Link>
+      </div>
       <Card title={t("Jobs")}>
         <BackupJobs />
       </Card>

@@ -8,6 +8,11 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Changed
+- **Reorganized the web dashboard sidebar into a 2-tier hierarchy.** Replaced the 26 flat sidebar entries with 9 top-level domains (`Overview`, `Projects`, `Infrastructure`, `Observe`, `Storage`, `Network`, `Security`, `Access & IAM`, and `System`) with expandable Level-2 sub-menus, contextual in-page section sub-navigation, breadcrumbs, and full backward-compatible redirects for legacy URLs.
+- **Split Security into dedicated sub-pages for Rate limits, Cloudflare, SSL & TLS, and Exposure checks.** Rate limits now have their own full management screen supporting host, path prefix, HTTP methods, burst, IP/header key selection, enable/disable toggles, editing, deletion, and 24-hour block telemetry; Cloudflare Zero Trust is organized into focused tabs (`Account & zones`, `Tunnel & connectors`, `Publish domains`, `Access & SSH`, `Readiness`).
+- **Separated Panel Backups into a dedicated `System → Backups` sub-page.** Moved scheduled panel backups, remote copy inventory, verification, and on-demand recovery downloads out of the main System page into `/system/backups`, adding an automated 7-point backup readiness checklist (`pg_dump`, S3 destinations, active schedules, freshness, failing streak, encryption, and latest-copy verification) plus filterable remote copy management.
+
 ### Fixed
 - **Keep Cloudflare tunnels and panel routes online during Rudder → Dymini Panel migration.** `install.sh` now attaches the renamed `dymini-panel-traefik`, `dymini-panel`, and `dymini-panel-cache` containers to the legacy `rudder-proxy` network with their pre-rebrand DNS aliases (`rudder-traefik`, `rudder`, `rudder-cache`), preventing 502 outages for existing `rudder-cloudflared` tunnel replicas and migrated Traefik dynamic routes.
 

@@ -1,14 +1,13 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { api, download } from "../api";
-import { BackupJobForm, PanelRestoreHint } from "../components/backups";
-import { Button, Card, Field, TextInput } from "../components/ui";
+import { Icon } from "../components/icons";
+import { Badge, Button, Card } from "../components/ui";
 import { UpdatesCard } from "../components/updates";
-import { PanelBackups } from "../components/panel-backups";
-import { errorMessage } from "../format";
-import type { Schemas } from "../types";
+import { errorMessage, formatDuration, formatTime } from "../format";
 import { useT } from "../i18n";
+import type { Schemas } from "../types";
 
 export function SystemPage() {
   const t = useT();
@@ -16,38 +15,31 @@ export function SystemPage() {
     queryKey: ["system"],
     queryFn: () => api<Schemas["SystemInfo"]>("/api/v1/system"),
   });
-  const [passphrase, setPassphrase] = useState("");
-  const [confirm, setConfirm] = useState("");
-  const [includeHistory, setIncludeHistory] = useState(false);
-
-  const backup = useMutation({
-    mutationFn: () =>
-      download("/api/v1/system/backup", {
-        method: "POST",
-        body: JSON.stringify({ passphrase, include_history: includeHistory }),
-      }),
-    onSuccess: () => {
-      toast.success(t("Panel backup downloaded; keep the passphrase with it"));
-      setPassphrase("");
-      setConfirm("");
-    },
-    onError: (error) => toast.error(errorMessage(error, t("Could not create the panel backup"))),
+  const backupHealth = useQuery({
+    queryKey: ["panel-backup-health"],
+    queryFn: () => api<Schemas["PanelBackupHealth"]>("/api/v1/system/panel-backups/health"),
+    retry: false,
   });
+
   const exportSettings = useMutation({
     mutationFn: () => download("/api/v1/system/settings-export"),
     onError: (error) => toast.error(errorMessage(error, t("Could not export settings"))),
   });
 
-  const mismatch = confirm.length > 0 && confirm !== passphrase;
-
   return (
     <>
-      <h1 className="text-2xl font-semibold">{t("System")}</h1>
+      <div>
+        <h1 className="text-2xl font-semibold">{t("System")}</h1>
+        <p className="mt-1 text-sm text-muted">
+          {t("Panel runtime version, database schema, updates, and configuration export.")}
+        </p>
+      </div>
+
       <Card title={t("Version")}>
         {info.data ? (
           <dl className="grid gap-2 text-sm sm:grid-cols-[180px_1fr]">
             <dt className="text-muted">Dymini Panel</dt>
-            <dd>{info.data.version}</dd>
+            <dd className="font-mono text-xs sm:text-sm">{info.data.version}</dd>
             <dt className="text-muted">{t("Database schema")}</dt>
             <dd>
               {info.data.schema}
@@ -62,67 +54,52 @@ export function SystemPage() {
           <p className="text-sm text-muted">{t("Loading…")}</p>
         )}
       </Card>
+
       <UpdatesCard />
-      <PanelBackups />
-      <Card title={t("Panel backup")}>
-        <p className="mb-3 text-sm text-muted">
-          {t(
-            "A complete copy of the panel: the database (projects, services, domains, users, backup jobs, encrypted secrets) and the master key that decrypts it. It is encrypted with the passphrase you choose here; Dymini Panel does not store it.",
-          )}
-        </p>
-        <form
-          className="space-y-3"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!mismatch) {
-              backup.mutate();
-            }
-          }}
-        >
-          <div className="grid gap-3 md:grid-cols-2">
-            <Field label={t("Passphrase (12+ characters)")}>
-              <TextInput
-                type="password"
-                autoComplete="new-password"
-                required
-                minLength={12}
-                value={passphrase}
-                onChange={(event) => setPassphrase(event.target.value)}
-              />
-            </Field>
-            <Field label={t("Repeat passphrase")}>
-              <TextInput
-                type="password"
-                autoComplete="new-password"
-                required
-                value={confirm}
-                onChange={(event) => setConfirm(event.target.value)}
-              />
-            </Field>
+
+      <Card
+        title={t("Panel backups")}
+        description={t(
+          "Scheduled encrypted panel backups, remote copy verification, readiness checks, and on-demand recovery archives now live in their own workspace.",
+        )}
+        actions={
+          <Link
+            to="/system/backups"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:underline"
+          >
+            {t("Open backups")}
+            <Icon name="arrowRight" size={13} />
+          </Link>
+        }
+      >
+        {backupHealth.data ? (
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            {backupHealth.data.warning ? (
+              <Badge value="warning" tone="warning" />
+            ) : backupHealth.data.configured ? (
+              <Badge value="healthy" tone="success" />
+            ) : (
+              <Badge value="not configured" tone="neutral" />
+            )}
+            <span className="text-muted">
+              {t("Last successful panel backup")}: {formatTime(backupHealth.data.last_success)}
+            </span>
+            {backupHealth.data.age_seconds != null ? (
+              <span className="text-muted">
+                · {t("Age")}: {formatDuration(backupHealth.data.age_seconds * 1000)}
+              </span>
+            ) : null}
+            {backupHealth.data.warning ? (
+              <span className="text-danger">· {t(backupHealth.data.warning)}</span>
+            ) : null}
           </div>
-          {mismatch ? <p className="text-sm text-danger">{t("The passphrases differ.")}</p> : null}
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={includeHistory}
-              onChange={(event) => setIncludeHistory(event.target.checked)}
-            />
-            {t("Include log lines, metric samples, and sessions (larger)")}
-          </label>
-          <Button type="submit" disabled={backup.isPending || mismatch}>
-            {backup.isPending ? t("Creating backup…") : t("Download panel backup")}
-          </Button>
-        </form>
-        <PanelRestoreHint />
+        ) : (
+          <p className="text-sm text-muted">
+            {t("Manage panel backup schedules, verification, and manual downloads on the Backups sub-page.")}
+          </p>
+        )}
       </Card>
-      <Card title={t("Scheduled panel backups")}>
-        <p className="mb-3 text-sm text-muted">
-          {t(
-            "Upload panel backups or settings exports to S3 on a schedule. Runs appear on the Backups page.",
-          )}
-        </p>
-        <BackupJobForm target={{ panel: true }} />
-      </Card>
+
       <Card title={t("Settings export")}>
         <p className="mb-3 text-sm text-muted">
           {t(

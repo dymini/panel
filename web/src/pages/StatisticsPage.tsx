@@ -226,7 +226,7 @@ export function StatisticsPage() {
           </div>
           <Link
             className="shrink-0 text-sm font-medium text-pine hover:underline"
-            to="/system#panel-backups"
+            to="/system/backups"
           >
             {t("Manage panel backups")}
           </Link>
