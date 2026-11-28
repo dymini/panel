@@ -471,6 +471,30 @@ async fn settings_policy_and_scopes_without_docker(pool: PgPool) {
         "body schema is inlined: {body}"
     );
     assert!(tool("post_v1_services__id__db_execute").is_none());
+    let called = send(
+        app,
+        "POST",
+        "/mcp",
+        Auth::Bearer(&reader),
+        "application/json",
+        Some(
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": "post_v1_services__id__db_query",
+                "arguments": {"path": {"id": id}, "body": {"sql": "SELECT 1"}}
+            }})
+            .to_string()
+            .into_bytes(),
+        ),
+    )
+    .await;
+    let text = called.body["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        text.starts_with("HTTP 409") && text.contains("not_running"),
+        "{}",
+        called.body
+    );
     assert!(tool("get_v1_services__id__db_insights").is_some());
 
     let audit: Vec<String> = sqlx::query_scalar(
