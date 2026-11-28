@@ -35,6 +35,9 @@ const BackupsPage = lazy(() =>
 const CachePoliciesPage = lazy(() =>
   import("./pages/CachePoliciesPage").then((m) => ({ default: m.CachePoliciesPage })),
 );
+const CloudflarePanel = lazy(() =>
+  import("./pages/CloudflarePanel").then((m) => ({ default: m.CloudflarePanel })),
+);
 const DomainsPage = lazy(() =>
   import("./pages/DomainsPage").then((m) => ({ default: m.DomainsPage })),
 );
@@ -79,8 +82,20 @@ const ServicePage = lazy(() =>
 const SecurityPage = lazy(() =>
   import("./pages/SecurityPage").then((m) => ({ default: m.SecurityPage })),
 );
+const SecurityRateLimitsPage = lazy(() =>
+  import("./pages/SecurityRateLimitsPage").then((m) => ({ default: m.SecurityRateLimitsPage })),
+);
+const SecuritySslPage = lazy(() =>
+  import("./pages/SecuritySslPage").then((m) => ({ default: m.SecuritySslPage })),
+);
+const SecurityChecksPage = lazy(() =>
+  import("./pages/SecurityChecksPage").then((m) => ({ default: m.SecurityChecksPage })),
+);
 const SystemPage = lazy(() =>
   import("./pages/SystemPage").then((m) => ({ default: m.SystemPage })),
+);
+const SystemBackupsPage = lazy(() =>
+  import("./pages/SystemBackupsPage").then((m) => ({ default: m.SystemBackupsPage })),
 );
 const TemplatesPage = lazy(() =>
   import("./pages/TemplatesPage").then((m) => ({ default: m.TemplatesPage })),
@@ -92,6 +107,12 @@ const TokensPage = lazy(() =>
   import("./pages/TokensPage").then((m) => ({ default: m.TokensPage })),
 );
 const UsersPage = lazy(() => import("./pages/UsersPage").then((m) => ({ default: m.UsersPage })));
+
+/** Redirect legacy flat URLs to their new tiered routes while keeping query strings & hashes. */
+function RedirectWithSearch({ to }: { to: string }) {
+  const { search, hash } = useLocation();
+  return <Navigate to={`${to}${search}${hash}`} replace />;
+}
 
 function Guard({ children }: { children: ReactNode }) {
   const { user, loading, needsSetup } = useAuth();
@@ -132,36 +153,89 @@ function AppRoutes() {
           </Guard>
         }
       >
+        {/* Overview */}
         <Route index element={<DashboardPage />} />
-        <Route path="servers" element={<ServersPage />} />
-        <Route path="builders" element={<BuildersPage />} />
+
+        {/* Projects */}
         <Route path="projects" element={<ProjectsPage />} />
+        <Route path="projects/templates" element={<TemplatesPage />} />
+        <Route path="projects/plugins" element={<PluginsPage />} />
         <Route path="services/:id" element={<ServicePage />} />
-        <Route path="templates" element={<TemplatesPage />} />
-        <Route path="plugins" element={<PluginsPage />} />
-        <Route path="monitoring" element={<MonitoringPage />} />
-        <Route path="statistics" element={<StatisticsPage />} />
-        <Route path="load" element={<LoadPage />} />
-        <Route path="alerts" element={<AlertsPage />} />
-        <Route path="logs" element={<LogsPage />} />
-        <Route path="backups" element={<BackupsPage />} />
-        <Route path="s3-destinations" element={<S3DestinationsPage />} />
-        <Route path="dymini-panel-image" element={<DyminiPanelImagePage />} />
-        <Route path="cache" element={<CachePoliciesPage />} />
-        <Route path="certificates" element={<CertificatesPage />} />
-        <Route path="domains" element={<DomainsPage />} />
-        <Route path="security" element={<SecurityPage />} />
-        <Route path="access-admin" element={<AccessAdminPage />} />
-        <Route path="registries" element={<RegistriesPage />} />
-        <Route path="git" element={<GitProvidersPage />} />
+
+        {/* Infrastructure */}
+        <Route path="infrastructure" element={<Navigate to="/infrastructure/servers" replace />} />
+        <Route path="infrastructure/servers" element={<ServersPage />} />
+        <Route path="infrastructure/builders" element={<BuildersPage />} />
+        <Route path="infrastructure/git" element={<GitProvidersPage />} />
+        <Route path="infrastructure/registries" element={<RegistriesPage />} />
         <Route path="git/github" element={<GitHubCallbackPage />} />
-        <Route path="users" element={<UsersPage />} />
-        <Route path="tokens" element={<TokensPage />} />
-        <Route path="agents" element={<AgentsPage />} />
+
+        {/* Observe */}
+        <Route path="observe" element={<Navigate to="/observe/monitoring" replace />} />
+        <Route path="observe/monitoring" element={<MonitoringPage />} />
+        <Route path="observe/statistics" element={<StatisticsPage />} />
+        <Route path="observe/load" element={<LoadPage />} />
+        <Route path="observe/logs" element={<LogsPage />} />
+        <Route path="observe/alerts" element={<AlertsPage />} />
+
+        {/* Storage */}
+        <Route path="storage" element={<Navigate to="/storage/s3" replace />} />
+        <Route path="storage/s3" element={<S3DestinationsPage />} />
+        <Route path="storage/images" element={<DyminiPanelImagePage />} />
+        <Route path="storage/backups" element={<BackupsPage />} />
+
+        {/* Network */}
+        <Route path="network" element={<Navigate to="/network/domains" replace />} />
+        <Route path="network/domains" element={<DomainsPage />} />
+        <Route path="network/certificates" element={<CertificatesPage />} />
+        <Route path="network/cache" element={<CachePoliciesPage />} />
+
+        {/* Security */}
+        <Route path="security" element={<SecurityPage />} />
+        <Route path="security/rate-limits" element={<SecurityRateLimitsPage />} />
+        <Route path="security/cloudflare" element={<CloudflarePanel />} />
+        <Route path="security/ssl" element={<SecuritySslPage />} />
+        <Route path="security/checks" element={<SecurityChecksPage />} />
+
+        {/* Access & IAM */}
+        <Route path="access-control" element={<Navigate to="/access-control/users" replace />} />
+        <Route path="access-control/users" element={<UsersPage />} />
+        <Route path="access-control/portal" element={<AccessAdminPage />} />
+        <Route path="access-control/tokens" element={<TokensPage />} />
+        <Route path="access-control/agents" element={<AgentsPage />} />
+        <Route path="access-control/audit" element={<AuditPage />} />
         <Route path="mcp/consent" element={<AgentConsentPage />} />
-        <Route path="audit" element={<AuditPage />} />
+
+        {/* System */}
         <Route path="system" element={<SystemPage />} />
+        <Route path="system/backups" element={<SystemBackupsPage />} />
+
+        {/* Account */}
         <Route path="account" element={<AccountPage />} />
+
+        {/* Backward-compatible redirects from legacy flat URLs */}
+        <Route path="templates" element={<RedirectWithSearch to="/projects/templates" />} />
+        <Route path="plugins" element={<RedirectWithSearch to="/projects/plugins" />} />
+        <Route path="servers" element={<RedirectWithSearch to="/infrastructure/servers" />} />
+        <Route path="builders" element={<RedirectWithSearch to="/infrastructure/builders" />} />
+        <Route path="git" element={<RedirectWithSearch to="/infrastructure/git" />} />
+        <Route path="registries" element={<RedirectWithSearch to="/infrastructure/registries" />} />
+        <Route path="monitoring" element={<RedirectWithSearch to="/observe/monitoring" />} />
+        <Route path="statistics" element={<RedirectWithSearch to="/observe/statistics" />} />
+        <Route path="load" element={<RedirectWithSearch to="/observe/load" />} />
+        <Route path="logs" element={<RedirectWithSearch to="/observe/logs" />} />
+        <Route path="alerts" element={<RedirectWithSearch to="/observe/alerts" />} />
+        <Route path="s3-destinations" element={<RedirectWithSearch to="/storage/s3" />} />
+        <Route path="dymini-panel-image" element={<RedirectWithSearch to="/storage/images" />} />
+        <Route path="backups" element={<RedirectWithSearch to="/storage/backups" />} />
+        <Route path="domains" element={<RedirectWithSearch to="/network/domains" />} />
+        <Route path="certificates" element={<RedirectWithSearch to="/network/certificates" />} />
+        <Route path="cache" element={<RedirectWithSearch to="/network/cache" />} />
+        <Route path="users" element={<RedirectWithSearch to="/access-control/users" />} />
+        <Route path="access-admin" element={<RedirectWithSearch to="/access-control/portal" />} />
+        <Route path="tokens" element={<RedirectWithSearch to="/access-control/tokens" />} />
+        <Route path="agents" element={<RedirectWithSearch to="/access-control/agents" />} />
+        <Route path="audit" element={<RedirectWithSearch to="/access-control/audit" />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

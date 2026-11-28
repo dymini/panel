@@ -105,14 +105,31 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       navigate(to);
     };
     const pages: Command[] = NAV_GROUPS.flatMap((group) =>
-      group.items.map(([to, label, icon]) => ({
-        id: `page:${to}`,
-        label: t(label),
-        hint: t(group.label),
-        group: t("Pages"),
-        icon,
-        run: go(to),
-      })),
+      group.items.flatMap((item) => {
+        if (item.children?.length) {
+          return item.children.map((child) => ({
+            id: `page:${child.to}`,
+            label:
+              child.label === item.label
+                ? t(child.label)
+                : `${t(item.label)} › ${t(child.label)}`,
+            hint: t(group.label),
+            group: t("Pages"),
+            icon: child.icon,
+            run: go(child.to),
+          }));
+        }
+        return [
+          {
+            id: `page:${item.to}`,
+            label: t(item.label),
+            hint: t(group.label),
+            group: t("Pages"),
+            icon: item.icon,
+            run: go(item.to),
+          },
+        ];
+      }),
     );
     pages.push({
       id: "page:/account",
@@ -137,7 +154,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         hint: t("Templates"),
         group: t("Actions"),
         icon: "layers",
-        run: go("/templates"),
+        run: go("/projects/templates"),
       },
       {
         id: "action:load",
@@ -145,7 +162,15 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         hint: t("Load"),
         group: t("Actions"),
         icon: "pause",
-        run: go("/load"),
+        run: go("/observe/load"),
+      },
+      {
+        id: "action:backups",
+        label: t("Panel backups & checks"),
+        hint: t("System"),
+        group: t("Actions"),
+        icon: "archive",
+        run: go("/system/backups"),
       },
       {
         id: "action:theme",

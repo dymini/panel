@@ -119,7 +119,8 @@ function safeNext(value: string | null): string | null {
   if (
     path === "/oauth/authorize" ||
     path === "/mcp/consent" ||
-    path === "/tokens"
+    path === "/tokens" ||
+    path === "/access-control/tokens"
   ) {
     return value;
   }

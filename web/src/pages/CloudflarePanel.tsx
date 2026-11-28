@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { api, ApiError } from "../api";
+import { MetricCell, MetricStrip } from "../components/ops-ui";
 import {
   Alert,
   Badge,
@@ -10,6 +12,7 @@ import {
   CodeBlock,
   Field,
   Select,
+  Tabs,
   TextArea,
   TextInput,
 } from "../components/ui";
@@ -18,6 +21,7 @@ import type { Schemas } from "../types";
 import { TunnelManagement } from "../components/tunnel-management";
 
 type Status = Schemas["CloudflareStatus"];
+type CloudflareTab = "account" | "tunnel" | "publish" | "access" | "readiness";
 
 const STATUS_KEY = ["cloudflare"];
 const READINESS_KEY = ["cloudflare-readiness"];
@@ -29,30 +33,145 @@ const ZONES_KEY = ["cloudflare-zones"];
  */
 export function CloudflarePanel() {
   const t = useT();
+  const [tab, setTab] = useState<CloudflareTab>("account");
   const status = useQuery({
     queryKey: STATUS_KEY,
     queryFn: () => api<Status>("/api/v1/cloudflare"),
   });
   const data = status.data;
+  const tunnelHealthy =
+    Boolean(data?.tunnel_id) &&
+    (data?.connections ?? 0) > 0 &&
+    (data?.replicas_running ?? 0) >= (data?.replicas ?? 1);
+
   return (
-    <div className="grid gap-4">
-      <Alert title={t("Advanced and optional")}>
-        {t(
-          "Cloudflare Zero Trust puts every app and the panel behind Cloudflare's network, so the server's public ports can be closed. Nothing changes until you turn it on, and each step below can be undone.",
-        )}
-      </Alert>
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold">Cloudflare Zero Trust</h1>
+          <p className="mt-1 text-sm text-muted">
+            {t(
+              "Cloudflare Zero Trust puts every app and the panel behind Cloudflare's network, so the server's public ports can be closed. Nothing changes until you turn it on, and each step below can be undone.",
+            )}
+          </p>
+        </div>
+        <Link
+          to="/network/domains"
+          className="text-xs font-medium text-accent hover:underline"
+        >
+          {t("Manage domain routing")}
+        </Link>
+      </div>
+
       {status.isError ? (
         <Alert tone="error">{t("Could not load the Cloudflare settings.")}</Alert>
       ) : null}
+
+      <MetricStrip columns={4}>
+        <MetricCell
+          label={t("Account")}
+          value={data?.token_saved ? t("Connected") : t("Not connected")}
+          loading={status.isPending}
+          tone={data?.token_saved ? "pine" : "default"}
+          caption={data?.account_id ? data.account_id : t("Add an API token to begin")}
+        />
+        <MetricCell
+          label={t("Tunnel")}
+          value={
+            data?.tunnel_id
+              ? `${data.replicas_running}/${data.replicas}`
+              : t("Off")
+          }
+          loading={status.isPending}
+          tone={data?.tunnel_id ? (tunnelHealthy ? "pine" : "warning") : "default"}
+          caption={
+            data?.tunnel_id
+              ? t("{count} active connections", { count: data.connections ?? 0 })
+              : t("Not created yet")
+          }
+        />
+        <MetricCell
+          label={t("Published hosts")}
+          value={data?.published_hosts.length ?? 0}
+          loading={status.isPending}
+          tone={data?.tunnel_published ? "pine" : "default"}
+          caption={
+            data?.tunnel_published ? t("Routing via Cloudflare") : t("Direct routing active")
+          }
+        />
+        <MetricCell
+          label={t("Access & SSH")}
+          value={
+            data?.access_enforced
+              ? t("Enforced")
+              : data?.access_configured
+                ? t("Saved")
+                : t("Off")
+          }
+          loading={status.isPending}
+          tone={data?.access_enforced ? "pine" : data?.access_configured ? "warning" : "default"}
+          caption={
+            data?.ssh_ready
+              ? t("SSH ready")
+              : data?.ssh_configured
+                ? t("SSH pending test")
+                : t("SSH not configured")
+          }
+        />
+      </MetricStrip>
+
       {data ? (
         <>
-          <Account status={data} />
-          {data.token_saved ? <Zones /> : null}
-          <Tunnel status={data} />
-          {data.tunnel_id ? <Publish status={data} /> : null}
-          {data.tunnel_id ? <Access status={data} /> : null}
-          {data.tunnel_id ? <Ssh status={data} /> : null}
-          {data.tunnel_id ? <Ready status={data} /> : null}
+          <Tabs
+            tabs={[
+              ["account", "Account & zones"],
+              ["tunnel", "Tunnel & connectors"],
+              ["publish", "Publish domains"],
+              ["access", "Access & SSH"],
+              ["readiness", "Readiness"],
+            ]}
+            active={tab}
+            onChange={setTab}
+          />
+          <div className="grid gap-4">
+            {tab === "account" ? (
+              <>
+                <Account status={data} />
+                {data.token_saved ? <Zones /> : null}
+              </>
+            ) : null}
+            {tab === "tunnel" ? <Tunnel status={data} /> : null}
+            {tab === "publish" ? (
+              data.tunnel_id ? (
+                <Publish status={data} />
+              ) : (
+                <Alert tone="warning" title={t("Create a tunnel first")}>
+                  {t("Set up the Cloudflare tunnel in the Tunnel & connectors tab before publishing domains.")}
+                </Alert>
+              )
+            ) : null}
+            {tab === "access" ? (
+              data.tunnel_id ? (
+                <>
+                  <Access status={data} />
+                  <Ssh status={data} />
+                </>
+              ) : (
+                <Alert tone="warning" title={t("Create a tunnel first")}>
+                  {t("Set up the Cloudflare tunnel before configuring Cloudflare Access or SSH.")}
+                </Alert>
+              )
+            ) : null}
+            {tab === "readiness" ? (
+              data.tunnel_id ? (
+                <Ready status={data} />
+              ) : (
+                <Alert tone="warning" title={t("Create a tunnel first")}>
+                  {t("Preflight readiness checks become available after creating a tunnel.")}
+                </Alert>
+              )
+            ) : null}
+          </div>
         </>
       ) : (
         <p className="text-sm text-muted">{t("Loading…")}</p>
