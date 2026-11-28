@@ -81,6 +81,7 @@ Read the guides online, for each release and in English or Vietnamese, at [devel
 | Topic | Document |
 | --- | --- |
 | Remote servers and the agent protocol | [docs/agent.md](docs/agent.md) |
+| Database console, insights and agent access | [docs/databases.md](docs/databases.md) |
 | Databases and backups | [docs/backups.md](docs/backups.md) |
 | Compose stacks and templates | [docs/stacks.md](docs/stacks.md) |
 | GitHub App and push-to-deploy | [docs/github-app.md](docs/github-app.md) |

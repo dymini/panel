@@ -3,7 +3,10 @@
 Dymini Panel ships an iOS companion app (Expo) in `app/`. It controls the panel from an
 iPhone instead of the browser: dashboard and server metrics, service actions
 (deploy, start, stop, restart), container logs, environment variables, domains,
-compose stack actions, backup jobs, and panel updates.
+compose stack actions, backup jobs, panel updates, and databases: health numbers and
+charts, SQL and Redis consoles, tables and keys, insights, sessions and agent access
+(see [databases.md](databases.md)). Database data access follows each database's
+agent access setting, like any agent.
 
 ## Interface
 
