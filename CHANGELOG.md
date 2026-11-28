@@ -8,6 +8,8 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-11-28
+
 ### Added
 - **Database console API for Postgres, MySQL, MariaDB and Redis.** Browse tables, columns, indexes and rows, run read-only queries and query plans, run change scripts (in one transaction when the engine allows it), scan and read Redis keys, run Redis commands, list sessions and cancel or terminate them — all through the database's own client inside its container, so remote servers work and no port has to be opened. Destructive statements (DROP, TRUNCATE, ALTER … DROP, DELETE/UPDATE without WHERE, FLUSHALL) are refused until confirmed, and client commands that could reach the container's shell or files are always refused.
 - **Database insights.** One call checks a database for missing, unused, duplicate or invalid indexes, foreign keys without an index, tables without a primary key, dead rows, long-running or blocked sessions, low cache hit ratio, connection and memory limits, failed persistence and slow queries, and gives each finding a suggested fix to review and run.
