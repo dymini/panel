@@ -12,6 +12,7 @@ mod cloudflare;
 mod compose;
 mod crypto;
 mod database;
+pub mod dbconsole;
 mod driver;
 mod dymini_panel_image;
 mod envelope;
