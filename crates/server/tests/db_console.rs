@@ -1,0 +1,915 @@
+//! Database console: settings, agent access policy, MCP scopes, and (with
+//! `DYMINI_PANEL_DOCKER_TESTS=1`) real Postgres, MySQL and Redis containers.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use base64::Engine;
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use tower::ServiceExt;
+
+fn app(pool: PgPool) -> axum::Router {
+    let url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://localhost/dymini-panel".into());
+    let data_dir =
+        std::env::temp_dir().join(format!("dymini-panel-console-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let vars = HashMap::from([
+        ("DATABASE_URL".into(), url),
+        ("DYMINI_PANEL_MASTER_KEY".into(), "cc".repeat(32)),
+        ("DYMINI_PANEL_SETUP_TOKEN".into(), "test-setup-token".into()),
+        ("DYMINI_PANEL_COOKIE_SECURE".into(), "false".into()),
+        (
+            "DYMINI_PANEL_PUBLIC_URL".into(),
+            "https://panel.example".into(),
+        ),
+        (
+            "DYMINI_PANEL_DATA_DIR".into(),
+            data_dir.display().to_string(),
+        ),
+    ]);
+    let config = dymini_panel_server::Config::from_map(&vars, |_| unreachable!()).unwrap();
+    dymini_panel_server::router(dymini_panel_server::AppState::new(pool, config))
+}
+
+struct Reply {
+    status: StatusCode,
+    body: Value,
+    cookie: Option<String>,
+}
+
+enum Auth<'a> {
+    None,
+    Session(&'a str, &'a str),
+    Bearer(&'a str),
+}
+
+async fn send(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    auth: Auth<'_>,
+    content_type: &str,
+    body: Option<Vec<u8>>,
+) -> Reply {
+    let mut builder = Request::builder().method(method).uri(path);
+    match auth {
+        Auth::None => {}
+        Auth::Session(cookie, csrf) => {
+            builder = builder
+                .header("cookie", format!("dymini_panel_session={cookie}"))
+                .header("x-csrf-token", csrf);
+        }
+        Auth::Bearer(token) => builder = builder.header("authorization", format!("Bearer {token}")),
+    }
+    if body.is_some() {
+        builder = builder.header("content-type", content_type);
+    }
+    let response = app
+        .clone()
+        .oneshot(builder.body(Body::from(body.unwrap_or_default())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let cookie = response
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .and_then(|pair| pair.strip_prefix("dymini_panel_session="))
+        .map(str::to_owned);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    Reply {
+        status,
+        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        cookie,
+    }
+}
+
+struct Client {
+    app: axum::Router,
+    cookie: String,
+    csrf: String,
+}
+
+impl Client {
+    async fn owner(app: axum::Router) -> Self {
+        let created = send(
+            &app,
+            "POST",
+            "/api/v1/setup",
+            Auth::None,
+            "application/json",
+            Some(
+                json!({
+                    "setup_token": "test-setup-token",
+                    "email": "owner@example.com",
+                    "password": "correct-horse-battery",
+                    "display_name": "Owner"
+                })
+                .to_string()
+                .into_bytes(),
+            ),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::OK);
+        Self {
+            cookie: created.cookie.unwrap(),
+            csrf: created.body["csrf_token"].as_str().unwrap().to_owned(),
+            app,
+        }
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> Reply {
+        send(
+            &self.app,
+            method,
+            path,
+            Auth::Session(&self.cookie, &self.csrf),
+            "application/json",
+            body.map(|b| b.to_string().into_bytes()),
+        )
+        .await
+    }
+
+    async fn ok(&self, method: &str, path: &str, body: Option<Value>) -> Value {
+        let reply = self.call(method, path, body).await;
+        assert!(
+            reply.status.is_success(),
+            "{method} {path} -> {} {}",
+            reply.status,
+            reply.body
+        );
+        reply.body
+    }
+
+    async fn environment(&self, kind: &str) -> (String, String) {
+        let server = self
+            .ok(
+                "POST",
+                "/api/v1/servers",
+                Some(json!({ "name": kind, "kind": kind })),
+            )
+            .await;
+        let project = self
+            .ok("POST", "/api/v1/projects", Some(json!({ "name": "data" })))
+            .await;
+        let environment = self
+            .ok(
+                "POST",
+                &format!(
+                    "/api/v1/projects/{}/environments",
+                    project["id"].as_str().unwrap()
+                ),
+                Some(json!({ "name": "prod" })),
+            )
+            .await;
+        (
+            server["id"].as_str().unwrap().to_owned(),
+            environment["id"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    /// An agent access token approved with `template`.
+    async fn agent(&self, template: &str) -> String {
+        let registered = send(
+            &self.app,
+            "POST",
+            "/oauth/register",
+            Auth::None,
+            "application/json",
+            Some(json!({"client_name": "Console test agent", "redirect_uris": ["http://127.0.0.1:9/callback"]}).to_string().into_bytes()),
+        )
+        .await;
+        let client = registered.body["client_id"].as_str().unwrap().to_owned();
+        let verifier = "v".repeat(64);
+        let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(Sha256::digest(verifier.as_bytes()));
+        let consent = self
+            .call(
+                "POST",
+                "/api/v1/mcp/consent",
+                Some(json!({
+                    "client_id": client, "redirect_uri": "http://127.0.0.1:9/callback",
+                    "code_challenge": challenge, "code_challenge_method": "S256",
+                    "state": "console-state", "template": template
+                })),
+            )
+            .await;
+        assert_eq!(consent.status, StatusCode::OK, "{}", consent.body);
+        let redirect = url::Url::parse(consent.body["redirect"].as_str().unwrap()).unwrap();
+        let code = redirect
+            .query_pairs()
+            .find(|(k, _)| k == "code")
+            .unwrap()
+            .1
+            .into_owned();
+        let form = format!(
+            "grant_type=authorization_code&code={code}&redirect_uri={}&client_id={client}&code_verifier={verifier}",
+            percent_encoding::utf8_percent_encode("http://127.0.0.1:9/callback", percent_encoding::NON_ALPHANUMERIC)
+        );
+        let tokens = send(
+            &self.app,
+            "POST",
+            "/oauth/token",
+            Auth::None,
+            "application/x-www-form-urlencoded",
+            Some(form.into_bytes()),
+        )
+        .await;
+        assert_eq!(tokens.status, StatusCode::OK, "{}", tokens.body);
+        tokens.body["access_token"].as_str().unwrap().to_owned()
+    }
+}
+
+async fn as_agent(
+    app: &axum::Router,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Reply {
+    send(
+        app,
+        method,
+        path,
+        Auth::Bearer(token),
+        "application/json",
+        body.map(|b| b.to_string().into_bytes()),
+    )
+    .await
+}
+
+fn code(reply: &Reply) -> &str {
+    reply.body["error"]["code"].as_str().unwrap_or_default()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn settings_policy_and_scopes_without_docker(pool: PgPool) {
+    let client = Client::owner(app(pool.clone())).await;
+    let (server_id, environment_id) = client.environment("remote").await;
+    let created = client
+        .call(
+            "POST",
+            &format!("/api/v1/environments/{environment_id}/databases"),
+            Some(json!({ "name": "pg", "engine": "postgres", "version": "16", "server_id": server_id })),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CONFLICT, "{}", created.body);
+    let services = client
+        .ok(
+            "GET",
+            &format!("/api/v1/environments/{environment_id}/services"),
+            None,
+        )
+        .await;
+    let id = services
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "pg")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let base = format!("/api/v1/services/{id}/db");
+
+    let settings = client.ok("GET", &format!("{base}/settings"), None).await;
+    assert_eq!(settings["agent_access"], "read");
+    assert_eq!(settings["max_rows"], 500);
+    assert_eq!(settings["timeout_secs"], 30);
+    let invalid = client
+        .call(
+            "PUT",
+            &format!("{base}/settings"),
+            Some(json!({ "agent_access": "everything" })),
+        )
+        .await;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    let invalid = client
+        .call(
+            "PUT",
+            &format!("{base}/settings"),
+            Some(json!({ "max_rows": 0 })),
+        )
+        .await;
+    assert_eq!(code(&invalid), "invalid_max_rows");
+    let saved = client
+        .ok(
+            "PUT",
+            &format!("{base}/settings"),
+            Some(json!({ "agent_access": "off", "max_rows": 100 })),
+        )
+        .await;
+    assert_eq!(saved["agent_access"], "off");
+    assert_eq!(saved["max_rows"], 100);
+
+    // People are not bound by the agent policy; the database simply has no container.
+    let reply = client
+        .call(
+            "POST",
+            &format!("{base}/query"),
+            Some(json!({ "sql": "SELECT 1" })),
+        )
+        .await;
+    assert_eq!(code(&reply), "not_running", "{}", reply.body);
+
+    let full = client.agent("full").await;
+    let app = &client.app;
+    let reply = as_agent(
+        app,
+        &full,
+        "POST",
+        &format!("{base}/query"),
+        Some(json!({ "sql": "SELECT 1" })),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert_eq!(code(&reply), "agent_access_off");
+    let reply = as_agent(app, &full, "GET", &format!("{base}/overview"), None).await;
+    assert_eq!(
+        code(&reply),
+        "not_running",
+        "statistics stay available when access is off"
+    );
+    let reply = as_agent(
+        app,
+        &full,
+        "PUT",
+        &format!("{base}/settings"),
+        Some(json!({ "agent_access": "read" })),
+    )
+    .await;
+    assert_eq!(code(&reply), "agent_cannot_raise_access");
+
+    client
+        .ok(
+            "PUT",
+            &format!("{base}/settings"),
+            Some(json!({ "agent_access": "read" })),
+        )
+        .await;
+    let reply = as_agent(
+        app,
+        &full,
+        "POST",
+        &format!("{base}/query"),
+        Some(json!({ "sql": "SELECT 1" })),
+    )
+    .await;
+    assert_eq!(code(&reply), "not_running");
+    let reply = as_agent(
+        app,
+        &full,
+        "POST",
+        &format!("{base}/execute"),
+        Some(json!({ "sql": "DELETE FROM t WHERE id = 1" })),
+    )
+    .await;
+    assert_eq!(code(&reply), "agent_read_only");
+    let reply = as_agent(
+        app,
+        &full,
+        "POST",
+        &format!("{base}/activity/12/cancel"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(code(&reply), "agent_read_only");
+    let reply = as_agent(
+        app,
+        &full,
+        "PUT",
+        &format!("{base}/settings"),
+        Some(json!({ "agent_access": "off" })),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::OK,
+        "agents may lower access: {}",
+        reply.body
+    );
+
+    client
+        .ok(
+            "PUT",
+            &format!("{base}/settings"),
+            Some(json!({ "agent_access": "read_write" })),
+        )
+        .await;
+    let reply = as_agent(
+        app,
+        &full,
+        "POST",
+        &format!("{base}/execute"),
+        Some(json!({ "sql": "DELETE FROM t WHERE id = 1" })),
+    )
+    .await;
+    assert_eq!(code(&reply), "not_running");
+
+    // A read-only grant reaches the read-only POST endpoints but not writes.
+    let reader = client.agent("read-all").await;
+    let reply = as_agent(
+        app,
+        &reader,
+        "POST",
+        &format!("{base}/query"),
+        Some(json!({ "sql": "SELECT 1" })),
+    )
+    .await;
+    assert_eq!(code(&reply), "not_running", "{}", reply.body);
+    let reply = as_agent(
+        app,
+        &reader,
+        "POST",
+        &format!("{base}/explain"),
+        Some(json!({ "sql": "SELECT 1" })),
+    )
+    .await;
+    assert_eq!(code(&reply), "not_running", "{}", reply.body);
+    let reply = as_agent(
+        app,
+        &reader,
+        "POST",
+        &format!("{base}/execute"),
+        Some(json!({ "sql": "SELECT 1" })),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert_ne!(code(&reply), "not_running");
+
+    let listed = send(
+        app,
+        "POST",
+        "/mcp",
+        Auth::Bearer(&reader),
+        "application/json",
+        Some(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+                .to_string()
+                .into_bytes(),
+        ),
+    )
+    .await;
+    let tools = listed.body["result"]["tools"].as_array().unwrap();
+    let tool = |name: &str| tools.iter().find(|t| t["name"] == name).cloned();
+    let query_tool =
+        tool("post_v1_services__id__db_query").expect("read grant lists the query tool");
+    assert!(query_tool["description"]
+        .as_str()
+        .unwrap()
+        .contains("databases:read"));
+    let body = &query_tool["inputSchema"]["properties"]["body"];
+    assert!(
+        body["properties"]["sql"].is_object(),
+        "body schema is inlined: {body}"
+    );
+    assert!(tool("post_v1_services__id__db_execute").is_none());
+    assert!(tool("get_v1_services__id__db_insights").is_some());
+
+    let audit: Vec<String> = sqlx::query_scalar(
+        "SELECT action FROM audit_log WHERE action = 'database.console_settings'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audit.len(), 4);
+}
+
+async fn wait_ready(client: &Client, id: &str) -> Value {
+    let mut last = Value::Null;
+    for _ in 0..120 {
+        let reply = client
+            .call("GET", &format!("/api/v1/services/{id}/db/overview"), None)
+            .await;
+        if reply.status == StatusCode::OK {
+            return reply.body;
+        }
+        last = reply.body;
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+    }
+    panic!("database {id} never answered: {last}");
+}
+
+async fn create(
+    client: &Client,
+    environment_id: &str,
+    server_id: &str,
+    name: &str,
+    engine: &str,
+    version: &str,
+) -> String {
+    let created = client
+        .ok(
+            "POST",
+            &format!("/api/v1/environments/{environment_id}/databases"),
+            Some(json!({ "name": name, "engine": engine, "version": version, "server_id": server_id })),
+        )
+        .await;
+    created["id"].as_str().unwrap().to_owned()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn docker_console_round_trip(pool: PgPool) {
+    if std::env::var("DYMINI_PANEL_DOCKER_TESTS").as_deref() != Ok("1") {
+        eprintln!("skipping: set DYMINI_PANEL_DOCKER_TESTS=1 to run Docker console tests");
+        return;
+    }
+    let client = Client::owner(app(pool.clone())).await;
+    let (server_id, environment_id) = client.environment("local").await;
+    let suffix = &uuid::Uuid::new_v4().simple().to_string()[..6];
+    let pg = create(
+        &client,
+        &environment_id,
+        &server_id,
+        &format!("pg{suffix}"),
+        "postgres",
+        "16",
+    )
+    .await;
+    let my = create(
+        &client,
+        &environment_id,
+        &server_id,
+        &format!("my{suffix}"),
+        "mysql",
+        "8.4",
+    )
+    .await;
+    let rd = create(
+        &client,
+        &environment_id,
+        &server_id,
+        &format!("rd{suffix}"),
+        "redis",
+        "7.4",
+    )
+    .await;
+    let maria = create(
+        &client,
+        &environment_id,
+        &server_id,
+        &format!("ma{suffix}"),
+        "mariadb",
+        "11.4",
+    )
+    .await;
+    let result = std::panic::AssertUnwindSafe(round_trip(&client, &pg, &my, &rd, &maria));
+    let outcome = futures_util::FutureExt::catch_unwind(result).await;
+    for id in [&pg, &my, &rd, &maria] {
+        client
+            .call(
+                "DELETE",
+                &format!("/api/v1/services/{id}/database?purge_volume=true"),
+                None,
+            )
+            .await;
+    }
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+async fn round_trip(client: &Client, pg: &str, my: &str, rd: &str, maria: &str) {
+    // Postgres
+    let overview = wait_ready(client, pg).await;
+    assert!(
+        overview["stats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["key"] == "connections"),
+        "{overview}"
+    );
+    let base = format!("/api/v1/services/{pg}/db");
+    let created = client
+        .ok(
+            "POST",
+            &format!("{base}/execute"),
+            Some(json!({ "sql": "CREATE TABLE notes (id int PRIMARY KEY, body text, note text);\nINSERT INTO notes VALUES (1, 'a,b', NULL), (2, '', 'multi\nline') RETURNING id;" })),
+        )
+        .await;
+    assert_eq!(created["transactional"], true);
+    assert_eq!(created["statements"][1]["affected_rows"], 2, "{created}");
+    assert_eq!(
+        created["statements"][1]["result"]["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let rows = client
+        .ok(
+            "POST",
+            &format!("{base}/query"),
+            Some(json!({ "sql": "SELECT * FROM notes ORDER BY id" })),
+        )
+        .await;
+    assert_eq!(rows["result"]["columns"], json!(["id", "body", "note"]));
+    assert_eq!(
+        rows["result"]["rows"],
+        json!([["1", "a,b", null], ["2", "", "multi\nline"]])
+    );
+    let capped = client
+        .ok(
+            "POST",
+            &format!("{base}/query"),
+            Some(json!({ "sql": "SELECT generate_series(1, 50) AS n", "max_rows": 10 })),
+        )
+        .await;
+    assert_eq!(capped["result"]["rows"].as_array().unwrap().len(), 10);
+    assert_eq!(capped["result"]["truncated"], true);
+    let write = client
+        .call(
+            "POST",
+            &format!("{base}/query"),
+            Some(json!({ "sql": "DELETE FROM notes" })),
+        )
+        .await;
+    assert_eq!(code(&write), "write_statement");
+    let sneaky = client.call("POST", &format!("{base}/query"), Some(json!({ "sql": "SELECT 1 FROM (SELECT set_config('default_transaction_read_only', 'off', false)) s" }))).await;
+    assert_eq!(code(&sneaky), "read_denied");
+    let shell = client
+        .call(
+            "POST",
+            &format!("{base}/query"),
+            Some(json!({ "sql": "\\! id" })),
+        )
+        .await;
+    assert_eq!(code(&shell), "invalid_sql");
+    let drop = client
+        .call(
+            "POST",
+            &format!("{base}/execute"),
+            Some(json!({ "sql": "DROP TABLE notes" })),
+        )
+        .await;
+    assert_eq!(drop.status, StatusCode::CONFLICT);
+    assert_eq!(code(&drop), "confirmation_required");
+    let failed = client.call("POST", &format!("{base}/execute"), Some(json!({ "sql": "INSERT INTO notes VALUES (3, 'x', 'y'); INSERT INTO missing VALUES (1)" }))).await;
+    assert_eq!(code(&failed), "statement_failed");
+    assert!(
+        failed.body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Statement 2 of 2 failed"),
+        "{}",
+        failed.body
+    );
+    assert!(failed.body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("rolled back"));
+    let count = client
+        .ok(
+            "POST",
+            &format!("{base}/query"),
+            Some(json!({ "sql": "SELECT count(*) AS n FROM notes" })),
+        )
+        .await;
+    assert_eq!(
+        count["result"]["rows"][0][0], "2",
+        "failed script was rolled back"
+    );
+    let index = client
+        .ok(
+            "POST",
+            &format!("{base}/execute"),
+            Some(json!({ "sql": "CREATE INDEX CONCURRENTLY notes_body ON notes (body)" })),
+        )
+        .await;
+    assert_eq!(index["transactional"], false);
+    let tables = client.ok("GET", &format!("{base}/tables"), None).await;
+    assert!(tables
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["name"] == "notes"));
+    let detail = client
+        .ok("GET", &format!("{base}/table?name=notes"), None)
+        .await;
+    assert_eq!(detail["columns"].as_array().unwrap().len(), 3);
+    assert!(detail["indexes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["name"] == "notes_body"));
+    let missing = client
+        .call("GET", &format!("{base}/table?name=nope"), None)
+        .await;
+    assert!(missing.status.is_client_error());
+    let page = client
+        .ok(
+            "GET",
+            &format!("{base}/rows?name=notes&limit=1&order_by=id&order=desc"),
+            None,
+        )
+        .await;
+    assert_eq!(page["result"]["rows"][0][0], "2");
+    assert_eq!(page["result"]["truncated"], true);
+    let plan = client
+        .ok(
+            "POST",
+            &format!("{base}/explain"),
+            Some(json!({ "sql": "SELECT * FROM notes WHERE id = 1", "analyze": true })),
+        )
+        .await;
+    assert!(
+        plan["result"]["rows"]
+            .to_string()
+            .contains("Execution Time"),
+        "{plan}"
+    );
+    let insights = client.ok("GET", &format!("{base}/insights"), None).await;
+    assert!(
+        insights["skipped"].as_array().unwrap().is_empty(),
+        "{insights}"
+    );
+    client.ok("GET", &format!("{base}/activity"), None).await;
+    let dropped = client
+        .ok(
+            "POST",
+            &format!("{base}/execute"),
+            Some(json!({ "sql": "DROP TABLE notes", "confirm_destructive": true })),
+        )
+        .await;
+    assert_eq!(dropped["statements"][0]["tag"], "DROP TABLE");
+
+    // MySQL
+    wait_ready(client, my).await;
+    let base = format!("/api/v1/services/{my}/db");
+    let created = client
+        .ok(
+            "POST",
+            &format!("{base}/execute"),
+            Some(json!({ "sql": "CREATE TABLE notes (id INT PRIMARY KEY, body TEXT); INSERT INTO notes VALUES (1, 'a<b>&'), (2, NULL);" })),
+        )
+        .await;
+    assert_eq!(created["transactional"], false);
+    assert_eq!(created["statements"][1]["affected_rows"], 2, "{created}");
+    let rows = client
+        .ok(
+            "POST",
+            &format!("{base}/query"),
+            Some(json!({ "sql": "SELECT * FROM notes ORDER BY id" })),
+        )
+        .await;
+    assert_eq!(rows["result"]["rows"], json!([["1", "a<b>&"], ["2", null]]));
+    let atomic = client.call("POST", &format!("{base}/execute"), Some(json!({ "sql": "INSERT INTO notes VALUES (3, 'x'); INSERT INTO notes VALUES (1, 'dup')" }))).await;
+    assert_eq!(code(&atomic), "statement_failed", "{}", atomic.body);
+    let count = client
+        .ok(
+            "POST",
+            &format!("{base}/query"),
+            Some(json!({ "sql": "SELECT COUNT(*) AS n FROM notes" })),
+        )
+        .await;
+    assert_eq!(count["result"]["rows"][0][0], "2");
+    let blocked = client
+        .call(
+            "POST",
+            &format!("{base}/query"),
+            Some(json!({ "sql": "system id" })),
+        )
+        .await;
+    assert_eq!(code(&blocked), "invalid_sql");
+    let detail = client
+        .ok("GET", &format!("{base}/table?name=notes"), None)
+        .await;
+    assert_eq!(detail["columns"].as_array().unwrap().len(), 2);
+    client.ok("GET", &format!("{base}/insights"), None).await;
+    client.ok("GET", &format!("{base}/activity"), None).await;
+    client
+        .ok(
+            "POST",
+            &format!("{base}/explain"),
+            Some(json!({ "sql": "SELECT * FROM notes" })),
+        )
+        .await;
+
+    // MariaDB: its own client binary and statement timeout setting.
+    wait_ready(client, maria).await;
+    let base = format!("/api/v1/services/{maria}/db");
+    client
+        .ok("POST", &format!("{base}/execute"), Some(json!({ "sql": "CREATE TABLE t (id INT PRIMARY KEY); INSERT INTO t VALUES (1), (2)" })))
+        .await;
+    let rows = client
+        .ok(
+            "POST",
+            &format!("{base}/query"),
+            Some(json!({ "sql": "SELECT id FROM t ORDER BY id", "timeout_secs": 5 })),
+        )
+        .await;
+    assert_eq!(rows["result"]["rows"], json!([["1"], ["2"]]));
+    let slow = client
+        .call(
+            "POST",
+            &format!("{base}/query"),
+            Some(json!({ "sql": "SELECT SLEEP(5) AS s", "timeout_secs": 1 })),
+        )
+        .await;
+    assert_eq!(code(&slow), "query_timeout", "{}", slow.body);
+    client.ok("GET", &format!("{base}/insights"), None).await;
+
+    // Redis
+    wait_ready(client, rd).await;
+    let base = format!("/api/v1/services/{rd}/db");
+    client
+        .ok(
+            "POST",
+            &format!("{base}/redis/execute"),
+            Some(json!({ "args": ["HSET", "user:1", "name", "Ann", "age", "30"] })),
+        )
+        .await;
+    client
+        .ok(
+            "POST",
+            &format!("{base}/redis/execute"),
+            Some(json!({ "command": "SET greeting \"hello world\" EX 600" })),
+        )
+        .await;
+    let got = client
+        .ok(
+            "POST",
+            &format!("{base}/redis/query"),
+            Some(json!({ "args": ["HGETALL", "user:1"] })),
+        )
+        .await;
+    assert_eq!(got["reply"]["name"], "Ann", "{got}");
+    let write = client
+        .call(
+            "POST",
+            &format!("{base}/redis/query"),
+            Some(json!({ "args": ["DEL", "user:1"] })),
+        )
+        .await;
+    assert_eq!(code(&write), "write_statement");
+    let keys = client
+        .call(
+            "POST",
+            &format!("{base}/redis/query"),
+            Some(json!({ "args": ["KEYS", "*"] })),
+        )
+        .await;
+    assert_eq!(code(&keys), "invalid_sql");
+    let error = client
+        .call(
+            "POST",
+            &format!("{base}/redis/query"),
+            Some(json!({ "args": ["GET", "user:1"] })),
+        )
+        .await;
+    assert_eq!(
+        code(&error),
+        "query_failed",
+        "WRONGTYPE is reported: {}",
+        error.body
+    );
+    let page = client
+        .ok("GET", &format!("{base}/keys?pattern=*&count=100"), None)
+        .await;
+    assert_eq!(page["keys"].as_array().unwrap().len(), 2, "{page}");
+    let key = client
+        .ok("GET", &format!("{base}/key?key=user:1"), None)
+        .await;
+    assert_eq!(key["type"], "hash");
+    assert_eq!(key["length"], 2);
+    let ttl = client
+        .ok("GET", &format!("{base}/key?key=greeting"), None)
+        .await;
+    assert_eq!(ttl["value"], "hello world");
+    assert!(ttl["ttl_ms"].as_i64().unwrap() > 0);
+    let flush = client
+        .call(
+            "POST",
+            &format!("{base}/redis/execute"),
+            Some(json!({ "args": ["FLUSHALL"] })),
+        )
+        .await;
+    assert_eq!(code(&flush), "confirmation_required");
+    let insights = client.ok("GET", &format!("{base}/insights"), None).await;
+    assert!(
+        insights["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["check"] == "no_maxmemory"),
+        "{insights}"
+    );
+    let sessions = client.ok("GET", &format!("{base}/activity"), None).await;
+    assert!(!sessions.as_array().unwrap().is_empty());
+    let sql = client
+        .call(
+            "POST",
+            &format!("{base}/query"),
+            Some(json!({ "sql": "SELECT 1" })),
+        )
+        .await;
+    assert_eq!(code(&sql), "engine_mismatch");
+}

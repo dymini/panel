@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO database_console_settings (service_id, agent_access, max_rows, timeout_secs, updated_by)\n        VALUES ($1, $2, $3, $4, $5)\n        ON CONFLICT (service_id) DO UPDATE\n        SET agent_access = EXCLUDED.agent_access, max_rows = EXCLUDED.max_rows,\n            timeout_secs = EXCLUDED.timeout_secs, updated_by = EXCLUDED.updated_by, updated_at = now()\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int4",
+        "Int4",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d9f7b62beecf1594fea3217a63e4881970bb4d3726bc507dae75f99907c5a8e3"
+}

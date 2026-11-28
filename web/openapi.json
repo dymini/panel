@@ -5464,6 +5464,409 @@
         }
       }
     },
+    "/api/v1/services/{id}/db/activity": {
+      "get": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "List database sessions with state, duration, current query and blocking sessions (pg_stat_activity, processlist, or CLIENT LIST)",
+        "operationId": "get_v1_services__id__db_activity",
+        "responses": {
+          "200": {
+            "description": "List database sessions with state, duration, current query and blocking sessions (pg_stat_activity, processlist, or CLIENT LIST)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DbSession"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/db/activity/{session}/cancel": {
+      "post": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Cancel the running statement of a session; terminate=true closes the whole session. The session id comes from …/db/activity. Needs write access and, for agent grants, agent_access=read_write",
+        "operationId": "post_v1_services__id__db_activity__session__cancel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbCancelRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Cancel the running statement of a session; terminate=true closes the whole session. The session id comes from …/db/activity. Needs write access and, for agent grants, agent_access=read_write",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbCancelResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/db/execute": {
+      "post": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Run SQL that changes data or schema (INSERT, UPDATE, DELETE, CREATE INDEX [CONCURRENTLY], ALTER, VACUUM, ANALYZE, …). Several statements separated by ';' run in one transaction when the engine allows it (transactional=true: all or nothing). Needs write access and, for agent grants, agent_access=read_write. DROP, TRUNCATE, ALTER … DROP and DELETE/UPDATE without WHERE return 409 confirmation_required until confirm_destructive=true. Client commands (\\d, \\!, SOURCE, …), COPY, LOAD DATA and server file access are refused",
+        "operationId": "post_v1_services__id__db_execute",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbExecuteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Run SQL that changes data or schema (INSERT, UPDATE, DELETE, CREATE INDEX [CONCURRENTLY], ALTER, VACUUM, ANALYZE, …). Several statements separated by ';' run in one transaction when the engine allows it (transactional=true: all or nothing). Needs write access and, for agent grants, agent_access=read_write. DROP, TRUNCATE, ALTER … DROP and DELETE/UPDATE without WHERE return 409 confirmation_required until confirm_destructive=true. Client commands (\\d, \\!, SOURCE, …), COPY, LOAD DATA and server file access are refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbExecuteResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/db/explain": {
+      "post": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Show the query plan of one statement. Body: sql (without EXPLAIN); analyze=true runs it and reports real timings (read statements only). Use it to check that a new index is used",
+        "operationId": "post_v1_services__id__db_explain",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbExplainRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Show the query plan of one statement. Body: sql (without EXPLAIN); analyze=true runs it and reports real timings (read statements only). Use it to check that a new index is used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbQueryResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/db/insights": {
+      "get": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Run health checks and get findings, each with a suggested SQL statement or Redis command: missing, unused, duplicate or invalid indexes, foreign keys without index, tables without primary key, dead rows, long-running or blocked sessions, cache hit ratio, connection and memory limits, failed persistence, slow queries. Review a suggestion, then run it with …/db/execute or …/db/redis/execute",
+        "operationId": "get_v1_services__id__db_insights",
+        "responses": {
+          "200": {
+            "description": "Run health checks and get findings, each with a suggested SQL statement or Redis command: missing, unused, duplicate or invalid indexes, foreign keys without index, tables without primary key, dead rows, long-running or blocked sessions, cache hit ratio, connection and memory limits, failed persistence, slow queries. Review a suggestion, then run it with …/db/execute or …/db/redis/execute",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbInsights"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/db/key": {
+      "get": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Read one Redis key: type, TTL, memory, length and value (first 64 KiB of a string, or the first `limit` elements). Query: key (required), db (0-15), limit (1-1000, default 200)",
+        "operationId": "get_v1_services__id__db_key",
+        "responses": {
+          "200": {
+            "description": "Read one Redis key: type, TTL, memory, length and value (first 64 KiB of a string, or the first `limit` elements). Query: key (required), db (0-15), limit (1-1000, default 200)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbKeyDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/db/keys": {
+      "get": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Scan Redis keys with type, TTL and memory, without blocking the server. Query: pattern (glob, default *), cursor (start with 0, then pass the returned cursor until it is 0), count (1-1000 per step, default 200), type (string, list, set, zset, hash, stream), db (0-15)",
+        "operationId": "get_v1_services__id__db_keys",
+        "responses": {
+          "200": {
+            "description": "Scan Redis keys with type, TTL and memory, without blocking the server. Query: pattern (glob, default *), cursor (start with 0, then pass the returned cursor until it is 0), count (1-1000 per step, default 200), type (string, list, set, zset, hash, stream), db (0-15)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbKeyPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/db/overview": {
+      "get": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Database health numbers for Postgres, MySQL, MariaDB or Redis: connections, size, cache hit ratio, throughput counters, memory, uptime. Allowed whatever agent_access is. History for charts: GET /api/v1/metrics?service_id=<id>&metrics=db_connections,db_tps,db_ops_per_sec,db_cache_hit_ratio,db_size_bytes,db_memory_bytes",
+        "operationId": "get_v1_services__id__db_overview",
+        "responses": {
+          "200": {
+            "description": "Database health numbers for Postgres, MySQL, MariaDB or Redis: connections, size, cache hit ratio, throughput counters, memory, uptime. Allowed whatever agent_access is. History for charts: GET /api/v1/metrics?service_id=<id>&metrics=db_connections,db_tps,db_ops_per_sec,db_cache_hit_ratio,db_size_bytes,db_memory_bytes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbOverview"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/db/query": {
+      "post": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Run one read-only SQL statement (SELECT, WITH, SHOW, EXPLAIN, VALUES, TABLE, DESCRIBE) in a read-only session and get columns and rows (values are text or null). Body: sql; optional max_rows and timeout_secs, capped by the settings. Statements that change anything are refused with write_statement: use …/db/execute",
+        "operationId": "post_v1_services__id__db_query",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbQueryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Run one read-only SQL statement (SELECT, WITH, SHOW, EXPLAIN, VALUES, TABLE, DESCRIBE) in a read-only session and get columns and rows (values are text or null). Body: sql; optional max_rows and timeout_secs, capped by the settings. Statements that change anything are refused with write_statement: use …/db/execute",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbQueryResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/db/redis/execute": {
+      "post": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Run a Redis command that changes data or settings (SET, DEL, EXPIRE, HSET, LPUSH, ZADD, CONFIG SET maxmemory, SLOWLOG RESET, EVAL, …). Needs write access and, for agent grants, agent_access=read_write. FLUSHDB, FLUSHALL, SCRIPT FLUSH and FUNCTION FLUSH/DELETE need confirm_destructive=true",
+        "operationId": "post_v1_services__id__db_redis_execute",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbRedisRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Run a Redis command that changes data or settings (SET, DEL, EXPIRE, HSET, LPUSH, ZADD, CONFIG SET maxmemory, SLOWLOG RESET, EVAL, …). Needs write access and, for agent grants, agent_access=read_write. FLUSHDB, FLUSHALL, SCRIPT FLUSH and FUNCTION FLUSH/DELETE need confirm_destructive=true",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbRedisResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/db/redis/query": {
+      "post": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Run one read-only Redis command (GET, MGET, HGETALL, LRANGE, SMEMBERS, ZRANGE, SCAN, TTL, TYPE, INFO, SLOWLOG GET, MEMORY USAGE, CONFIG GET, …). Body: args array (preferred), or a command line; db 0-15. KEYS, MONITOR, SUBSCRIBE, blocking pops, SELECT and MULTI are refused with the alternative to use",
+        "operationId": "post_v1_services__id__db_redis_query",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbRedisRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Run one read-only Redis command (GET, MGET, HGETALL, LRANGE, SMEMBERS, ZRANGE, SCAN, TTL, TYPE, INFO, SLOWLOG GET, MEMORY USAGE, CONFIG GET, …). Body: args array (preferred), or a command line; db 0-15. KEYS, MONITOR, SUBSCRIBE, blocking pops, SELECT and MULTI are refused with the alternative to use",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbRedisResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/db/rows": {
+      "get": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Browse rows of one table. Query: name (required), schema, limit (default 100, at most max_rows), offset, order_by (column name), order (asc|desc). result.truncated=true means more rows follow; raise offset",
+        "operationId": "get_v1_services__id__db_rows",
+        "responses": {
+          "200": {
+            "description": "Browse rows of one table. Query: name (required), schema, limit (default 100, at most max_rows), offset, order_by (column name), order (asc|desc). result.truncated=true means more rows follow; raise offset",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbQueryResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/db/settings": {
+      "get": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Read the database console settings of a database service: agent_access (off, read, read_write) is what agent grants (AI agents, the iOS app) may do with its data; max_rows and timeout_secs are the per-query defaults and ceilings",
+        "operationId": "get_v1_services__id__db_settings",
+        "responses": {
+          "200": {
+            "description": "Read the database console settings of a database service: agent_access (off, read, read_write) is what agent grants (AI agents, the iOS app) may do with its data; max_rows and timeout_secs are the per-query defaults and ceilings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbConsoleSettings"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Change the database console settings (admin): agent_access off|read|read_write, max_rows 1-5000, timeout_secs 1-300. Agent grants may lower agent_access but never raise it",
+        "operationId": "put_v1_services__id__db_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveDbConsoleSettings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Change the database console settings (admin): agent_access off|read|read_write, max_rows 1-5000, timeout_secs 1-300. Agent grants may lower agent_access but never raise it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbConsoleSettings"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/db/table": {
+      "get": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Describe one table: columns (type, nullable, default) and indexes (definition, size, scans). Query: name (required), schema (default public on Postgres; the service database on MySQL/MariaDB)",
+        "operationId": "get_v1_services__id__db_table",
+        "responses": {
+          "200": {
+            "description": "Describe one table: columns (type, nullable, default) and indexes (definition, size, scans). Query: name (required), schema (default public on Postgres; the service database on MySQL/MariaDB)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbTableDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/db/tables": {
+      "get": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "List tables and views of a SQL database with row estimates and sizes",
+        "operationId": "get_v1_services__id__db_tables",
+        "responses": {
+          "200": {
+            "description": "List tables and views of a SQL database with row estimates and sizes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DbTable"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/services/{id}/deploy": {
       "post": {
         "tags": [
@@ -9915,6 +10318,757 @@
           }
         }
       },
+      "DbCancelRequest": {
+        "type": "object",
+        "properties": {
+          "terminate": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Close the whole session instead of cancelling its current statement."
+          }
+        }
+      },
+      "DbCancelResult": {
+        "type": "object",
+        "required": [
+          "session",
+          "terminated",
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "The server accepted the request."
+          },
+          "session": {
+            "type": "string"
+          },
+          "terminated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DbColumn": {
+        "type": "object",
+        "required": [
+          "name",
+          "data_type",
+          "nullable"
+        ],
+        "properties": {
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "data_type": {
+            "type": "string"
+          },
+          "default_value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "nullable": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DbConsoleSettings": {
+        "type": "object",
+        "required": [
+          "agent_access",
+          "max_rows",
+          "timeout_secs"
+        ],
+        "properties": {
+          "agent_access": {
+            "type": "string",
+            "description": "`off`, `read`, or `read_write`: what AI agents and apps signed in with\nan agent grant may do with this database's data."
+          },
+          "max_rows": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Default and maximum rows one query returns (1 to 5000)."
+          },
+          "timeout_secs": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Default and maximum seconds one statement may run (1 to 300)."
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "DbExecuteRequest": {
+        "type": "object",
+        "required": [
+          "sql"
+        ],
+        "properties": {
+          "confirm_destructive": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Required when a statement drops, truncates, or changes every row."
+          },
+          "max_rows": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "sql": {
+            "type": "string",
+            "description": "One or more statements separated by `;`."
+          },
+          "timeout_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "DbExecuteResponse": {
+        "type": "object",
+        "required": [
+          "transactional",
+          "statements",
+          "elapsed_ms"
+        ],
+        "properties": {
+          "elapsed_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "statements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbStatementResult"
+            }
+          },
+          "transactional": {
+            "type": "boolean",
+            "description": "All statements ran in one transaction (all applied or none)."
+          }
+        }
+      },
+      "DbExplainRequest": {
+        "type": "object",
+        "required": [
+          "sql"
+        ],
+        "properties": {
+          "analyze": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Run it and report real timings. Only allowed for read statements."
+          },
+          "sql": {
+            "type": "string",
+            "description": "The statement to explain."
+          }
+        }
+      },
+      "DbFinding": {
+        "type": "object",
+        "description": "Something worth looking at, with how to fix it.",
+        "required": [
+          "severity",
+          "category",
+          "check",
+          "title",
+          "detail"
+        ],
+        "properties": {
+          "category": {
+            "type": "string",
+            "description": "`performance`, `indexes`, `maintenance`, `capacity`, `reliability`, or `schema`."
+          },
+          "check": {
+            "type": "string",
+            "description": "Stable machine name of the check, e.g. `unused_index`."
+          },
+          "detail": {
+            "type": "string"
+          },
+          "object": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Table, index, session or setting the finding is about."
+          },
+          "severity": {
+            "type": "string",
+            "description": "`critical`, `warning`, or `info`."
+          },
+          "suggestion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SQL or Redis command that addresses it. Review before running it with\nthe execute endpoint."
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "DbIndex": {
+        "type": "object",
+        "required": [
+          "name",
+          "definition",
+          "is_unique",
+          "is_primary",
+          "is_valid"
+        ],
+        "properties": {
+          "definition": {
+            "type": "string"
+          },
+          "is_primary": {
+            "type": "boolean"
+          },
+          "is_unique": {
+            "type": "boolean"
+          },
+          "is_valid": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "scans": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Index scans since statistics were reset (Postgres)."
+          },
+          "size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "DbInsights": {
+        "type": "object",
+        "required": [
+          "engine",
+          "findings",
+          "skipped",
+          "checked_at"
+        ],
+        "properties": {
+          "checked_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbFinding"
+            },
+            "description": "Critical first, then warnings, then information."
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Checks that could not run, with the reason."
+          },
+          "slow_queries": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QueryResult",
+                "description": "Slowest statements (pg_stat_statements, performance_schema, or SLOWLOG), when available."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "DbKey": {
+        "type": "object",
+        "required": [
+          "key",
+          "type",
+          "ttl_ms",
+          "memory_bytes"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "memory_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ttl_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds to expiry; -1 without expiry."
+          },
+          "type": {
+            "type": "string"
+          }
+        }
+      },
+      "DbKeyDetail": {
+        "type": "object",
+        "required": [
+          "key",
+          "type",
+          "ttl_ms",
+          "value",
+          "truncated"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Elements (or bytes for strings) in the key."
+          },
+          "memory_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "ttl_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "type": {
+            "type": "string"
+          },
+          "value": {
+            "type": "object",
+            "description": "String value (first 64 KiB), list/set items, `[field, value]` /\n`[member, score]` pairs, or `[id, [[field, value]]]` stream entries."
+          }
+        }
+      },
+      "DbKeyPage": {
+        "type": "object",
+        "required": [
+          "cursor",
+          "keys"
+        ],
+        "properties": {
+          "cursor": {
+            "type": "string",
+            "description": "Pass back as `cursor` for the next page; `0` means the scan is complete."
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbKey"
+            }
+          }
+        }
+      },
+      "DbOverview": {
+        "type": "object",
+        "required": [
+          "engine",
+          "version",
+          "stats",
+          "chart_metrics",
+          "agent_access",
+          "checked_at"
+        ],
+        "properties": {
+          "agent_access": {
+            "type": "string"
+          },
+          "chart_metrics": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Metric names with history for this engine: pass them to\n`GET /api/v1/metrics?service_id=…&metrics=…` (at most 8 per call)."
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "server_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Version reported by the running server."
+          },
+          "stats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbStat"
+            }
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "DbQueryRequest": {
+        "type": "object",
+        "required": [
+          "sql"
+        ],
+        "properties": {
+          "max_rows": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "sql": {
+            "type": "string",
+            "description": "One read-only statement (SELECT, WITH, SHOW, EXPLAIN, VALUES, TABLE, DESCRIBE)."
+          },
+          "timeout_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "DbQueryResponse": {
+        "type": "object",
+        "required": [
+          "statement",
+          "result",
+          "elapsed_ms"
+        ],
+        "properties": {
+          "elapsed_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "result": {
+            "$ref": "#/components/schemas/QueryResult"
+          },
+          "statement": {
+            "type": "string",
+            "description": "The statement with string literals hidden."
+          }
+        }
+      },
+      "DbRedisRequest": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Arguments, e.g. `[\"HGETALL\", \"user:1\"]`. Preferred over `command`."
+          },
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A command line as typed in redis-cli, e.g. `SET \"a key\" value EX 60`."
+          },
+          "confirm_destructive": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Required for FLUSHDB, FLUSHALL, SCRIPT FLUSH and FUNCTION FLUSH/DELETE."
+          },
+          "db": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Logical database, 0 to 15. Defaults to 0.",
+            "minimum": 0
+          }
+        }
+      },
+      "DbRedisResponse": {
+        "type": "object",
+        "required": [
+          "command",
+          "kind",
+          "reply",
+          "elapsed_ms"
+        ],
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string",
+            "description": "`read` or `write`."
+          },
+          "reply": {
+            "type": "object",
+            "description": "The reply as JSON (strings, numbers, arrays, maps, or null)."
+          }
+        }
+      },
+      "DbSession": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "blocked_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "database": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "query": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "user_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "waiting_on": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DbStat": {
+        "type": "object",
+        "description": "One number on the overview.",
+        "required": [
+          "key",
+          "label",
+          "value",
+          "unit"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Stable machine name, e.g. `cache_hit_ratio`."
+          },
+          "label": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string",
+            "description": "`count`, `bytes`, `percent`, `seconds`, `ms`, or `ratio`."
+          },
+          "value": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "DbStatementResult": {
+        "type": "object",
+        "required": [
+          "index",
+          "statement",
+          "kind"
+        ],
+        "properties": {
+          "affected_rows": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string",
+            "description": "`read` or `write`."
+          },
+          "result": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QueryResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "statement": {
+            "type": "string"
+          },
+          "tag": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Command tag such as `UPDATE 3`."
+          }
+        }
+      },
+      "DbTable": {
+        "type": "object",
+        "required": [
+          "schema",
+          "name",
+          "kind"
+        ],
+        "properties": {
+          "index_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`table`, `view`, `materialized view`, `base table`, …"
+          },
+          "name": {
+            "type": "string"
+          },
+          "rows_estimate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "total_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "DbTableDetail": {
+        "type": "object",
+        "required": [
+          "schema",
+          "name",
+          "columns",
+          "indexes"
+        ],
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbColumn"
+            }
+          },
+          "indexes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbIndex"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          }
+        }
+      },
       "DeployBody": {
         "type": "object",
         "properties": {
@@ -13824,6 +14978,39 @@
           }
         }
       },
+      "QueryResult": {
+        "type": "object",
+        "description": "Rows returned by a statement. Every value is text or `null`.",
+        "required": [
+          "columns",
+          "rows",
+          "truncated"
+        ],
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "More rows existed than were returned."
+          }
+        }
+      },
       "RateLimitStat": {
         "type": "object",
         "required": [
@@ -14612,6 +15799,32 @@
           "zone_id": {
             "type": "string",
             "description": "Optional legacy zone id. When supplied, this zone is enabled."
+          }
+        }
+      },
+      "SaveDbConsoleSettings": {
+        "type": "object",
+        "properties": {
+          "agent_access": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`off`, `read`, or `read_write`. Agents may only lower it."
+          },
+          "max_rows": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "timeout_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
           }
         }
       },

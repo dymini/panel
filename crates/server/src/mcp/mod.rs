@@ -116,8 +116,18 @@ pub(crate) fn tools() -> Vec<Tool> {
         .collect()
 }
 
+/// POST routes that only read: the handler enforces read-only execution, so
+/// they need the read scope and stay available to read-only grants.
+const READ_ONLY_POSTS: &[&str] = &[
+    "/api/v1/services/{id}/db/query",
+    "/api/v1/services/{id}/db/explain",
+    "/api/v1/services/{id}/db/redis/query",
+];
+
 pub(crate) fn required_scope(route: &Route) -> String {
-    let kind = if is_write(&route.method) {
+    let read_only_post =
+        matches!(route.method, HttpMethod::Post) && READ_ONLY_POSTS.contains(&route.path);
+    let kind = if is_write(&route.method) && !read_only_post {
         "write"
     } else {
         "read"

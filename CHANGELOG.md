@@ -8,6 +8,12 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Added
+- **Database console API for Postgres, MySQL, MariaDB and Redis.** Browse tables, columns, indexes and rows, run read-only queries and query plans, run change scripts (in one transaction when the engine allows it), scan and read Redis keys, run Redis commands, list sessions and cancel or terminate them — all through the database's own client inside its container, so remote servers work and no port has to be opened. Destructive statements (DROP, TRUNCATE, ALTER … DROP, DELETE/UPDATE without WHERE, FLUSHALL) are refused until confirmed, and client commands that could reach the container's shell or files are always refused.
+- **Database insights.** One call checks a database for missing, unused, duplicate or invalid indexes, foreign keys without an index, tables without a primary key, dead rows, long-running or blocked sessions, low cache hit ratio, connection and memory limits, failed persistence and slow queries, and gives each finding a suggested fix to review and run.
+- **Per-database agent access.** Each database has an agent access setting — off, read (default) or read and write — that bounds what AI agents and the iOS app may do with its data, on top of their approved scopes. Agents can lower it but never raise it, and every change and every write is recorded in the audit log.
+- **Database health history.** Running databases now record connections, throughput, reads and writes per second, cache hit ratio, size or memory, keys, long queries and lock waits every 30 seconds, available as `db_*` metrics for charts.
+
 ### Changed
 - **AI agents see request body fields.** MCP tools now publish the JSON schema of their request body (field names, types and descriptions) instead of only its name, so agents make fewer malformed calls.
 

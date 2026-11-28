@@ -1,5 +1,6 @@
 //! Server and service metrics every 10 seconds, alert evaluation, and daily Docker prune.
 
+pub mod databases;
 pub mod notify;
 pub mod rollup;
 

@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT agent_access, max_rows, timeout_secs, updated_at\n           FROM database_console_settings WHERE service_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "agent_access",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "max_rows",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 2,
+        "name": "timeout_secs",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "6f1f9a11a2ce9f4114720fb5dafba2508e87d98bca7ce91374be41754e259aca"
+}

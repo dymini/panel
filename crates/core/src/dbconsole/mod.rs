@@ -239,9 +239,11 @@ pub fn pg_write_command(
     command
 }
 
-/// Delimiter for one mysql run; random so user SQL cannot end a statement early.
+/// Delimiter for one mysql run; random so user SQL cannot end a statement
+/// early. The client accepts at most 15 characters.
 pub fn mysql_delimiter(nonce: &str) -> String {
-    format!("$$dymini{nonce}$$")
+    let short: String = nonce.chars().take(8).collect();
+    format!("$$d{short}$$")
 }
 
 fn mysql_base(login: &ConsoleLogin, delimiter: &str, script: String) -> ToolCommand {
@@ -567,7 +569,12 @@ mod tests {
         )
         .unwrap();
         let script = command.argv.last().unwrap();
-        assert!(script.contains("START TRANSACTION$$dyminin$$\nUPDATE t SET a = 1 WHERE id = 1$$dyminin$$\nSELECT ROW_COUNT() AS dymini_n_0$$dyminin$$\nCOMMIT"));
+        assert!(script.contains("START TRANSACTION$$dn$$\nUPDATE t SET a = 1 WHERE id = 1$$dn$$\nSELECT ROW_COUNT() AS dymini_n_0$$dn$$\nCOMMIT"));
+    }
+
+    #[test]
+    fn mysql_delimiter_fits_the_client_limit() {
+        assert!(mysql_delimiter("0123456789abcdef").len() <= 15);
     }
 
     #[test]

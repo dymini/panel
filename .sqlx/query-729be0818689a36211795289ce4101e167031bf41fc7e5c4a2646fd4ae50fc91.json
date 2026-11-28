@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT id, server_id FROM services\n        WHERE kind = 'database' AND status = 'running' AND current_container_id IS NOT NULL\n          AND spec->>'engine' IN ('postgres', 'mysql', 'mariadb', 'redis')\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "server_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "729be0818689a36211795289ce4101e167031bf41fc7e5c4a2646fd4ae50fc91"
+}
