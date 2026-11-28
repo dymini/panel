@@ -762,7 +762,7 @@ fn initialize(params: &Value) -> Result<Value, Value> {
         "protocolVersion": version,
         "capabilities": {"tools": {"listChanged": false}},
         "serverInfo": {"name": "dymini-panel", "version": dymini_panel_core::VERSION},
-        "instructions": "Call dymini_panel_whoami to see this approval. Other tools are the panel API. Full control can read and change every setting and all data. Pass path parameters, query parameters, and a JSON body.",
+        "instructions": "Call dymini_panel_whoami to see this approval. Other tools are the panel API. Full control can read and change every setting and all data. Pass path parameters, query parameters, and a JSON body. Databases: start with get_v1_services__id__db_overview and get_v1_services__id__db_insights; read with post_v1_services__id__db_query (one read-only statement) or post_v1_services__id__db_redis_query; change with post_v1_services__id__db_execute or post_v1_services__id__db_redis_execute, which need the database's agent_access to be read_write; destructive statements return 409 confirmation_required until you resend with confirm_destructive=true.",
     }))
 }
 
@@ -781,6 +781,22 @@ fn tools_list(user: &AuthUser) -> Value {
         }),
     );
     json!({"tools": tools})
+}
+
+/// The request body schema from the OpenAPI document, when it is
+/// self-contained (no `$ref`), so agents see field names and types.
+fn body_schema(name: &str) -> Option<Value> {
+    static SCHEMAS: std::sync::OnceLock<serde_json::Map<String, Value>> =
+        std::sync::OnceLock::new();
+    let schemas = SCHEMAS.get_or_init(|| {
+        serde_json::to_value(crate::openapi::document())
+            .ok()
+            .and_then(|doc| doc.pointer("/components/schemas").cloned())
+            .and_then(|schemas| schemas.as_object().cloned())
+            .unwrap_or_default()
+    });
+    let schema = schemas.get(name)?;
+    (!schema.to_string().contains("$ref")).then(|| schema.clone())
 }
 
 fn tool_json(tool: Tool) -> Value {
@@ -811,13 +827,10 @@ fn tool_json(tool: Tool) -> Value {
             "additionalProperties": {"type": "string"},
         }),
     );
-    if tool.body_schema.is_some() {
-        properties.insert(
-            "body".into(),
-            json!({
-                "description": format!("JSON body ({})", tool.body_schema.unwrap_or("object")),
-            }),
-        );
+    if let Some(name) = tool.body_schema {
+        let mut body = body_schema(name).unwrap_or_else(|| json!({}));
+        body["description"] = json!(format!("JSON body ({name})"));
+        properties.insert("body".into(), body);
     }
     json!({
         "name": tool.name,

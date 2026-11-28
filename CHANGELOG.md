@@ -8,6 +8,9 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Changed
+- **AI agents see request body fields.** MCP tools now publish the JSON schema of their request body (field names, types and descriptions) instead of only its name, so agents make fewer malformed calls.
+
 ## [0.17.0] - 2026-11-28
 
 ### Changed
