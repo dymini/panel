@@ -8,6 +8,9 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Changed
+- **Quicker backup job setup.** A new backup job starts with a suggested name and, when you have a single S3 destination, that destination already ticked; timezone and compression moved under **Advanced options** with their defaults (your browser's timezone, zstd level 3), so a daily backup needs only the schedule and retention.
+
 ## [0.18.1] - 2026-11-29
 
 ### Fixed

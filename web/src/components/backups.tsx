@@ -89,9 +89,10 @@ export function BackupJobForm({ target, onSaved }: { target: BackupTarget; onSav
     queryFn: () => api<Schemas["ServerView"][]>("/api/v1/servers"),
     enabled: !target.serverId && !target.serviceId && !target.panel,
   });
+  const initialKind = target.panel ? "panel_db" : target.isDatabase ? "database" : "volume";
   const [form, setForm] = useState({
-    name: "",
-    target_kind: target.panel ? "panel_db" : target.isDatabase ? "database" : "volume",
+    name: nameSuggestions(initialKind, Boolean(target.isDatabase))[0] ?? "",
+    target_kind: initialKind,
     include_history: false,
     server_id: target.serverId ?? "",
     target_value: "",
@@ -124,7 +125,11 @@ export function BackupJobForm({ target, onSaved }: { target: BackupTarget; onSav
     verify_after_upload: false,
     notify_on_success: false,
   });
-  const [chosen, setChosen] = useState<string[]>([]);
+  const [picked, setChosen] = useState<string[] | null>(null);
+  // One destination is the usual setup: use it unless the user unticks it.
+  const first = destinations.data?.length === 1 ? destinations.data[0] : undefined;
+  const only = first ? [first.id] : [];
+  const chosen = picked ?? only;
 
   const save = useMutation({
     mutationFn: () => {
@@ -189,7 +194,7 @@ export function BackupJobForm({ target, onSaved }: { target: BackupTarget; onSav
     },
     onSuccess: async () => {
       toast.success(t("Backup job saved"));
-      setForm({ ...form, name: "", passphrase: "" });
+      setForm({ ...form, passphrase: "" });
       await queryClient.invalidateQueries({ queryKey: ["backup-jobs"] });
       onSaved?.();
     },
@@ -322,64 +327,6 @@ export function BackupJobForm({ target, onSaved }: { target: BackupTarget; onSav
           </datalist>
         </Field>
         <Field
-          label={t("Timezone")}
-          hint={t("Schedule times follow this timezone.")}
-          presets={
-            <QuickPick
-              label={t("Timezone presets")}
-              options={timezoneOptions(detectedTimezone)}
-              value={form.timezone}
-              onPick={(timezone) => assign({ timezone })}
-            />
-          }
-        >
-          <TextInput
-            required
-            list="backup-timezones"
-            value={form.timezone}
-            onChange={set("timezone")}
-          />
-          <datalist id="backup-timezones">
-            {timezones.map((zone) => (
-              <option key={zone} value={zone} />
-            ))}
-          </datalist>
-        </Field>
-        <Field
-          label={t("Compression")}
-          presets={
-            <QuickPick
-              label={t("Compression level presets")}
-              options={compressionLevels(form.compression)}
-              value={form.compression_level}
-              onPick={(compression_level) => assign({ compression_level })}
-            />
-          }
-        >
-          <div className="flex gap-2">
-            <Select
-              value={form.compression}
-              onChange={(event) =>
-                assign({
-                  compression: event.target.value,
-                  compression_level: compressionLevels(event.target.value)[1]?.value ?? "",
-                })
-              }
-            >
-              <option value="zstd">zstd</option>
-              <option value="gzip">gzip</option>
-              <option value="none">{t("none")}</option>
-            </Select>
-            <TextInput
-              aria-label={t("Compression level")}
-              className="w-20"
-              value={form.compression_level}
-              disabled={form.compression === "none"}
-              onChange={set("compression_level")}
-            />
-          </div>
-        </Field>
-        <Field
           label={
             form.target_kind === "panel_db"
               ? t("Encryption passphrase (required, 12+ characters)")
@@ -465,6 +412,64 @@ export function BackupJobForm({ target, onSaved }: { target: BackupTarget; onSav
       </fieldset>
       <Disclosure title={t("Advanced options")}>
         <div className="grid gap-3 md:grid-cols-2">
+          <Field
+            label={t("Timezone")}
+            hint={t("Schedule times follow this timezone.")}
+            presets={
+              <QuickPick
+                label={t("Timezone presets")}
+                options={timezoneOptions(detectedTimezone)}
+                value={form.timezone}
+                onPick={(timezone) => assign({ timezone })}
+              />
+            }
+          >
+            <TextInput
+              required
+              list="backup-timezones"
+              value={form.timezone}
+              onChange={set("timezone")}
+            />
+            <datalist id="backup-timezones">
+              {timezones.map((zone) => (
+                <option key={zone} value={zone} />
+              ))}
+            </datalist>
+          </Field>
+          <Field
+            label={t("Compression")}
+            presets={
+              <QuickPick
+                label={t("Compression level presets")}
+                options={compressionLevels(form.compression)}
+                value={form.compression_level}
+                onPick={(compression_level) => assign({ compression_level })}
+              />
+            }
+          >
+            <div className="flex gap-2">
+              <Select
+                value={form.compression}
+                onChange={(event) =>
+                  assign({
+                    compression: event.target.value,
+                    compression_level: compressionLevels(event.target.value)[1]?.value ?? "",
+                  })
+                }
+              >
+                <option value="zstd">zstd</option>
+                <option value="gzip">gzip</option>
+                <option value="none">{t("none")}</option>
+              </Select>
+              <TextInput
+                aria-label={t("Compression level")}
+                className="w-20"
+                value={form.compression_level}
+                disabled={form.compression === "none"}
+                onChange={set("compression_level")}
+              />
+            </div>
+          </Field>
           <Field label={t("Path prefix")}>
             <TextInput value={form.path_prefix} onChange={set("path_prefix")} />
           </Field>
