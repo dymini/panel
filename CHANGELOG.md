@@ -8,6 +8,8 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-11-29
+
 ### Added
 - **System → Health check.** Every server is scanned automatically every 12 hours (and on demand) for operating system support (end of life or ending soon), waiting security and package updates, reboot required, full filesystems and inodes, read-only filesystems and busy disks, together with an outdated panel, agents or cache. The scan runs in a short-lived read-only container without network and never changes the host.
 - **Disk analysis.** The health check shows each server's filesystems and disks (size, free space, inodes, I/O) and lists the largest folders below any path so you can find what fills a disk.
