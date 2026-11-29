@@ -337,12 +337,27 @@ async fn docker_host_scan_reads_the_host(pool: PgPool) {
     }
     let client = Client::owner(app(pool)).await;
     let (server_id, _) = client.environment("local").await;
-    let scanned = client.ok("POST", &format!("/api/v1/servers/{server_id}/health/scan"), None).await;
+    let scanned = client
+        .ok(
+            "POST",
+            &format!("/api/v1/servers/{server_id}/health/scan"),
+            None,
+        )
+        .await;
     assert!(scanned["error"].is_null(), "{scanned}");
     let report = &scanned["report"];
     assert!(!report["os"]["id"].as_str().unwrap().is_empty(), "{report}");
-    assert!(!report["filesystems"].as_array().unwrap().is_empty(), "{report}");
-    let usage = client.ok("GET", &format!("/api/v1/servers/{server_id}/disk-usage?path=/etc"), None).await;
+    assert!(
+        !report["filesystems"].as_array().unwrap().is_empty(),
+        "{report}"
+    );
+    let usage = client
+        .ok(
+            "GET",
+            &format!("/api/v1/servers/{server_id}/disk-usage?path=/etc"),
+            None,
+        )
+        .await;
     assert_eq!(usage["entries"][0]["path"], "/etc", "{usage}");
     let summary = client.ok("GET", "/api/v1/system/health", None).await;
     assert!(summary["servers"][0]["os"].is_string(), "{summary}");
