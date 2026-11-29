@@ -1,7 +1,10 @@
 #!/bin/sh
-# Prepare mounted state as root, then replace this process with the panel as a
-# dedicated non-root user. Docker socket access is granted through a numeric
-# supplementary group because its GID is host-dependent.
+# Prepare mounted state, then start the panel. The panel runs as root by
+# default: it manages the whole machine (Docker, host files, backups, edge
+# services), so it must not trip over permissions. Set
+# DYMINI_PANEL_RUN_AS=dymini-panel to run it as the unprivileged user 10001 instead;
+# Docker socket access is then granted through a numeric supplementary group
+# because its GID is host-dependent.
 set -eu
 
 PANEL_UID=10001
@@ -69,6 +72,11 @@ if [ -S /var/run/docker.sock ]; then
 	*,"$DOCKER_GID",*) ;;
 	*) GROUPS="$GROUPS,$DOCKER_GID" ;;
 	esac
+fi
+
+if [ "${DYMINI_PANEL_RUN_AS:-root}" != "dymini-panel" ]; then
+	export HOME=/root
+	exec /usr/local/bin/dymini-panel-server "$@"
 fi
 
 export HOME="$HOME_DIR"

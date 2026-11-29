@@ -13,6 +13,7 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 - **The "Latest remote copy verified" check clears after a successful verification.** It now looks at every copy of the newest panel backup (all destinations), so verifying any of them passes the check.
 
 ### Changed
+- **The panel runs as root again.** It manages the whole server (Docker, host files, backups, edge services), so it now runs with full rights and no longer fails on permission errors for files written by older versions or other tools. Set `DYMINI_PANEL_RUN_AS=dymini-panel` on the panel container to keep the unprivileged user from 0.16.1. Nothing to do on upgrade.
 - **Quicker backup job setup.** A new backup job starts with a suggested name and, when you have a single S3 destination, that destination already ticked; timezone and compression moved under **Advanced options** with their defaults (your browser's timezone, zstd level 3), so a daily backup needs only the schedule and retention.
 
 ## [0.18.1] - 2026-11-29
