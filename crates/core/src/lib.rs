@@ -21,6 +21,7 @@ mod error;
 mod exposure;
 mod github_app;
 mod guard;
+pub mod hostscan;
 mod image_ref;
 mod isolate;
 mod logs;

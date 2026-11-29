@@ -2799,6 +2799,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/s3-destinations/{id}/objects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Browse the bucket one level at a time. Query: prefix (folder path). Returns sub-folders and up to 1000 objects, newest first */
+        get: operations["get_v1_s3-destinations__id__objects"];
+        put?: never;
+        post?: never;
+        /** Delete one object from the bucket (admin). Query: key (full object key). The panel's run history is not changed */
+        delete: operations["delete_v1_s3-destinations__id__objects"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/s3-destinations/{id}/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Statistics of one S3 destination from backup history: jobs using it, stored backups and bytes, last success and failure, 30-day success ratio and bytes per day */
+        get: operations["get_v1_s3-destinations__id__stats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/s3-destinations/{id}/test": {
         parameters: {
             query?: never;
@@ -2810,6 +2845,23 @@ export interface paths {
         put?: never;
         /** Test an S3 destination */
         post: operations["post_v1_s3-destinations__id__test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/s3-destinations/{id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Count objects and bytes in the bucket (optionally under ?prefix=), with the 10 largest objects; stops after 200000 objects or 60 seconds (truncated=true) */
+        get: operations["get_v1_s3-destinations__id__usage"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3019,6 +3071,57 @@ export interface paths {
         get: operations["get_v1_servers__id__cache_stats"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/servers/{id}/disk-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Largest folders directly below a path on one server, staying on that filesystem. Query: path (default /). Can take up to two minutes on large disks */
+        get: operations["get_v1_servers__id__disk-usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/servers/{id}/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Latest host scan of one server: OS and kernel, support end date, pending and security updates, filesystems with space and inodes, disks with I/O, and findings */
+        get: operations["get_v1_servers__id__health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/servers/{id}/health/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Scan a server now (read-only probe container with the host filesystem mounted read-only, no network; a few seconds) and store the result */
+        post: operations["post_v1_servers__id__health_scan"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4057,6 +4160,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Health of the whole installation: per server OS support, pending and security updates, reboot needed, fullest disk, plus outdated panel, agents and cache; findings critical first. Servers are scanned automatically every 12 hours */
+        get: operations["get_v1_system_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/panel-backups": {
         parameters: {
             query?: never;
@@ -4719,6 +4839,36 @@ export interface components {
             path: string;
             /** Format: uuid */
             rule_id: string;
+        };
+        BucketListing: {
+            objects: components["schemas"]["BucketObject"][];
+            prefix: string;
+            /** @description "Folders" one level below `prefix`. */
+            prefixes: string[];
+            truncated: boolean;
+        };
+        BucketObject: {
+            key: string;
+            /** Format: date-time */
+            last_modified: string;
+            /** Format: int64 */
+            size_bytes: number;
+        };
+        BucketUsage: {
+            /** Format: int64 */
+            bytes: number;
+            largest: components["schemas"]["BucketObject"][];
+            /** Format: date-time */
+            newest_at?: string | null;
+            /** Format: int64 */
+            objects: number;
+            /** Format: date-time */
+            oldest_at?: string | null;
+            prefix: string;
+            /** Format: date-time */
+            scanned_at: string;
+            /** @description The scan stopped at the object or time limit; real usage is higher. */
+            truncated: boolean;
         };
         BuildAccepted: {
             /** Format: uuid */
@@ -5570,6 +5720,10 @@ export interface components {
             name: string;
             schema: string;
         };
+        DeletedObject: {
+            deleted: boolean;
+            key: string;
+        };
         DeployBody: {
             health_kind?: string | null;
             health_path?: string | null;
@@ -5620,6 +5774,58 @@ export interface components {
             status: string;
             trigger: string;
         };
+        DestinationDay: {
+            /** Format: int64 */
+            bytes: number;
+            /** Format: date */
+            day: string;
+            /** Format: int64 */
+            failed: number;
+            /** Format: int64 */
+            runs: number;
+        };
+        DestinationJob: {
+            enabled: boolean;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            last_run_at?: string | null;
+            last_status?: string | null;
+            name: string;
+            schedule_cron?: string | null;
+            target_kind: string;
+        };
+        DestinationStats: {
+            /** @description Bytes written per day for the last 30 days, oldest first. */
+            daily: components["schemas"]["DestinationDay"][];
+            /** Format: uuid */
+            destination_id: string;
+            /** Format: int64 */
+            failed_30d: number;
+            jobs: components["schemas"]["DestinationJob"][];
+            last_failure?: string | null;
+            /** Format: date-time */
+            last_failure_at?: string | null;
+            /** Format: date-time */
+            last_success_at?: string | null;
+            /** Format: int64 */
+            runs_30d: number;
+            /**
+             * Format: int64
+             * @description Successful backups whose copies are still kept (not expired by retention).
+             */
+            stored_backups: number;
+            /**
+             * Format: int64
+             * @description Size of those backups as recorded when they were written.
+             */
+            stored_bytes: number;
+            /**
+             * Format: double
+             * @description Success rate over the last 30 days, 0 to 1; null without runs.
+             */
+            success_ratio_30d?: number | null;
+        };
         DestinationView: {
             /** @description Last four characters of the access key id. */
             access_key_hint: string;
@@ -5632,6 +5838,20 @@ export interface components {
             name: string;
             path_style: boolean;
             region: string;
+        };
+        DirUsage: {
+            path: string;
+            /** Format: int64 */
+            size_bytes: number;
+        };
+        DiskUsageView: {
+            /** Format: int64 */
+            elapsed_ms: number;
+            /** @description Largest folders directly below `path` (the first entry is `path` itself). */
+            entries: components["schemas"]["DirUsage"][];
+            path: string;
+            /** Format: uuid */
+            server_id: string;
         };
         DnsCheck: {
             addresses: string[];
@@ -5967,6 +6187,96 @@ export interface components {
             status: string;
             version: string;
         };
+        HostDisk: {
+            /**
+             * Format: double
+             * @description Share of the one-second sample the disk was busy, 0 to 100.
+             */
+            busy_percent: number;
+            model?: string | null;
+            name: string;
+            /** Format: double */
+            read_bytes_per_sec: number;
+            /** Format: int64 */
+            reads_total: number;
+            rotational: boolean;
+            /** Format: int64 */
+            size_bytes: number;
+            /** Format: double */
+            write_bytes_per_sec: number;
+            /** Format: int64 */
+            writes_total: number;
+        };
+        HostFilesystem: {
+            /** Format: int64 */
+            available_bytes: number;
+            fstype: string;
+            /** Format: double */
+            inodes_percent: number;
+            /** Format: int64 */
+            inodes_total: number;
+            /** Format: int64 */
+            inodes_used: number;
+            mount: string;
+            read_only: boolean;
+            /** Format: int64 */
+            size_bytes: number;
+            source: string;
+            /** Format: int64 */
+            used_bytes: number;
+            /** Format: double */
+            used_percent: number;
+        };
+        HostFinding: {
+            /** @description `os`, `updates`, `disk`, or `components`. */
+            category: string;
+            check: string;
+            detail: string;
+            /** @description `critical`, `warning`, or `info`. */
+            severity: string;
+            title: string;
+        };
+        HostHealthView: {
+            /** Format: int64 */
+            duration_ms: number;
+            /** @description Why the last scan failed, if it did. */
+            error?: string | null;
+            report?: components["schemas"]["HostReport"] | null;
+            /** Format: date-time */
+            scanned_at?: string | null;
+            /** Format: uuid */
+            server_id: string;
+        };
+        HostOs: {
+            id: string;
+            kernel: string;
+            name: string;
+            pretty_name: string;
+            /**
+             * Format: date
+             * @description End of security support, when known.
+             */
+            support_ends?: string | null;
+            /** @description `supported`, `ending_soon` (under 6 months), `end_of_life`, or `unknown`. */
+            support_status: string;
+            /** Format: int64 */
+            uptime_secs?: number | null;
+            version: string;
+        };
+        HostPackages: {
+            /**
+             * Format: int64
+             * @description Days since the package lists were last refreshed, when known.
+             */
+            lists_age_days?: number | null;
+            /** @description `apt`, `apk`, `dnf`, or empty when no supported package manager was found. */
+            manager: string;
+            reboot_required: boolean;
+            /** @description First upgradable packages, security ones first. */
+            sample: string[];
+            security: number;
+            upgradable: number;
+        };
         /** @description Memory, CPU and pressure of one host at one instant. */
         HostPressure: {
             /** Format: int32 */
@@ -6013,6 +6323,13 @@ export interface components {
             swap_free_bytes: number;
             /** Format: int64 */
             swap_total_bytes: number;
+        };
+        HostReport: {
+            disks: components["schemas"]["HostDisk"][];
+            filesystems: components["schemas"]["HostFilesystem"][];
+            findings: components["schemas"]["HostFinding"][];
+            os: components["schemas"]["HostOs"];
+            packages: components["schemas"]["HostPackages"];
         };
         ImageClient: {
             /** @description `browser` or `device_code`. */
@@ -7098,6 +7415,33 @@ export interface components {
             /** Format: uuid */
             server_id: string;
         };
+        ServerFinding: components["schemas"]["HostFinding"] & {
+            /** Format: uuid */
+            server_id?: string | null;
+            server_name?: string | null;
+        };
+        ServerHealthSummary: {
+            critical: number;
+            /**
+             * Format: double
+             * @description Fullest filesystem, in percent.
+             */
+            disk_max_percent?: number | null;
+            error?: string | null;
+            kind: string;
+            name: string;
+            os?: string | null;
+            reboot_required: boolean;
+            /** Format: date-time */
+            scanned_at?: string | null;
+            security_updates: number;
+            /** Format: uuid */
+            server_id: string;
+            status: string;
+            support_status?: string | null;
+            updates: number;
+            warning: number;
+        };
         ServerUsage: {
             /** Format: double */
             cpu_percent?: number | null;
@@ -7502,6 +7846,16 @@ export interface components {
             pending: number;
             skipped: components["schemas"]["SkippedHost"][];
             zones: components["schemas"]["ZonePublishResult"][];
+        };
+        SystemHealth: {
+            /** Format: date-time */
+            checked_at: string;
+            /** @description Every finding across servers and components, critical first. */
+            findings: components["schemas"]["ServerFinding"][];
+            /** @description Newer panel release, from the last update check. */
+            latest_version?: string | null;
+            panel_version: string;
+            servers: components["schemas"]["ServerHealthSummary"][];
         };
         SystemInfo: {
             /**
@@ -12264,6 +12618,66 @@ export interface operations {
             };
         };
     };
+    "get_v1_s3-destinations__id__objects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Browse the bucket one level at a time. Query: prefix (folder path). Returns sub-folders and up to 1000 objects, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketListing"];
+                };
+            };
+        };
+    };
+    "delete_v1_s3-destinations__id__objects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delete one object from the bucket (admin). Query: key (full object key). The panel's run history is not changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeletedObject"];
+                };
+            };
+        };
+    };
+    "get_v1_s3-destinations__id__stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Statistics of one S3 destination from backup history: jobs using it, stored backups and bytes, last success and failure, 30-day success ratio and bytes per day */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DestinationStats"];
+                };
+            };
+        };
+    };
     "post_v1_s3-destinations__id__test": {
         parameters: {
             query?: never;
@@ -12280,6 +12694,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TestResult"];
+                };
+            };
+        };
+    };
+    "get_v1_s3-destinations__id__usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Count objects and bytes in the bucket (optionally under ?prefix=), with the 10 largest objects; stops after 200000 objects or 60 seconds (truncated=true) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketUsage"];
                 };
             };
         };
@@ -12632,6 +13066,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CacheStats"];
+                };
+            };
+        };
+    };
+    "get_v1_servers__id__disk-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Largest folders directly below a path on one server, staying on that filesystem. Query: path (default /). Can take up to two minutes on large disks */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiskUsageView"];
+                };
+            };
+        };
+    };
+    get_v1_servers__id__health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Latest host scan of one server: OS and kernel, support end date, pending and security updates, filesystems with space and inodes, disks with I/O, and findings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostHealthView"];
+                };
+            };
+        };
+    };
+    post_v1_servers__id__health_scan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scan a server now (read-only probe container with the host filesystem mounted read-only, no network; a few seconds) and store the result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostHealthView"];
                 };
             };
         };
@@ -14155,6 +14649,26 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    get_v1_system_health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Health of the whole installation: per server OS support, pending and security updates, reboot needed, fullest disk, plus outdated panel, agents and cache; findings critical first. Servers are scanned automatically every 12 hours */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemHealth"];
+                };
             };
         };
     };

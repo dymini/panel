@@ -4749,6 +4749,67 @@
         }
       }
     },
+    "/api/v1/s3-destinations/{id}/objects": {
+      "get": {
+        "tags": [
+          "backups"
+        ],
+        "summary": "Browse the bucket one level at a time. Query: prefix (folder path). Returns sub-folders and up to 1000 objects, newest first",
+        "operationId": "get_v1_s3-destinations__id__objects",
+        "responses": {
+          "200": {
+            "description": "Browse the bucket one level at a time. Query: prefix (folder path). Returns sub-folders and up to 1000 objects, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BucketListing"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "backups"
+        ],
+        "summary": "Delete one object from the bucket (admin). Query: key (full object key). The panel's run history is not changed",
+        "operationId": "delete_v1_s3-destinations__id__objects",
+        "responses": {
+          "200": {
+            "description": "Delete one object from the bucket (admin). Query: key (full object key). The panel's run history is not changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/s3-destinations/{id}/stats": {
+      "get": {
+        "tags": [
+          "backups"
+        ],
+        "summary": "Statistics of one S3 destination from backup history: jobs using it, stored backups and bytes, last success and failure, 30-day success ratio and bytes per day",
+        "operationId": "get_v1_s3-destinations__id__stats",
+        "responses": {
+          "200": {
+            "description": "Statistics of one S3 destination from backup history: jobs using it, stored backups and bytes, last success and failure, 30-day success ratio and bytes per day",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationStats"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/s3-destinations/{id}/test": {
       "post": {
         "tags": [
@@ -4763,6 +4824,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TestResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/s3-destinations/{id}/usage": {
+      "get": {
+        "tags": [
+          "backups"
+        ],
+        "summary": "Count objects and bytes in the bucket (optionally under ?prefix=), with the 10 largest objects; stops after 200000 objects or 60 seconds (truncated=true)",
+        "operationId": "get_v1_s3-destinations__id__usage",
+        "responses": {
+          "200": {
+            "description": "Count objects and bytes in the bucket (optionally under ?prefix=), with the 10 largest objects; stops after 200000 objects or 60 seconds (truncated=true)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BucketUsage"
                 }
               }
             }
@@ -5150,6 +5232,69 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CacheStats"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/servers/{id}/disk-usage": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Largest folders directly below a path on one server, staying on that filesystem. Query: path (default /). Can take up to two minutes on large disks",
+        "operationId": "get_v1_servers__id__disk-usage",
+        "responses": {
+          "200": {
+            "description": "Largest folders directly below a path on one server, staying on that filesystem. Query: path (default /). Can take up to two minutes on large disks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiskUsageView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/servers/{id}/health": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Latest host scan of one server: OS and kernel, support end date, pending and security updates, filesystems with space and inodes, disks with I/O, and findings",
+        "operationId": "get_v1_servers__id__health",
+        "responses": {
+          "200": {
+            "description": "Latest host scan of one server: OS and kernel, support end date, pending and security updates, filesystems with space and inodes, disks with I/O, and findings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostHealthView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/servers/{id}/health/scan": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Scan a server now (read-only probe container with the host filesystem mounted read-only, no network; a few seconds) and store the result",
+        "operationId": "post_v1_servers__id__health_scan",
+        "responses": {
+          "200": {
+            "description": "Scan a server now (read-only probe container with the host filesystem mounted read-only, no network; a few seconds) and store the result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostHealthView"
                 }
               }
             }
@@ -6826,6 +6971,27 @@
         }
       }
     },
+    "/api/v1/system/health": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Health of the whole installation: per server OS support, pending and security updates, reboot needed, fullest disk, plus outdated panel, agents and cache; findings critical first. Servers are scanned automatically every 12 hours",
+        "operationId": "get_v1_system_health",
+        "responses": {
+          "200": {
+            "description": "Health of the whole installation: per server OS support, pending and security updates, reboot needed, fullest disk, plus outdated panel, agents and cache; findings critical first. Servers are scanned automatically every 12 hours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemHealth"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/system/panel-backups": {
       "get": {
         "tags": [
@@ -8305,6 +8471,112 @@
           "rule_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "BucketListing": {
+        "type": "object",
+        "required": [
+          "prefix",
+          "prefixes",
+          "objects",
+          "truncated"
+        ],
+        "properties": {
+          "objects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BucketObject"
+            }
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "prefixes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "\"Folders\" one level below `prefix`."
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "BucketObject": {
+        "type": "object",
+        "required": [
+          "key",
+          "size_bytes",
+          "last_modified"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "last_modified": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "BucketUsage": {
+        "type": "object",
+        "required": [
+          "prefix",
+          "objects",
+          "bytes",
+          "truncated",
+          "largest",
+          "scanned_at"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "largest": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BucketObject"
+            }
+          },
+          "newest_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "objects": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "oldest_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "scanned_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The scan stopped at the object or time limit; real usage is higher."
           }
         }
       },
@@ -11069,6 +11341,21 @@
           }
         }
       },
+      "DeletedObject": {
+        "type": "object",
+        "required": [
+          "key",
+          "deleted"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          }
+        }
+      },
       "DeployBody": {
         "type": "object",
         "properties": {
@@ -11237,6 +11524,153 @@
           }
         }
       },
+      "DestinationDay": {
+        "type": "object",
+        "required": [
+          "day",
+          "runs",
+          "failed",
+          "bytes"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "day": {
+            "type": "string",
+            "format": "date"
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runs": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "DestinationJob": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "target_kind",
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "last_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "schedule_cron": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_kind": {
+            "type": "string"
+          }
+        }
+      },
+      "DestinationStats": {
+        "type": "object",
+        "required": [
+          "destination_id",
+          "jobs",
+          "stored_backups",
+          "stored_bytes",
+          "runs_30d",
+          "failed_30d",
+          "daily"
+        ],
+        "properties": {
+          "daily": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DestinationDay"
+            },
+            "description": "Bytes written per day for the last 30 days, oldest first."
+          },
+          "destination_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "failed_30d": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "jobs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DestinationJob"
+            }
+          },
+          "last_failure": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_failure_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_success_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "runs_30d": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "stored_backups": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Successful backups whose copies are still kept (not expired by retention)."
+          },
+          "stored_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Size of those backups as recorded when they were written."
+          },
+          "success_ratio_30d": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Success rate over the last 30 days, 0 to 1; null without runs."
+          }
+        }
+      },
       "DestinationView": {
         "type": "object",
         "required": [
@@ -11278,6 +11712,53 @@
           },
           "region": {
             "type": "string"
+          }
+        }
+      },
+      "DirUsage": {
+        "type": "object",
+        "required": [
+          "path",
+          "size_bytes"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "DiskUsageView": {
+        "type": "object",
+        "required": [
+          "server_id",
+          "path",
+          "entries",
+          "elapsed_ms"
+        ],
+        "properties": {
+          "elapsed_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DirUsage"
+            },
+            "description": "Largest folders directly below `path` (the first entry is `path` itself)."
+          },
+          "path": {
+            "type": "string"
+          },
+          "server_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },
@@ -12358,6 +12839,285 @@
           }
         }
       },
+      "HostDisk": {
+        "type": "object",
+        "required": [
+          "name",
+          "size_bytes",
+          "rotational",
+          "busy_percent",
+          "read_bytes_per_sec",
+          "write_bytes_per_sec",
+          "reads_total",
+          "writes_total"
+        ],
+        "properties": {
+          "busy_percent": {
+            "type": "number",
+            "format": "double",
+            "description": "Share of the one-second sample the disk was busy, 0 to 100."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "read_bytes_per_sec": {
+            "type": "number",
+            "format": "double"
+          },
+          "reads_total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "rotational": {
+            "type": "boolean"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "write_bytes_per_sec": {
+            "type": "number",
+            "format": "double"
+          },
+          "writes_total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "HostFilesystem": {
+        "type": "object",
+        "required": [
+          "mount",
+          "source",
+          "fstype",
+          "read_only",
+          "size_bytes",
+          "used_bytes",
+          "available_bytes",
+          "used_percent",
+          "inodes_total",
+          "inodes_used",
+          "inodes_percent"
+        ],
+        "properties": {
+          "available_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "fstype": {
+            "type": "string"
+          },
+          "inodes_percent": {
+            "type": "number",
+            "format": "double"
+          },
+          "inodes_total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "inodes_used": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "mount": {
+            "type": "string"
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "source": {
+            "type": "string"
+          },
+          "used_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "used_percent": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "HostFinding": {
+        "type": "object",
+        "required": [
+          "severity",
+          "category",
+          "check",
+          "title",
+          "detail"
+        ],
+        "properties": {
+          "category": {
+            "type": "string",
+            "description": "`os`, `updates`, `disk`, or `components`."
+          },
+          "check": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "description": "`critical`, `warning`, or `info`."
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "HostHealthView": {
+        "type": "object",
+        "required": [
+          "server_id",
+          "duration_ms"
+        ],
+        "properties": {
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last scan failed, if it did."
+          },
+          "report": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HostReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scanned_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "server_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "HostOs": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "version",
+          "pretty_name",
+          "kernel",
+          "support_status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kernel": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pretty_name": {
+            "type": "string"
+          },
+          "support_ends": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "End of security support, when known."
+          },
+          "support_status": {
+            "type": "string",
+            "description": "`supported`, `ending_soon` (under 6 months), `end_of_life`, or `unknown`."
+          },
+          "uptime_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "HostPackages": {
+        "type": "object",
+        "required": [
+          "manager",
+          "upgradable",
+          "security",
+          "sample",
+          "reboot_required"
+        ],
+        "properties": {
+          "lists_age_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Days since the package lists were last refreshed, when known.",
+            "minimum": 0
+          },
+          "manager": {
+            "type": "string",
+            "description": "`apt`, `apk`, `dnf`, or empty when no supported package manager was found."
+          },
+          "reboot_required": {
+            "type": "boolean"
+          },
+          "sample": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "First upgradable packages, security ones first."
+          },
+          "security": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "upgradable": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "HostPressure": {
         "type": "object",
         "description": "Memory, CPU and pressure of one host at one instant.",
@@ -12447,6 +13207,42 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "HostReport": {
+        "type": "object",
+        "required": [
+          "os",
+          "packages",
+          "filesystems",
+          "disks",
+          "findings"
+        ],
+        "properties": {
+          "disks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostDisk"
+            }
+          },
+          "filesystems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostFilesystem"
+            }
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostFinding"
+            }
+          },
+          "os": {
+            "$ref": "#/components/schemas/HostOs"
+          },
+          "packages": {
+            "$ref": "#/components/schemas/HostPackages"
           }
         }
       },
@@ -16187,6 +16983,112 @@
           }
         }
       },
+      "ServerFinding": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/HostFinding"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "server_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uuid"
+              },
+              "server_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ServerHealthSummary": {
+        "type": "object",
+        "required": [
+          "server_id",
+          "name",
+          "kind",
+          "status",
+          "security_updates",
+          "updates",
+          "reboot_required",
+          "critical",
+          "warning"
+        ],
+        "properties": {
+          "critical": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "disk_max_percent": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Fullest filesystem, in percent."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "os": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reboot_required": {
+            "type": "boolean"
+          },
+          "scanned_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "security_updates": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "server_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          },
+          "support_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updates": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "warning": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "ServerUsage": {
         "type": "object",
         "required": [
@@ -17492,6 +18394,44 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ZonePublishResult"
+            }
+          }
+        }
+      },
+      "SystemHealth": {
+        "type": "object",
+        "required": [
+          "panel_version",
+          "servers",
+          "findings",
+          "checked_at"
+        ],
+        "properties": {
+          "checked_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServerFinding"
+            },
+            "description": "Every finding across servers and components, critical first."
+          },
+          "latest_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Newer panel release, from the last update check."
+          },
+          "panel_version": {
+            "type": "string"
+          },
+          "servers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServerHealthSummary"
             }
           }
         }

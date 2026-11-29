@@ -234,6 +234,7 @@ pub fn start_log_pipeline(state: &AppState) {
 pub fn start_monitoring(state: &AppState) {
     tokio::spawn(monitor::run(state.clone()));
     tokio::spawn(monitor::databases::run(state.clone()));
+    tokio::spawn(routes::host_health::run(state.clone()));
     tokio::spawn(monitor::notify::run(
         state.pool.clone(),
         state.cipher.clone(),
@@ -340,6 +341,8 @@ pub fn router(state: AppState) -> axum::Router {
         .merge(routes::github_repos::router())
         .merge(routes::databases::router())
         .merge(routes::db_console::router())
+        .merge(routes::host_health::router())
+        .merge(routes::s3_admin::router())
         .merge(routes::backups::router())
         .merge(routes::images::router())
         .merge(routes::image_overview::router())
