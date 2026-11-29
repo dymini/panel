@@ -337,7 +337,8 @@ async fn policies_routing_purge_and_stats(pool: PgPool) {
             .unwrap()
             .permissions()
             .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        // Readable by the cache container's group, never by other users.
+        assert_eq!(mode & 0o777, 0o640);
     }
 
     let view = client
