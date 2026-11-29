@@ -114,8 +114,15 @@ struct ScanRow {
     report: Option<serde_json::Value>,
 }
 
+/// Probes older than this are left over (the longest probe runs 150 seconds).
+const PROBE_STALE: chrono::Duration = chrono::Duration::minutes(15);
+
 /// Run a POSIX script in a throwaway container that sees the host at `/host`.
+/// The container's name is recorded first so [`sweep_probes`] can remove it if
+/// the panel stops before this function does.
 async fn run_probe(
+    state: &AppState,
+    server_id: Uuid,
     driver: &dyn NodeDriver,
     script: &str,
     args: &[String],
@@ -153,10 +160,19 @@ async fn run_probe(
         network: Some("none".into()),
         labels: vec![("dymini-panel.probe".into(), "host".into())],
     };
-    let id = driver
-        .create_container(&spec)
+    sqlx::query("INSERT INTO host_probes (name, server_id) VALUES ($1, $2)")
+        .bind(&name)
+        .bind(server_id)
+        .execute(&state.pool)
         .await
-        .map_err(|error| format!("could not create the probe: {error}"))?;
+        .map_err(|error| format!("could not record the probe: {error}"))?;
+    let id = match driver.create_container(&spec).await {
+        Ok(id) => id,
+        Err(error) => {
+            forget_probe(state, &name).await;
+            return Err(format!("could not create the probe: {error}"));
+        }
+    };
     let result = async {
         driver
             .start_container(&id)
@@ -181,23 +197,82 @@ async fn run_probe(
             .map_err(|error| format!("could not read the probe output: {error}"))
     }
     .await;
-    let _ = driver.remove_container(&id, true).await;
+    if driver.remove_container(&id, true).await.is_ok() {
+        forget_probe(state, &name).await;
+    }
     result
+}
+
+async fn forget_probe(state: &AppState, name: &str) {
+    if let Err(error) = sqlx::query("DELETE FROM host_probes WHERE name = $1")
+        .bind(name)
+        .execute(&state.pool)
+        .await
+    {
+        tracing::debug!(%error, name, "probe row was not removed");
+    }
+}
+
+/// Remove probe containers left behind by an earlier run of the panel. With
+/// `all`, every recorded probe is stale (used at startup, before any probe runs).
+pub async fn sweep_probes(state: &AppState, all: bool) {
+    let cutoff = if all {
+        Utc::now() + chrono::Duration::seconds(1)
+    } else {
+        Utc::now() - PROBE_STALE
+    };
+    let rows: Vec<(String, Uuid)> =
+        match sqlx::query_as("SELECT name, server_id FROM host_probes WHERE created_at < $1")
+            .bind(cutoff)
+            .fetch_all(&state.pool)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::debug!(%error, "probe sweep query failed");
+                return;
+            }
+        };
+    for (name, server_id) in rows {
+        // An offline agent keeps its rows; they are retried on the next sweep.
+        let Ok(driver) = driver_for(state, server_id).await else {
+            continue;
+        };
+        match driver.remove_container(&name, true).await {
+            Ok(()) => forget_probe(state, &name).await,
+            Err(error) if is_missing(&error.to_string()) => forget_probe(state, &name).await,
+            Err(error) => tracing::debug!(%error, name, "leftover probe was not removed"),
+        }
+    }
+}
+
+fn is_missing(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    message.contains("no such container")
+        || message.contains("not found")
+        || message.contains("404")
 }
 
 /// Scan one server and store the result. Errors are stored too.
 pub async fn scan_server(state: &AppState, server_id: Uuid) -> Result<HostHealthView, ApiError> {
     let started = Instant::now();
     let outcome: Result<HostReport, String> = match driver_for(state, server_id).await {
-        Ok(driver) => run_probe(driver.as_ref(), HOST_SCAN_SCRIPT, &[], SCAN_TIMEOUT)
-            .await
-            .and_then(|output| {
-                if output.contains("@@end") {
-                    Ok(parse_host_scan(&output, Utc::now().date_naive()))
-                } else {
-                    Err("the probe stopped before finishing".into())
-                }
-            }),
+        Ok(driver) => run_probe(
+            state,
+            server_id,
+            driver.as_ref(),
+            HOST_SCAN_SCRIPT,
+            &[],
+            SCAN_TIMEOUT,
+        )
+        .await
+        .and_then(|output| {
+            if output.contains("@@end") {
+                Ok(parse_host_scan(&output, Utc::now().date_naive()))
+            } else {
+                Err("the probe stopped before finishing".into())
+            }
+        }),
         Err(error) => Err(error.public_message()),
     };
     let duration_ms = started.elapsed().as_millis() as i64;
@@ -336,9 +411,16 @@ async fn disk_usage(
     } else {
         path.clone()
     };
-    let output = run_probe(driver.as_ref(), DISK_USAGE_SCRIPT, &[arg], USAGE_TIMEOUT)
-        .await
-        .map_err(|message| ApiError::new(StatusCode::BAD_GATEWAY, "probe_failed", message))?;
+    let output = run_probe(
+        &state,
+        id,
+        driver.as_ref(),
+        DISK_USAGE_SCRIPT,
+        &[arg],
+        USAGE_TIMEOUT,
+    )
+    .await
+    .map_err(|message| ApiError::new(StatusCode::BAD_GATEWAY, "probe_failed", message))?;
     Ok(Json(DiskUsageView {
         server_id: id,
         path,
@@ -478,11 +560,16 @@ async fn system_health(
 
 /// Scan servers whose last scan is older than 12 hours, one at a time.
 pub async fn run(state: AppState) {
-    tokio::time::sleep(Duration::from_secs(120)).await;
+    // Remote agents reconnect shortly after a restart: the first sweep handles
+    // the local server and agents already back, later sweeps the rest.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    sweep_probes(&state, true).await;
+    tokio::time::sleep(Duration::from_secs(100)).await;
     let mut ticker = tokio::time::interval(Duration::from_secs(15 * 60));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         ticker.tick().await;
+        sweep_probes(&state, false).await;
         let due: Result<Vec<Uuid>, sqlx::Error> = sqlx::query_scalar(
             "SELECT s.id FROM servers s LEFT JOIN host_scans h ON h.server_id = s.id \
              WHERE (s.kind = 'local' OR s.status = 'online') AND (h.scanned_at IS NULL OR h.scanned_at < $1) \
@@ -496,5 +583,16 @@ pub async fn run(state: AppState) {
                 tracing::debug!(message = %error.public_message(), %id, "host scan failed");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn missing_containers_are_recognised() {
+        assert!(super::is_missing(
+            "Docker responded with status code 404: No such container: dymini-panel-probe-ab"
+        ));
+        assert!(!super::is_missing("permission denied"));
     }
 }

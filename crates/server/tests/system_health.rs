@@ -331,11 +331,13 @@ async fn health_disk_and_s3_without_docker(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn docker_host_scan_reads_the_host(pool: PgPool) {
+    let pool_for_check = pool.clone();
     if std::env::var("DYMINI_PANEL_DOCKER_TESTS").as_deref() != Ok("1") {
         eprintln!("skipping: set DYMINI_PANEL_DOCKER_TESTS=1 to run the host scan");
         return;
     }
     let client = Client::owner(app(pool)).await;
+    let pool = pool_for_check;
     let (server_id, _) = client.environment("local").await;
     let scanned = client
         .ok(
@@ -361,4 +363,9 @@ async fn docker_host_scan_reads_the_host(pool: PgPool) {
     assert_eq!(usage["entries"][0]["path"], "/etc", "{usage}");
     let summary = client.ok("GET", "/api/v1/system/health", None).await;
     assert!(summary["servers"][0]["os"].is_string(), "{summary}");
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM host_probes")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "finished probes are forgotten");
 }
