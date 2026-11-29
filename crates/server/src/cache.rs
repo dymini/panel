@@ -216,6 +216,21 @@ pub async fn ensure_token(driver: &dyn NodeDriver) -> Result<(), ApiError> {
         .map_err(core_error)
 }
 
+/// Make the rules and admin token readable by the cache container again.
+///
+/// Panels before 0.18.1 rewrote them with mode 0600 as the panel user, which a
+/// freshly started cache (uid 65532) cannot read; rewriting them applies the
+/// shared group mode. Missing files are left to the next publish.
+pub async fn share_files(driver: &dyn NodeDriver) {
+    for file in [dymini_panel_core::CACHE_RULES_FILE, CACHE_TOKEN_FILE] {
+        if let Ok(bytes) = driver.read_file(file).await {
+            if let Err(error) = driver.write_file(file, &bytes).await {
+                tracing::warn!(%error, file, "cache file permissions were not refreshed");
+            }
+        }
+    }
+}
+
 /// Servers whose routes use `policy_id`.
 pub async fn servers_using(pool: &PgPool, policy_id: Uuid) -> Result<Vec<Uuid>, ApiError> {
     sqlx::query_scalar!(

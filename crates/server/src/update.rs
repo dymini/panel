@@ -1038,6 +1038,7 @@ async fn update_cache(
         finish(pool, id, "failed", "the agent is not connected").await;
         return;
     };
+    crate::cache::share_files(driver.as_ref()).await;
     append_log(
         pool,
         id,

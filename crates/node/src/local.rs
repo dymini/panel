@@ -442,9 +442,17 @@ impl NodeDriver for LocalDriver {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-                .await
-                .map_err(Self::node)?;
+            tokio::fs::set_permissions(
+                &path,
+                std::fs::Permissions::from_mode(file_mode(relative_path)),
+            )
+            .await
+            .map_err(Self::node)?;
+            if shared_with_cache(relative_path) {
+                // Root (the agent) can always set the group; the panel is a member of it.
+                // Files created in the setgid cache directory already carry it.
+                let _ = std::os::unix::fs::chown(&path, None, Some(CACHE_GID));
+            }
         }
         Ok(())
     }
@@ -1477,6 +1485,24 @@ impl Drop for TempDockerConfig {
     }
 }
 
+/// Group of the cache container, which runs as `65532:65532`.
+const CACHE_GID: u32 = 65532;
+
+/// The cache container reads its rules and admin token, which the panel (uid
+/// 10001) or the agent (root) write, so those files are shared through the
+/// cache group. Everything else written here stays private to the writer.
+fn shared_with_cache(relative: &str) -> bool {
+    relative.starts_with("cache/")
+}
+
+fn file_mode(relative: &str) -> u32 {
+    if shared_with_cache(relative) {
+        0o640
+    } else {
+        0o600
+    }
+}
+
 pub fn confined_path(root: &Path, relative: &str) -> Result<PathBuf, Error> {
     if relative.is_empty()
         || relative.contains('\0')
@@ -1575,5 +1601,42 @@ mod tests {
         );
         assert!(confined_path(root, "../etc/passwd").is_err());
         assert!(confined_path(root, "/etc/passwd").is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cache_files_stay_readable_by_the_cache_group() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "dymini-panel-write-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let driver = LocalDriver::connect(&root, Some(Path::new("/nonexistent/docker.sock")));
+        let mode = |relative: &str| {
+            std::fs::metadata(root.join(relative))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        for _ in 0..2 {
+            driver.write_file("cache/rules.json", b"{}").await.unwrap();
+            driver
+                .write_file("cache/admin.token", b"token")
+                .await
+                .unwrap();
+            driver
+                .write_file("traefik/certs/site.key", b"key")
+                .await
+                .unwrap();
+        }
+        assert_eq!(mode("cache/rules.json"), 0o640);
+        assert_eq!(mode("cache/admin.token"), 0o640);
+        assert_eq!(mode("traefik/certs/site.key"), 0o600);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
