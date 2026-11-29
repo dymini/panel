@@ -8,6 +8,8 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-11-29
+
 ### Fixed
 - **No leftover probe containers.** If the panel stopped while a health scan or disk analysis was running, its temporary `dymini-panel-probe-…` container stayed behind. The panel now records every probe it starts and removes leftovers shortly after it starts again (remote servers as soon as their agent reconnects).
 
