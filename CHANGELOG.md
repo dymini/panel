@@ -8,6 +8,8 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-11-29
+
 ### Fixed
 - **Cache updates no longer roll back with "Permission denied".** Since 0.16.1 the panel rewrote the cache rules and admin token readable only by itself, so a newly started `dymini-panel-cache` (which runs as its own user) could not read them and every cache update rolled back to the old version. Those files are now shared with the cache's group, and a cache update repairs their permissions before swapping the container. If a cache update rolled back before, update the panel first, then run the cache update again.
 
