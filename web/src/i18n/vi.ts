@@ -2707,4 +2707,8 @@ export const vi: Record<string, string> = {
   "Network in": "Mạng vào",
   "Network out": "Mạng ra",
   "Rejected connections": "Kết nối bị từ chối",
+  "Backup: {name}": "Sao lưu: {name}",
+  "The backup is running; this log updates live.": "Bản sao lưu đang chạy; nhật ký cập nhật trực tiếp.",
+  "The backup finished.": "Bản sao lưu đã kết thúc.",
+  "Waiting for the backup to start…": "Đang chờ bản sao lưu bắt đầu…",
 };

@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { api, download } from "../api";
-import { BackupJobForm, PanelRestoreHint } from "../components/backups";
+import { BackupJobForm, PanelRestoreHint, RunProgress } from "../components/backups";
 import { Icon } from "../components/icons";
 import { MetricCell, MetricStrip } from "../components/ops-ui";
 import {
@@ -67,6 +67,18 @@ export function SystemBackupsPage() {
   const [tab, setTab] = useState<BackupTab>("overview");
   const [limit, setLimit] = useState(50);
   const [remove, setRemove] = useState<Schemas["PanelBackupObject"] | null>(null);
+  const [watching, setWatching] = useState<{ runId: string; name: string } | null>(null);
+  const runJob = useMutation({
+    mutationFn: (job: { id: string; name: string }) =>
+      api<Schemas["RunAccepted"]>(`/api/v1/backup-jobs/${job.id}/run`, { method: "POST" }),
+    onSuccess: (accepted, job) => {
+      toast.success(t("Backup started"));
+      setWatching({ runId: accepted.run_id, name: job.name });
+      void client.invalidateQueries({ queryKey: ["panel-backups"] });
+      void client.invalidateQueries({ queryKey: ["panel-backup-health"] });
+    },
+    onError: (e) => toast.error(errorMessage(e, t("Could not start the backup"))),
+  });
 
   // Filters for Remote Copies tab
   const [search, setSearch] = useState("");
@@ -275,8 +287,23 @@ export function SystemBackupsPage() {
               }),
     });
 
-    // 7. Remote verification
-    const latestStatus = latestPresent?.verification?.status;
+    // 7. Remote verification: the newest run counts as verified when any of its
+    // copies (every destination and file) passed.
+    const latestCopies = latestPresent
+      ? presentObjects.filter((o) => o.run_id === latestPresent.run_id)
+      : [];
+    const copyStatuses = latestCopies.map((o) => o.verification?.status);
+    const latestStatus = copyStatuses.includes("passed")
+      ? "passed"
+      : copyStatuses.includes("running")
+        ? "running"
+        : copyStatuses.length > 0 && copyStatuses.every((status) => status === "failed")
+          ? "failed"
+          : undefined;
+    const failedCopy = latestCopies.find((o) => o.verification?.status === "failed");
+    const toVerify =
+      latestCopies.find((o) => !o.verification || o.verification.status !== "failed") ??
+      latestPresent;
     checks.push({
       id: "verification",
       label: t("Latest remote copy verified"),
@@ -293,25 +320,25 @@ export function SystemBackupsPage() {
           : latestStatus === "running"
             ? t("Verification is currently running…")
             : latestStatus === "failed"
-              ? latestPresent.verification?.error || t("Latest copy failed verification.")
+              ? failedCopy?.verification?.error || t("Latest copy failed verification.")
               : t("Latest remote copy has not been verified yet."),
       action:
-        latestPresent && latestStatus !== "passed" && latestStatus !== "running"
+        toVerify && latestStatus !== "passed" && latestStatus !== "running"
           ? {
               label: t("Verify latest"),
               disabled: action.isPending || anyVerifying,
               onClick: () =>
                 action.mutate({
-                  url: `/api/v1/system/panel-backups/${latestPresent.run_id}/verify`,
+                  url: `/api/v1/system/panel-backups/${toVerify.run_id}/verify`,
                   method: "POST",
-                  body: { destination_id: latestPresent.destination_id },
+                  body: { destination_id: toVerify.destination_id },
                 }),
             }
           : undefined,
     });
 
     return checks;
-  }, [info.data, info.isPending, destList.length, enabledPanelDbJobs, health, jobs, latestPresent, action, anyVerifying, t]);
+  }, [info.data, info.isPending, destList.length, enabledPanelDbJobs, health, jobs, latestPresent, presentObjects, action, anyVerifying, t]);
 
   const passedChecks = readinessChecks.filter((c) => c.status === "pass").length;
 
@@ -344,6 +371,16 @@ export function SystemBackupsPage() {
 
   return (
     <>
+      {watching ? (
+        <RunProgress
+          runId={watching.runId}
+          title={t("Backup: {name}", { name: watching.name })}
+          onClose={() => {
+            setWatching(null);
+            refreshAll();
+          }}
+        />
+      ) : null}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">{t("Panel backups")}</h1>
@@ -582,13 +619,8 @@ export function SystemBackupsPage() {
                     <Button
                       quiet
                       size="sm"
-                      disabled={action.isPending}
-                      onClick={() =>
-                        action.mutate({
-                          url: `/api/v1/backup-jobs/${job.id}/run`,
-                          method: "POST",
-                        })
-                      }
+                      disabled={runJob.isPending}
+                      onClick={() => runJob.mutate({ id: job.id, name: job.name })}
                     >
                       {t("Run now")}
                     </Button>

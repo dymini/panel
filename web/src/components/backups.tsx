@@ -25,6 +25,7 @@ import {
   Button,
   buttonClass,
   DataTable,
+  Dialog,
   Disclosure,
   Empty,
   Field,
@@ -629,13 +630,18 @@ export function BackupJobs({ serviceId }: { serviceId?: string }) {
     refetchInterval: 5000,
   });
   const [open, setOpen] = useState<string | null>(null);
+  const [watching, setWatching] = useState<{ runId: string; name: string } | null>(null);
 
   const run = useMutation({
     mutationFn: (id: string) =>
       api<Schemas["RunAccepted"]>(`/api/v1/backup-jobs/${id}/run`, { method: "POST" }),
-    onSuccess: async (_, id) => {
+    onSuccess: async (accepted, id) => {
       toast.success(t("Backup started"));
       setOpen(id);
+      setWatching({
+        runId: accepted.run_id,
+        name: jobs.data?.find((job) => job.id === id)?.name ?? "",
+      });
       await queryClient.invalidateQueries({ queryKey: ["backup-runs", id] });
     },
     onError: (error) => toast.error(errorMessage(error, t("Could not start the backup"))),
@@ -666,6 +672,14 @@ export function BackupJobs({ serviceId }: { serviceId?: string }) {
     );
   }
   return (
+    <>
+    {watching ? (
+      <RunProgress
+        runId={watching.runId}
+        title={t("Backup: {name}", { name: watching.name })}
+        onClose={() => setWatching(null)}
+      />
+    ) : null}
     <ul className="space-y-3">
       {(jobs.data ?? []).map((job) => (
         <li key={job.id} className="overflow-hidden rounded-alert border border-line bg-surface">
@@ -727,6 +741,50 @@ export function BackupJobs({ serviceId }: { serviceId?: string }) {
         </li>
       ))}
     </ul>
+    </>
+  );
+}
+
+/** Live status and log of one run, in a drawer that opens as soon as it starts. */
+export function RunProgress({ runId, title, onClose }: { runId: string; title: string; onClose: () => void }) {
+  const t = useT();
+  const run = useQuery({
+    queryKey: ["backup-run", runId],
+    queryFn: () => api<Run>(`/api/v1/backup-runs/${runId}`),
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      return !status || status === "queued" || status === "running" ? 1500 : false;
+    },
+  });
+  const data = run.data;
+  const active = !data || data.status === "queued" || data.status === "running";
+  return (
+    <Dialog
+      open
+      variant="drawer"
+      wide
+      onClose={onClose}
+      title={title}
+      description={active ? t("The backup is running; this log updates live.") : t("The backup finished.")}
+    >
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-3 text-sm text-muted">
+          <Badge value={data?.status ?? "queued"} />
+          {data ? (
+            <span>
+              {formatTime(data.started_at)} · {formatDuration(data.duration_ms)} · {formatBytes(data.size_bytes)}
+            </span>
+          ) : null}
+        </div>
+        {data ? (
+          <RunOutput run={data} follow />
+        ) : run.error ? (
+          <p className="text-sm text-danger">{errorMessage(run.error, t("Could not load"))}</p>
+        ) : (
+          <LogPre empty={t("Waiting for the backup to start…")} />
+        )}
+      </div>
+    </Dialog>
   );
 }
 
@@ -829,7 +887,7 @@ function RunHistory({ job }: { job: Job }) {
   );
 }
 
-function RunOutput({ run }: { run: Run }) {
+function RunOutput({ run, follow = false }: { run: Run; follow?: boolean }) {
   const t = useT();
   return (
     <div className="min-w-0 space-y-2">
@@ -838,7 +896,11 @@ function RunOutput({ run }: { run: Run }) {
       {run.object_keys.map((key) => (
         <p key={key} className="font-mono text-xs break-all text-muted">{key}</p>
       ))}
-      <LogPre className="max-h-[min(16rem,60dvh)]" empty={t("No log output yet.")}>
+      <LogPre
+        className={follow ? "max-h-[min(36rem,70dvh)]" : "max-h-[min(16rem,60dvh)]"}
+        follow={follow}
+        empty={t("No log output yet.")}
+      >
         {run.logs}
       </LogPre>
     </div>

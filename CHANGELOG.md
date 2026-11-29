@@ -8,6 +8,10 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Fixed
+- **Backing up now shows the run.** **Back up now** (service backups) and **Run now** (System → Backups) open a drawer with the run's status and live log right away, instead of starting silently.
+- **The "Latest remote copy verified" check clears after a successful verification.** It now looks at every copy of the newest panel backup (all destinations), so verifying any of them passes the check.
+
 ### Changed
 - **Quicker backup job setup.** A new backup job starts with a suggested name and, when you have a single S3 destination, that destination already ticked; timezone and compression moved under **Advanced options** with their defaults (your browser's timezone, zstd level 3), so a daily backup needs only the schedule and retention.
 
