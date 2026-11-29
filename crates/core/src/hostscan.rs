@@ -405,7 +405,7 @@ pub fn parse_host_scan(output: &str, today: NaiveDate) -> HostReport {
         .map(|stamp| ((now - stamp).max(0) / 86_400) as u64);
     let packages = HostPackages {
         manager,
-        upgradable: upgradable.len(),
+        upgradable: upgradable.len().max(security_lines.len()),
         security: security_lines.len(),
         sample: sample
             .into_iter()

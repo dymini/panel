@@ -8,6 +8,11 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Added
+- **System → Health check.** Every server is scanned automatically every 12 hours (and on demand) for operating system support (end of life or ending soon), waiting security and package updates, reboot required, full filesystems and inodes, read-only filesystems and busy disks, together with an outdated panel, agents or cache. The scan runs in a short-lived read-only container without network and never changes the host.
+- **Disk analysis.** The health check shows each server's filesystems and disks (size, free space, inodes, I/O) and lists the largest folders below any path so you can find what fills a disk.
+- **S3 destination details.** Each S3 destination shows the jobs using it, stored backups and size, 30-day success ratio, last success and failure, bytes written per day, a bucket usage count with the largest objects, and an object browser where administrators can delete objects.
+
 ### Fixed
 - **Backing up now shows the run.** **Back up now** (service backups) and **Run now** (System → Backups) open a drawer with the run's status and live log right away, instead of starting silently.
 - **The "Latest remote copy verified" check clears after a successful verification.** It now looks at every copy of the newest panel backup (all destinations), so verifying any of them passes the check.

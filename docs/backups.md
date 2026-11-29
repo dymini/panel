@@ -57,6 +57,16 @@ Every run records status, duration, size, checksum, object keys, and a log with
 secrets redacted. Failures create a `backup.failed` system event that the alert
 system (M10) delivers to notification channels.
 
+## S3 destination statistics and browser
+
+**Storage → S3 destinations → Details** shows, for each destination, the backup jobs
+that use it, how many backups and bytes are kept, the 30-day success ratio, the last
+success and failure, and the bytes written per day. **Measure bucket usage** counts
+the objects and bytes in the bucket (up to 200,000 objects or 60 seconds) and lists
+the largest objects; the object browser opens the bucket folder by folder, and
+administrators can delete single objects. API: `GET /api/v1/s3-destinations/{id}/stats`,
+`/usage`, `/objects?prefix=`, and `DELETE /objects?key=` (`backups` scopes).
+
 ## Restoring
 
 From a run in the history, choose **Restore**:

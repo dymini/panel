@@ -153,6 +153,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
         matchPrefixes: ["/system"],
         children: [
           { to: "/system", label: msg("Overview & updates"), icon: "settings", end: true },
+          { to: "/system/health", label: msg("Health check"), icon: "shield" },
           { to: "/system/backups", label: msg("Backups"), icon: "archive" },
         ],
       },

@@ -94,6 +94,9 @@ const SecurityChecksPage = lazy(() =>
 const SystemPage = lazy(() =>
   import("./pages/SystemPage").then((m) => ({ default: m.SystemPage })),
 );
+const SystemHealthPage = lazy(() =>
+  import("./pages/SystemHealthPage").then((m) => ({ default: m.SystemHealthPage })),
+);
 const SystemBackupsPage = lazy(() =>
   import("./pages/SystemBackupsPage").then((m) => ({ default: m.SystemBackupsPage })),
 );
@@ -209,6 +212,7 @@ function AppRoutes() {
         {/* System */}
         <Route path="system" element={<SystemPage />} />
         <Route path="system/backups" element={<SystemBackupsPage />} />
+        <Route path="system/health" element={<SystemHealthPage />} />
 
         {/* Account */}
         <Route path="account" element={<AccountPage />} />

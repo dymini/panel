@@ -19,6 +19,7 @@ import { useT } from "../i18n";
 import { S3_PROVIDERS, S3_REGIONS } from "../presets";
 import type { Schemas } from "../types";
 import { useConfirmSecret } from "../insecure";
+import { DestinationDetail } from "../components/s3-destination";
 
 type Destination = Schemas["DestinationView"];
 
@@ -45,6 +46,7 @@ export function S3DestinationsPage() {
 
   const [form, setForm] = useState(blank);
   const [editing, setEditing] = useState<string | null>(null);
+  const [details, setDetails] = useState<string | null>(null);
   const save = useMutation({
     mutationFn: () => {
       const body = {
@@ -247,7 +249,8 @@ export function S3DestinationsPage() {
       <Card title={t("Destinations")}>
         <ul className="divide-y divide-line text-sm">
           {(destinations.data ?? []).map((destination) => (
-            <li key={destination.id} className="flex flex-wrap items-center gap-3 py-3">
+            <li key={destination.id} className="py-3">
+              <div className="flex flex-wrap items-center gap-3">
               <div className="min-w-0 flex-1">
                 <p className="font-medium">{destination.name}</p>
                 <p className="truncate text-muted">
@@ -256,6 +259,14 @@ export function S3DestinationsPage() {
                   {t("added {time}", { time: formatTime(destination.created_at) })}
                 </p>
               </div>
+              <Button
+                quiet
+                icon={details === destination.id ? "chevronDown" : "chevronRight"}
+                aria-expanded={details === destination.id}
+                onClick={() => setDetails(details === destination.id ? null : destination.id)}
+              >
+                {t("Details")}
+              </Button>
               <Button quiet onClick={() => test.mutate(destination.id)} disabled={test.isPending}>
                 {t("Test")}
               </Button>
@@ -265,6 +276,12 @@ export function S3DestinationsPage() {
               <Button quiet onClick={() => remove.mutate(destination.id)}>
                 {t("Remove")}
               </Button>
+              </div>
+              {details === destination.id ? (
+                <div className="mt-4">
+                  <DestinationDetail id={destination.id} />
+                </div>
+              ) : null}
             </li>
           ))}
         </ul>
