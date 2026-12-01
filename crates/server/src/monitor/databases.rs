@@ -163,26 +163,30 @@ pub async fn run(state: AppState) {
 }
 
 async fn sample(state: &AppState, previous: &mut HashMap<Uuid, Previous>) -> anyhow::Result<()> {
-    let rows = sqlx::query!(
+    let rows = sqlx::query_as::<_, (Uuid, Uuid)>(
         r#"
         SELECT id, server_id FROM services
         WHERE kind = 'database' AND status = 'running' AND current_container_id IS NOT NULL
           AND spec->>'engine' IN ('postgres', 'mysql', 'mariadb', 'redis')
-        "#
+        UNION ALL
+        SELECT db.id, stack.server_id FROM compose_databases db
+        JOIN services stack ON stack.id = db.stack_id
+        WHERE stack.kind = 'compose' AND stack.status = 'running'
+        "#,
     )
     .fetch_all(&state.pool)
     .await?;
-    previous.retain(|id, _| rows.iter().any(|row| row.id == *id));
+    previous.retain(|id, _| rows.iter().any(|(target, _)| target == id));
     let results: Vec<(Uuid, Uuid, Option<Vec<DbStat>>)> = futures_util::stream::iter(rows)
-        .map(|row| async move {
+        .map(|(id, server_id)| async move {
             let stats = tokio::time::timeout(
                 Duration::from_secs(20),
-                crate::routes::db_console::sample_stats(state, row.id),
+                crate::routes::db_console::sample_stats(state, id),
             )
             .await
             .ok()
             .and_then(Result::ok);
-            (row.id, row.server_id, stats)
+            (id, server_id, stats)
         })
         .buffer_unordered(CONCURRENCY)
         .collect()

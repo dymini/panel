@@ -8,6 +8,9 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Added
+- **Database console for Compose stacks.** Connect an existing PostgreSQL or Redis service in a stack to view health charts, browse data, and run read-only queries. The connection and charts follow the service across redeploys.
+
 ## [0.19.1] - 2026-11-29
 
 ### Fixed

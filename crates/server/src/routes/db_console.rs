@@ -41,6 +41,7 @@ use crate::nodes::driver_for;
 use crate::state::AppState;
 
 use super::catalog::{bad, conflict};
+use super::compose_databases::{self, ComposeDatabase};
 use super::databases::{load_database, DatabaseInfo};
 
 /// Bytes of client output kept per request.
@@ -362,7 +363,19 @@ impl Settings {
     }
 }
 
-async fn load_settings(state: &AppState, id: Uuid) -> Result<Settings, ApiError> {
+async fn load_settings(
+    state: &AppState,
+    id: Uuid,
+    compose: Option<&ComposeDatabase>,
+) -> Result<Settings, ApiError> {
+    if let Some(database) = compose {
+        return Ok(Settings {
+            agent_access: AgentAccess::parse(&database.agent_access).unwrap_or(AgentAccess::Off),
+            max_rows: database.max_rows,
+            timeout_secs: database.timeout_secs,
+            updated_at: database.settings_updated_at,
+        });
+    }
     let row = sqlx::query!(
         r#"SELECT agent_access, max_rows, timeout_secs, updated_at
            FROM database_console_settings WHERE service_id = $1"#,
@@ -392,8 +405,13 @@ async fn get_settings(
     _auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<DbConsoleSettings>, ApiError> {
-    load_database(&state, id).await?;
-    Ok(Json(load_settings(&state, id).await?.view()))
+    let compose = compose_databases::find(&state, id).await?;
+    if compose.is_none() {
+        load_database(&state, id).await?;
+    }
+    Ok(Json(
+        load_settings(&state, id, compose.as_ref()).await?.view(),
+    ))
 }
 
 async fn save_settings(
@@ -404,8 +422,11 @@ async fn save_settings(
 ) -> Result<Json<DbConsoleSettings>, ApiError> {
     auth.require_admin()?;
     auth.require_write()?;
-    load_database(&state, id).await?;
-    let current = load_settings(&state, id).await?;
+    let compose = compose_databases::find(&state, id).await?;
+    if compose.is_none() {
+        load_database(&state, id).await?;
+    }
+    let current = load_settings(&state, id, compose.as_ref()).await?;
     let access = match body.agent_access.as_deref() {
         Some(value) => {
             AgentAccess::parse(value).map_err(|e| bad("invalid_access", e.to_string()))?
@@ -436,23 +457,51 @@ async fn save_settings(
             format!("timeout_secs must be 1 to {}.", console::MAX_TIMEOUT_SECS),
         ));
     }
-    sqlx::query!(
-        r#"
+    if compose.is_some() {
+        if access == AgentAccess::ReadWrite {
+            return Err(compose_read_only());
+        }
+        let affected = sqlx::query(
+            r#"
+            UPDATE compose_databases
+            SET agent_access = $2, max_rows = $3, timeout_secs = $4, settings_updated_at = now()
+            WHERE id = $1 AND (NOT $5 OR agent_access = 'read' OR $2 = 'off')
+            "#,
+        )
+        .bind(id)
+        .bind(access.as_str())
+        .bind(max_rows)
+        .bind(timeout_secs)
+        .bind(auth.via_mcp)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::database)?
+        .rows_affected();
+        if affected == 0 {
+            return Err(conflict(
+                "settings_changed",
+                "The connection settings changed. Reload and try again.",
+            ));
+        }
+    } else {
+        sqlx::query!(
+            r#"
         INSERT INTO database_console_settings (service_id, agent_access, max_rows, timeout_secs, updated_by)
         VALUES ($1, $2, $3, $4, $5)
         ON CONFLICT (service_id) DO UPDATE
         SET agent_access = EXCLUDED.agent_access, max_rows = EXCLUDED.max_rows,
             timeout_secs = EXCLUDED.timeout_secs, updated_by = EXCLUDED.updated_by, updated_at = now()
         "#,
-        id,
-        access.as_str(),
-        max_rows,
-        timeout_secs,
-        auth.id,
-    )
-    .execute(&state.pool)
-    .await
-    .map_err(ApiError::database)?;
+            id,
+            access.as_str(),
+            max_rows,
+            timeout_secs,
+            auth.id,
+        )
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::database)?;
+    }
     audit::record(
         &state.pool,
         Some(auth.id),
@@ -469,7 +518,19 @@ async fn save_settings(
         None,
     )
     .await;
-    Ok(Json(load_settings(&state, id).await?.view()))
+    let updated = if compose.is_some() {
+        Some(compose_databases::find(&state, id).await?.ok_or_else(|| {
+            conflict(
+                "connection_removed",
+                "The Compose database connection was removed",
+            )
+        })?)
+    } else {
+        None
+    };
+    Ok(Json(
+        load_settings(&state, id, updated.as_ref()).await?.view(),
+    ))
 }
 
 // ---------------------------------------------------------------- context
@@ -484,8 +545,31 @@ enum Need {
     Write,
 }
 
+struct Connection {
+    engine: Engine,
+    version: String,
+    database: String,
+    username: String,
+    password: String,
+    root_password: Option<String>,
+}
+
+impl From<DatabaseInfo> for Connection {
+    fn from(info: DatabaseInfo) -> Self {
+        Self {
+            engine: info.engine,
+            version: info.version,
+            database: info.database,
+            username: info.username,
+            password: info.password,
+            root_password: info.root_password,
+        }
+    }
+}
+
 struct Console {
-    info: DatabaseInfo,
+    info: Connection,
+    compose_port: Option<i32>,
     settings: Settings,
     driver: Arc<dyn NodeDriver>,
     container: String,
@@ -497,8 +581,11 @@ async fn open(
     id: Uuid,
     need: Need,
 ) -> Result<Console, ApiError> {
-    let info = load_database(state, id).await?;
-    let settings = load_settings(state, id).await?;
+    let compose = compose_databases::find(state, id).await?;
+    if compose.is_some() && need == Need::Write {
+        return Err(compose_read_only());
+    }
+    let settings = load_settings(state, id, compose.as_ref()).await?;
     match need {
         Need::Write => {
             auth.require_write()?;
@@ -524,6 +611,48 @@ async fn open(
         }
         Need::Meta => {}
     }
+    connect(state, id, compose, settings).await
+}
+
+fn compose_read_only() -> ApiError {
+    ApiError::new(
+        StatusCode::FORBIDDEN,
+        "compose_database_read_only",
+        "The Compose database console supports read-only operations",
+    )
+}
+
+async fn connect(
+    state: &AppState,
+    id: Uuid,
+    compose: Option<ComposeDatabase>,
+    settings: Settings,
+) -> Result<Console, ApiError> {
+    if let Some(database) = compose {
+        let stack = crate::stacks::load(state, database.stack_id).await?;
+        let driver = driver_for(state, stack.server_id).await?;
+        let container =
+            compose_databases::resolve_container(driver.as_ref(), &stack, &database.service_name)
+                .await?;
+        let password = database.password(state)?;
+        let engine =
+            Engine::parse(&database.engine).map_err(|e| bad("invalid_engine", e.to_string()))?;
+        return Ok(Console {
+            info: Connection {
+                engine,
+                version: String::new(),
+                database: database.database_name,
+                username: database.username,
+                password,
+                root_password: None,
+            },
+            compose_port: Some(database.port),
+            settings,
+            driver,
+            container,
+        });
+    }
+    let info = load_database(state, id).await?;
     if info.engine == Engine::Mongo {
         return Err(bad(
             "engine_unsupported",
@@ -538,7 +667,8 @@ async fn open(
     })?;
     let driver = driver_for(state, info.server_id).await?;
     Ok(Console {
-        info,
+        info: info.into(),
+        compose_port: None,
         settings,
         driver,
         container,
@@ -618,7 +748,9 @@ impl Console {
     }
 
     fn redact(&self, text: &str) -> String {
-        dymini_panel_core::redact(text, &self.info.secrets())
+        let mut secrets = vec![self.info.password.as_str()];
+        secrets.extend(self.info.root_password.as_deref());
+        dymini_panel_core::redact(text, &secrets)
     }
 }
 
@@ -633,10 +765,27 @@ struct RunOutput {
 /// cap so a write script is never cut short.
 async fn run(
     console: &Console,
-    tool: ToolCommand,
+    mut tool: ToolCommand,
     timeout_secs: u64,
     drain: bool,
 ) -> Result<RunOutput, ApiError> {
+    if let Some(port) = console.compose_port {
+        match console.info.engine {
+            Engine::Postgres => tool.env.extend([
+                ("PGHOST".into(), "127.0.0.1".into()),
+                ("PGHOSTADDR".into(), "127.0.0.1".into()),
+                ("PGPORT".into(), port.to_string()),
+            ]),
+            Engine::Redis => {
+                let mut options = vec!["-p".into(), port.to_string()];
+                if !console.info.username.is_empty() {
+                    options.extend(["--user".into(), console.info.username.clone()]);
+                }
+                tool.argv.splice(1..1, options);
+            }
+            _ => unreachable!("Compose supports Postgres and Redis"),
+        }
+    }
     let spec = ExecSpec {
         command: tool.argv,
         env: tool.env,
@@ -690,7 +839,11 @@ fn node_error(console: &Console, message: &str) -> ApiError {
     if message.contains("is not running") || message.contains("No such container") {
         return conflict(
             "not_running",
-            "The database container is not running; start it first (POST …/start).",
+            if console.compose_port.is_some() {
+                "Start the Compose stack to use this database"
+            } else {
+                "The database container is not running; start it first (POST …/start)."
+            },
         );
     }
     ApiError::new(StatusCode::BAD_GATEWAY, "node", message)
@@ -1086,7 +1239,7 @@ async fn tables(
     ))
 }
 
-fn default_schema(dialect: SqlDialect, info: &DatabaseInfo, schema: Option<String>) -> String {
+fn default_schema(dialect: SqlDialect, info: &Connection, schema: Option<String>) -> String {
     schema
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| match dialect {
@@ -1923,21 +2076,9 @@ pub(crate) async fn sample_stats(
     state: &AppState,
     service_id: Uuid,
 ) -> Result<Vec<DbStat>, ApiError> {
-    let info = load_database(state, service_id).await?;
-    let settings = load_settings(state, service_id).await?;
-    let Some(container) = info.current_container_id.clone() else {
-        return Ok(Vec::new());
-    };
-    if info.engine == Engine::Mongo {
-        return Ok(Vec::new());
-    }
-    let driver = driver_for(state, info.server_id).await?;
-    let console = Console {
-        info,
-        settings,
-        driver,
-        container,
-    };
+    let compose = compose_databases::find(state, service_id).await?;
+    let settings = load_settings(state, service_id, compose.as_ref()).await?;
+    let console = connect(state, service_id, compose, settings).await?;
     Ok(collect_stats(&console).await?.1)
 }
 

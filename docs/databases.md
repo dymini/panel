@@ -8,8 +8,44 @@ MongoDB has the terminal.
 
 Everything runs through the database's own client (`psql`, `mysql`/`mariadb`,
 `redis-cli`) inside its container, so it works on remote servers too and no database
-port has to be published. Passwords stay in the panel; they never appear in requests,
-responses, logs or the audit log.
+port has to be published. The panel passes stored passwords directly to clients
+and keeps them out of console requests, responses, logs and the audit log.
+
+## Databases inside Compose stacks
+
+Open a stack's **General → Services** and choose **Connect database** beside
+the service. PostgreSQL and Redis images are suggested when recognized. For a
+custom image, select the engine in the connection form. Enter the existing
+database login and its port inside the container. PostgreSQL uses the database
+name and username, while Redis uses the default user unless you enter an ACL
+username. You can leave the password empty for a passwordless server.
+
+The client must be installed in the database container. It connects over TCP
+to loopback, so there is no need to publish a host port. The console supports
+one running container per Compose service. Use a dedicated read-only login
+with the permissions needed to browse data and inspect server statistics.
+The panel encrypts the connection password. Editing the connection with the
+password field empty keeps the saved password. Use **Clear saved password**
+when switching to passwordless authentication.
+
+A connected database has its own health history, data browser, read-only
+console, insights, sessions and agent settings. Agent data access starts at
+**Off**. Administrators can enable **Read** in the web dashboard. The Compose
+stack still deploys and stops the service. Database writes, session
+cancellation, and managed database backup and restore are available on
+standalone database services.
+
+A connection follows the Compose service key when the container is replaced.
+If you change the engine or PostgreSQL database name, disconnect and configure
+a new connection. Disconnecting leaves the running stack and its data in
+place. Reconnecting creates a new ID and starts a new chart history.
+
+For API or MCP access, list services and their connected database IDs with
+`GET /api/v1/services/{stack_id}/stack/components`. Administrators can connect
+or disconnect with `PUT` or `DELETE /api/v1/services/{stack_id}/stack/databases/{component}`.
+Pass the returned database ID to `/api/v1/services/{id}/db` and use it as
+`service_id` when reading database charts from `GET /api/v1/metrics`. The
+inventory and connection operations use the `databases` scopes.
 
 ## Health and charts
 

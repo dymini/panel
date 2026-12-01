@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-fn app(pool: PgPool) -> axum::Router {
+fn state(pool: PgPool) -> dymini_panel_server::AppState {
     let url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://localhost/dymini-panel".into());
     let data_dir =
@@ -34,7 +34,11 @@ fn app(pool: PgPool) -> axum::Router {
         ),
     ]);
     let config = dymini_panel_server::Config::from_map(&vars, |_| unreachable!()).unwrap();
-    dymini_panel_server::router(dymini_panel_server::AppState::new(pool, config))
+    dymini_panel_server::AppState::new(pool, config)
+}
+
+fn app(pool: PgPool) -> axum::Router {
+    dymini_panel_server::router(state(pool))
 }
 
 struct Reply {
@@ -936,4 +940,299 @@ async fn round_trip(client: &Client, pg: &str, my: &str, rd: &str, maria: &str) 
         )
         .await;
     assert_eq!(code(&sql), "engine_mismatch");
+}
+
+const COMPOSE_DATABASES: &str = r#"
+services:
+  database:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: compose-test-password
+    command: ["postgres", "-p", "5440"]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+  cache:
+    image: redis:7.4
+    command: ["redis-server", "--port", "6380"]
+  worker:
+    image: example.invalid/team/worker:latest
+    profiles: ["worker"]
+volumes:
+  postgres-data:
+"#;
+
+async fn create_database_stack(client: &Client, kind: &str) -> String {
+    let (server, environment) = client.environment(kind).await;
+    client
+        .ok(
+            "POST",
+            &format!("/api/v1/environments/{environment}/stacks"),
+            Some(json!({
+                "name": "website", "server_id": server, "source": "inline",
+                "compose_yaml": COMPOSE_DATABASES
+            })),
+        )
+        .await["service"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn compose_database_registration_and_access(pool: PgPool) {
+    let client = Client::owner(app(pool.clone())).await;
+    let stack = create_database_stack(&client, "remote").await;
+    let inventory = format!("/api/v1/services/{stack}/stack/components");
+    let saved_path = format!("/api/v1/services/{stack}/stack/databases/database");
+    let listed = client.ok("GET", &inventory, None).await;
+    assert_eq!(listed[0]["name"], "cache");
+    assert_eq!(listed[0]["suggested_engine"], "redis");
+    assert_eq!(listed[1]["suggested_engine"], "postgres");
+    assert_eq!(listed[2]["suggested_engine"], Value::Null);
+    assert_eq!(listed[1]["database"], Value::Null);
+    let mut connection = json!({
+        "engine": "postgres", "username": "postgres", "database": "postgres",
+        "port": 5440, "password": "compose-test-password"
+    });
+    let bad_login = client
+        .call(
+            "PUT",
+            &saved_path,
+            Some(json!({
+                "engine": "postgres", "username": "postgres", "database": "host=unrelated-db"
+            })),
+        )
+        .await;
+    assert_eq!(code(&bad_login), "invalid_login");
+    let saved = client
+        .ok("PUT", &saved_path, Some(connection.clone()))
+        .await;
+    assert!(saved.get("password").is_none());
+    assert_eq!(saved["port"], 5440);
+    let id = saved["id"].as_str().unwrap();
+    let db = format!("/api/v1/services/{id}/db");
+    let settings = format!("{db}/settings");
+    assert_eq!(
+        client.ok("GET", &settings, None).await["agent_access"],
+        "off"
+    );
+    let encrypted: Vec<u8> = sqlx::query_scalar("SELECT password_enc FROM compose_databases")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_ne!(encrypted, b"compose-test-password");
+    connection.as_object_mut().unwrap().remove("password");
+    let updated = client.ok("PUT", &saved_path, Some(connection)).await;
+    assert_eq!(updated["id"], id);
+    let kept: Vec<u8> = sqlx::query_scalar("SELECT password_enc FROM compose_databases")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, encrypted);
+
+    let token = client.agent("full").await;
+    let via_mcp = as_agent(
+        &client.app,
+        &token,
+        "POST",
+        &format!("{db}/query"),
+        Some(json!({"sql": "SELECT 1"})),
+    )
+    .await;
+    assert_eq!(code(&via_mcp), "agent_access_off");
+    let elevate = as_agent(
+        &client.app,
+        &token,
+        "PUT",
+        &settings,
+        Some(json!({"agent_access":"read"})),
+    )
+    .await;
+    assert_eq!(code(&elevate), "agent_cannot_raise_access");
+    let tools = as_agent(
+        &client.app,
+        &token,
+        "POST",
+        "/mcp",
+        Some(json!({
+            "jsonrpc":"2.0", "id":1, "method":"tools/call",
+            "params": {
+                "name":"get_v1_services__id__stack_components",
+                "arguments":{"path":{"id":stack}}
+            }
+        })),
+    )
+    .await;
+    let result = tools.body["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(result.contains(id), "{result}");
+    assert!(!result.contains("compose-test-password"));
+    let read_write = client
+        .call(
+            "PUT",
+            &settings,
+            Some(json!({"agent_access": "read_write"})),
+        )
+        .await;
+    assert_eq!(code(&read_write), "compose_database_read_only");
+    assert_eq!(
+        client
+            .ok("PUT", &settings, Some(json!({"agent_access":"read"})))
+            .await["agent_access"],
+        "read"
+    );
+    let write = client
+        .call(
+            "POST",
+            &format!("{db}/execute"),
+            Some(json!({"sql": "SELECT 1"})),
+        )
+        .await;
+    assert_eq!(code(&write), "compose_database_read_only");
+
+    assert_eq!(
+        client.call("DELETE", &saved_path, None).await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        client.call("GET", &settings, None).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client.ok("GET", &inventory, None).await[1]["database"],
+        Value::Null
+    );
+}
+
+async fn compose_action(client: &Client, stack: &str, action: &str) {
+    let started = client
+        .ok(
+            "POST",
+            &format!("/api/v1/services/{stack}/stack/{action}"),
+            None,
+        )
+        .await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let deployments = client
+            .ok(
+                "GET",
+                &format!("/api/v1/services/{stack}/deployments"),
+                None,
+            )
+            .await;
+        let deployment = deployments
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|deployment| deployment["id"] == started["id"])
+            .unwrap();
+        match deployment["status"].as_str() {
+            Some("succeeded") => return,
+            Some("running" | "queued") => (),
+            _ => panic!("Compose {action} failed: {deployment}"),
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Compose {action} timed out"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn compose_databases_run_read_only_and_survive_redeploy(pool: PgPool) {
+    if std::env::var("DYMINI_PANEL_DOCKER_TESTS").as_deref() != Ok("1") {
+        eprintln!("skipping: set DYMINI_PANEL_DOCKER_TESTS=1 to run Docker console tests");
+        return;
+    }
+    let state = state(pool);
+    let client = Client::owner(dymini_panel_server::router(state.clone())).await;
+    let stack = create_database_stack(&client, "local").await;
+    let run = std::panic::AssertUnwindSafe(async {
+        let pg = client
+            .ok(
+                "PUT",
+                &format!("/api/v1/services/{stack}/stack/databases/database"),
+                Some(json!({
+                    "engine": "postgres", "database": "postgres", "username": "postgres",
+                    "port": 5440, "password": "compose-test-password"
+                })),
+            )
+            .await;
+        let redis = client
+            .ok(
+                "PUT",
+                &format!("/api/v1/services/{stack}/stack/databases/cache"),
+                Some(json!({
+                    "engine": "redis", "port": 6380
+                })),
+            )
+            .await;
+        let pg = pg["id"].as_str().unwrap();
+        let redis = redis["id"].as_str().unwrap();
+        compose_action(&client, &stack, "up").await;
+        assert_eq!(wait_ready(&client, pg).await["engine"], "postgres");
+        assert_eq!(wait_ready(&client, redis).await["engine"], "redis");
+        dymini_panel_server::start_monitoring(&state);
+        for (id, metric) in [(pg, "db_connections"), (redis, "db_memory_bytes")] {
+            let path = format!("/api/v1/metrics?service_id={id}&metrics={metric}&range=15m");
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            loop {
+                let chart = client.ok("GET", &path, None).await;
+                if !chart["series"][0]["points"].as_array().unwrap().is_empty() {
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "Missing history for {metric}"
+                );
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+        let base = format!("/api/v1/services/{pg}/db");
+        let result = client
+            .ok(
+                "POST",
+                &format!("{base}/query"),
+                Some(json!({
+                    "sql": "SELECT 42 AS answer"
+                })),
+            )
+            .await;
+        assert_eq!(result["result"]["rows"], json!([["42"]]));
+        let tables = client.ok("GET", &format!("{base}/tables"), None).await;
+        assert!(tables.is_array());
+        let redis_base = format!("/api/v1/services/{redis}/db");
+        let keys = client.ok("GET", &format!("{redis_base}/keys"), None).await;
+        assert_eq!(keys["keys"], json!([]));
+        let write = client
+            .call(
+                "POST",
+                &format!("{redis_base}/redis/execute"),
+                Some(json!({
+                    "command": "SET foo bar"
+                })),
+            )
+            .await;
+        assert_eq!(code(&write), "compose_database_read_only");
+
+        compose_action(&client, &stack, "down").await;
+        let stopped = client.call("GET", &format!("{base}/overview"), None).await;
+        assert_eq!(code(&stopped), "not_running");
+        compose_action(&client, &stack, "up").await;
+        assert_eq!(wait_ready(&client, pg).await["engine"], "postgres");
+        assert_eq!(wait_ready(&client, redis).await["engine"], "redis");
+    });
+    let outcome = futures_util::FutureExt::catch_unwind(run).await;
+    let cleanup = client
+        .call(
+            "DELETE",
+            &format!("/api/v1/services/{stack}/stack?volumes=true"),
+            None,
+        )
+        .await;
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+    assert!(cleanup.status.is_success(), "{}", cleanup.body);
 }
