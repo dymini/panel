@@ -959,7 +959,11 @@ function Insights({ service }: { service: Service }) {
 
   function openInConsole(text: string) {
     sessionStorage.setItem(DRAFT_KEY(service.id), text);
-    setParams({ tab: "db_query" }, { replace: true });
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      next.set("tab", "db_query");
+      return next;
+    }, { replace: true });
   }
 
   return (

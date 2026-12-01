@@ -24,7 +24,7 @@ export function useComposeComponents(stackId: string, enabled = true) {
 }
 
 export function composeDatabasePath(stackId: string, component: string) {
-  return `/services/${stackId}/compose/${encodeURIComponent(component)}/database`;
+  return `/services/${stackId}/compose/database?component=${encodeURIComponent(component)}`;
 }
 
 export function ComposeDatabaseLink({

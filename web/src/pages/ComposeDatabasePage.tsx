@@ -18,8 +18,9 @@ import { useT } from "../i18n";
 import type { Schemas } from "../types";
 
 export function ComposeDatabasePage() {
-  const { id = "", component = "" } = useParams();
+  const { id = "" } = useParams();
   const [params, setParams] = useSearchParams();
+  const component = params.get("component") ?? "";
   const { user } = useAuth();
   const t = useT();
   const inventory = useComposeComponents(id);
@@ -77,7 +78,7 @@ export function ComposeDatabasePage() {
             <Segmented
               label={t("Database")}
               value={view}
-              onChange={(value) => setParams({ tab: value })}
+              onChange={(value) => setParams({ component, tab: value })}
               options={views}
             />
           </div>
@@ -160,6 +161,7 @@ function ConnectionForm({
     <form className="grid max-w-xl gap-4" onSubmit={submit}>
       <Field label={t("Engine")}>
         <Select
+          aria-label={t("Engine")}
           value={engine}
           disabled={Boolean(saved)}
           onChange={(event) => {

@@ -167,7 +167,7 @@ function AppRoutes() {
         <Route path="projects/templates" element={<TemplatesPage />} />
         <Route path="projects/plugins" element={<PluginsPage />} />
         <Route path="services/:id" element={<ServicePage />} />
-        <Route path="services/:id/compose/:component/database" element={<ComposeDatabasePage />} />
+        <Route path="services/:id/compose/database" element={<ComposeDatabasePage />} />
 
         {/* Infrastructure */}
         <Route path="infrastructure" element={<Navigate to="/infrastructure/servers" replace />} />
