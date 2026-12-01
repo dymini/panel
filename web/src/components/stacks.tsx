@@ -1,6 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ComposeDatabaseLink,
+  composeComponentsKey,
+  useComposeComponents,
+} from "./compose-databases";
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "../api";
 import { errorMessage } from "../format";
@@ -61,6 +66,7 @@ export function StackOverview({ serviceId }: { serviceId: string }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const stack = useStack(serviceId);
+  const components = useComposeComponents(serviceId);
   const action = useMutation({
     mutationFn: (name: "up" | "rebuild" | "update" | "down" | "restart" | "pull") =>
       api<Schemas["DeploymentView"]>(`/api/v1/services/${serviceId}/stack/${name}`, {
@@ -78,6 +84,7 @@ export function StackOverview({ serviceId }: { serviceId: string }) {
       api<StackView>(`/api/v1/services/${serviceId}/stack/refresh`, { method: "POST" }),
     onSuccess: async (next) => {
       queryClient.setQueryData(["stack", serviceId], next);
+      await queryClient.invalidateQueries({ queryKey: composeComponentsKey(serviceId) });
       toast.success(
         next.missing_variables.length > 0
           ? t("Read from Git. {count} variables still need a value.", {
@@ -284,41 +291,48 @@ export function StackOverview({ serviceId }: { serviceId: string }) {
                 <Th>{t("Image")}</Th>
                 <Th>{t("Container")}</Th>
                 <Th>{t("State")}</Th>
+                <Th>{t("Database")}</Th>
               </>
             }
           >
-            {view.services.map((service) => (
-              <tr key={service.name}>
-                <Td className="font-medium text-ink">
-                  {service.name}
-                  {service.routed ? (
-                    <span className="ml-2 align-middle">
-                      <Badge value="routed" tone="outline" />
-                    </span>
-                  ) : null}
-                </Td>
-                <Td className="font-mono text-[13px] text-ink-soft">
-                  {service.image ?? t("build")}
-                  {service.build && service.image ? (
-                    <span className="ml-2 align-middle font-sans">
-                      <Badge value="builds from source" tone="outline" />
-                    </span>
-                  ) : null}
-                </Td>
-                <Td className="font-mono text-[13px] text-muted">{service.container}</Td>
-                <Td>
-                  <Badge
-                    value={
-                      service.running == null
-                        ? "unreachable"
-                        : service.running
-                          ? "running"
-                          : "stopped"
-                    }
-                  />
-                </Td>
-              </tr>
-            ))}
+            {view.services.map((service) => {
+              const component = components.data?.find((item) => item.name === service.name);
+              return (
+                <tr key={service.name}>
+                  <Td className="font-medium text-ink">
+                    {service.name}
+                    {service.routed ? (
+                      <span className="ml-2 align-middle">
+                        <Badge value="routed" tone="outline" />
+                      </span>
+                    ) : null}
+                  </Td>
+                  <Td className="font-mono text-[13px] text-ink-soft">
+                    {service.image ?? t("build")}
+                    {service.build && service.image ? (
+                      <span className="ml-2 align-middle font-sans">
+                        <Badge value="builds from source" tone="outline" />
+                      </span>
+                    ) : null}
+                  </Td>
+                  <Td className="font-mono text-[13px] text-muted">{service.container}</Td>
+                  <Td>
+                    <Badge
+                      value={
+                        service.running == null
+                          ? "unreachable"
+                          : service.running
+                            ? "running"
+                            : "stopped"
+                      }
+                    />
+                  </Td>
+                  <Td>
+                    {component && <ComposeDatabaseLink stackId={serviceId} component={component} />}
+                  </Td>
+                </tr>
+              );
+            })}
           </DataTable>
         )}
       </Card>
@@ -651,9 +665,10 @@ export function StackLogs({ serviceId }: { serviceId: string }) {
   const t = useT();
   const stack = useStack(serviceId);
   const names = stack.data?.services.map((service) => service.name) ?? [];
-  const [selected, setSelected] = useState("");
+  const [params, setParams] = useSearchParams();
   const [tail, setTail] = useState("200");
-  const service = selected || names[0] || "";
+  const selected = params.get("compose_service") ?? "";
+  const service = names.includes(selected) ? selected : names[0] ?? "";
   const logs = useQuery({
     queryKey: ["stack-logs", serviceId, service, tail],
     queryFn: () =>
@@ -674,7 +689,11 @@ export function StackLogs({ serviceId }: { serviceId: string }) {
             <Select
               aria-label={t("Compose service")}
               value={service}
-              onChange={(event) => setSelected(event.target.value)}
+              onChange={(event) => {
+                const next = new URLSearchParams(params);
+                next.set("compose_service", event.target.value);
+                setParams(next, { replace: true });
+              }}
             >
               {names.map((name) => (
                 <option key={name} value={name}>

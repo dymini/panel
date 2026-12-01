@@ -6,6 +6,7 @@ import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
 import { Icon } from "../components/icons";
 import { DeleteDialog } from "../components/DeleteDialog";
+import { ProjectComposeComponents } from "../components/compose-databases";
 import { CreateStackFields } from "../components/stacks";
 import {
   Alert,
@@ -641,6 +642,7 @@ function ProjectDetail({
                         />
                       </span>
                     </Link>
+                    {service.kind === "compose" && <ProjectComposeComponents stackId={service.id} />}
                   </li>
                 ))}
               </ul>

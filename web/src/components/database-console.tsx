@@ -29,7 +29,10 @@ import {
   Th,
 } from "./ui";
 
-type Service = Schemas["ServiceView"];
+type Service = Pick<Schemas["ServiceView"], "id" | "spec"> & {
+  status?: string;
+  readOnly?: boolean;
+};
 type QueryResult = Schemas["QueryResult"];
 type Stat = Schemas["DbStat"];
 type Finding = Schemas["DbFinding"];
@@ -68,7 +71,7 @@ export function DatabaseConsole({ service, view }: { service: Service; view: Dat
       </Card>
     );
   }
-  if (service.status !== "running" && view !== "db_access") {
+  if (service.status && service.status !== "running" && view !== "db_access") {
     return (
       <Alert tone="warning" title={t("The database is not running")}>
         {t("Start it from the General section to use the console.")}
@@ -315,7 +318,7 @@ type SqlOutcome =
 
 function SqlConsole({ service }: { service: Service }) {
   const t = useT();
-  const canWrite = useCanWrite();
+  const canWrite = useCanWrite() && !service.readOnly;
   const queryClient = useQueryClient();
   const [sql, setSql] = useState(() => sessionStorage.getItem(DRAFT_KEY(service.id)) ?? "SELECT 1;");
   const [history, setHistory] = useState(() => loadHistory(service.id));
@@ -363,7 +366,7 @@ function SqlConsole({ service }: { service: Service }) {
     <>
       <Card
         title={t("SQL console")}
-        description={t(
+        description={service.readOnly ? undefined : t(
           "Run reads in a read-only session, or apply changes as one transaction when possible. Destructive statements ask for confirmation.",
         )}
       >
@@ -460,7 +463,7 @@ function SqlConsole({ service }: { service: Service }) {
 
 function RedisConsole({ service }: { service: Service }) {
   const t = useT();
-  const canWrite = useCanWrite();
+  const canWrite = useCanWrite() && !service.readOnly;
   const [command, setCommand] = useState(() => sessionStorage.getItem(DRAFT_KEY(service.id)) ?? "INFO keyspace");
   const [db, setDb] = useState("0");
   const [history, setHistory] = useState(() => loadHistory(service.id));
@@ -496,7 +499,7 @@ function RedisConsole({ service }: { service: Service }) {
     <>
       <Card
         title={t("Redis console")}
-        description={t("Type a command as in redis-cli. Reads and writes are separate so a read can never change data.")}
+        description={service.readOnly ? undefined : t("Type a command as in redis-cli. Reads and writes are separate so a read can never change data.")}
       >
         <form
           className="grid gap-3"
@@ -1052,7 +1055,7 @@ function FindingCard({ finding, onOpen }: { finding: Finding; onOpen: (text: str
 
 function Sessions({ service }: { service: Service }) {
   const t = useT();
-  const canWrite = useCanWrite();
+  const canWrite = useCanWrite() && !service.readOnly;
   const queryClient = useQueryClient();
   const sessions = useQuery({
     queryKey: ["db-sessions", service.id],
@@ -1200,7 +1203,9 @@ function AccessSettings({ service }: { service: Service }) {
             label={t("Agent access")}
             value={level}
             onChange={(value) => setAccess(value)}
-            options={ACCESS_LEVELS.map(([value, label]) => [value, t(label)] as const)}
+            options={ACCESS_LEVELS
+              .filter(([value]) => !service.readOnly || value !== "read_write")
+              .map(([value, label]) => [value, t(label)] as const)}
           />
           <p className="text-sm text-muted">{t(ACCESS_HELP[level] ?? "")}</p>
         </div>
@@ -1213,7 +1218,7 @@ function AccessSettings({ service }: { service: Service }) {
           </Field>
         </div>
         <Disclosure title={t("What agents can call")}>
-          <ToolList />
+          <ToolList readOnly={service.readOnly} />
         </Disclosure>
         {canWrite ? (
           <div>
@@ -1229,18 +1234,23 @@ function AccessSettings({ service }: { service: Service }) {
   );
 }
 
-function ToolList() {
+function ToolList({ readOnly }: { readOnly?: boolean }) {
   const t = useT();
   const rows: [string, string, ReactNode][] = [
     ["get_v1_services__id__db_overview", "databases:read", t("Health numbers and chart metric names")],
     ["get_v1_services__id__db_insights", "databases:read", t("Findings with a suggested fix")],
     ["get_v1_services__id__db_tables / _table / _rows", "databases:read", t("Browse schema and rows")],
     ["post_v1_services__id__db_query / _explain", "databases:read", t("One read-only statement, or its plan")],
-    ["post_v1_services__id__db_execute", "databases:write", t("Changes; needs Read and write")],
-    ["post_v1_services__id__db_redis_query / _execute", "databases:read / write", t("Redis commands")],
+    ["post_v1_services__id__db_redis_query", "databases:read", t("Read-only Redis commands")],
     ["get_v1_services__id__db_keys / _key", "databases:read", t("Scan and read Redis keys")],
-    ["get_v1_services__id__db_activity, post …/cancel", "databases:read / write", t("Sessions; cancelling needs Read and write")],
+    ["get_v1_services__id__db_activity", "databases:read", t("Sessions")],
   ];
+  if (!readOnly) {
+    rows.push(
+      ["post_v1_services__id__db_execute / _redis_execute", "databases:write", t("Changes; needs Read and write")],
+      ["post_v1_services__id__db_activity__session__cancel", "databases:write", t("Sessions; cancelling needs Read and write")],
+    );
+  }
   return (
     <ul className="grid gap-2 text-[13px]">
       {rows.map(([tool, scope, text]) => (

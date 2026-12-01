@@ -1,0 +1,229 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState, type FormEvent } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import { toast } from "sonner";
+import { api } from "../api";
+import { useAuth } from "../auth";
+import {
+  composeComponentsKey,
+  useComposeComponents,
+  type ComposeComponent,
+} from "../components/compose-databases";
+import { DatabaseConsole, type DatabaseView } from "../components/database-console";
+import {
+  Alert, Button, Card, Dialog, Empty, Field, PageHeader, Segmented, Select, Skeleton, TextInput,
+} from "../components/ui";
+import { errorMessage } from "../format";
+import { useT } from "../i18n";
+import type { Schemas } from "../types";
+
+export function ComposeDatabasePage() {
+  const { id = "", component = "" } = useParams();
+  const [params, setParams] = useSearchParams();
+  const { user } = useAuth();
+  const t = useT();
+  const inventory = useComposeComponents(id);
+  const stack = useQuery({
+    queryKey: ["service", id],
+    queryFn: () => api<Schemas["ServiceView"]>(`/api/v1/services/${id}`),
+  });
+  const selected = inventory.data?.find((item) => item.name === component);
+  const database = selected?.database;
+  const [editing, setEditing] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
+  const canConfigure = user?.role === "admin";
+  const present = selected?.present;
+  const views: [DatabaseView, string][] = [
+    ["db_health", t("Health")],
+    ["db_data", t("Data")],
+    ["db_query", t("Console")],
+    ["db_insights", t("Insights")],
+    ["db_sessions", t("Sessions")],
+    ["db_access", t("Agent access")],
+  ];
+  const view = views.find(([key]) => key === params.get("tab"))?.[0] ?? "db_health";
+  const stackName = stack.data?.name ?? t("Compose stack");
+  return (
+    <div className="grid gap-5">
+      <Link className="w-fit text-sm font-medium text-pine hover:underline" to={`/services/${id}`}>
+        {t("Back to {name}", { name: stackName })}
+      </Link>
+      <PageHeader
+        title={component}
+        description={database ? t("Read-only database console") : selected?.image}
+        actions={
+          database && canConfigure && (
+            <>
+              <Button variant="secondary" disabled={present === false} onClick={() => setEditing(true)}>
+                {t("Edit connection")}
+              </Button>
+              <Button variant="secondary" onClick={() => setDisconnecting(true)}>
+                {t("Disconnect database")}
+              </Button>
+            </>
+          )
+        }
+      />
+      {inventory.isPending ? (
+        <Skeleton className="h-36 w-full" />
+      ) : inventory.isError ? (
+        <Alert tone="error">{errorMessage(inventory.error, t("Could not load Compose services"))}</Alert>
+      ) : !selected ? (
+        <Empty title={t("Compose service not found")} />
+      ) : database ? (
+        <>
+          {present === false && <Alert tone="warning">{t("This service is missing from the Compose file.")}</Alert>}
+          <div className="max-w-full overflow-x-auto">
+            <Segmented
+              label={t("Database")}
+              value={view}
+              onChange={(value) => setParams({ tab: value })}
+              options={views}
+            />
+          </div>
+          <DatabaseConsole
+            key={database.id}
+            service={{ id: database.id, spec: { engine: database.engine }, readOnly: true }}
+            view={view}
+          />
+        </>
+      ) : canConfigure ? (
+        <Card title={t("Connect database")}>
+          <ConnectionForm key={component} stackId={id} component={selected} />
+        </Card>
+      ) : (
+        <Empty title={t("An administrator can connect this database")} />
+      )}
+      {editing && selected && database && (
+        <Dialog open onClose={() => setEditing(false)} title={t("Edit connection")}>
+          <ConnectionForm stackId={id} component={selected} onSaved={() => setEditing(false)} />
+        </Dialog>
+      )}
+      {disconnecting && selected && database && (
+        <DisconnectDialog stackId={id} component={selected} onClose={() => setDisconnecting(false)} />
+      )}
+    </div>
+  );
+}
+
+function connectionPath(stackId: string, name: string) {
+  return `/api/v1/services/${stackId}/stack/databases/${encodeURIComponent(name)}`;
+}
+
+function ConnectionForm({
+  stackId, component, onSaved,
+}: {
+  stackId: string;
+  component: ComposeComponent;
+  onSaved?: () => void;
+}) {
+  const t = useT();
+  const queryClient = useQueryClient();
+  const saved = component.database;
+  const [engine, setEngine] = useState(saved?.engine ?? component.suggested_engine ?? "postgres");
+  const [name, setName] = useState(saved?.database ?? "postgres");
+  const [username, setUsername] = useState(saved?.username ?? (engine === "postgres" ? "postgres" : ""));
+  const [port, setPort] = useState(saved ? String(saved.port) : "");
+  const [password, setPassword] = useState("");
+  const [clearPassword, setClearPassword] = useState(false);
+  const defaultPort = engine === "postgres" ? 5432 : 6379;
+  const save = useMutation({
+    mutationFn: () => {
+      const body: Schemas["SaveComposeDatabase"] = {
+        engine,
+        database: engine === "postgres" ? name : undefined,
+        username,
+        port: port ? Number(port) : defaultPort,
+        password: clearPassword ? "" : password || undefined,
+      };
+      return api<Schemas["ComposeDatabaseView"]>(connectionPath(stackId, component.name), {
+        method: "PUT",
+        body: JSON.stringify(body),
+      });
+    },
+    onSuccess: async (database) => {
+      setPassword("");
+      setClearPassword(false);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: composeComponentsKey(stackId) }),
+        queryClient.invalidateQueries({ queryKey: ["db-overview", database.id] }),
+      ]);
+      toast.success(t("Compose database connected"));
+      onSaved?.();
+    },
+  });
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    save.mutate();
+  }
+  return (
+    <form className="grid max-w-xl gap-4" onSubmit={submit}>
+      <Field label={t("Engine")}>
+        <Select
+          value={engine}
+          disabled={Boolean(saved)}
+          onChange={(event) => {
+            setEngine(event.target.value);
+            setUsername(event.target.value === "postgres" ? "postgres" : "");
+            setPort("");
+          }}
+        >
+          <option value="postgres">PostgreSQL</option>
+          <option value="redis">Redis</option>
+        </Select>
+      </Field>
+      {engine === "postgres" && (
+        <Field label={t("Database")}>
+          <TextInput required disabled={Boolean(saved)} value={name} onChange={(event) => setName(event.target.value)} />
+        </Field>
+      )}
+      <Field label={t("Username")} hint={engine === "redis" ? t("Leave empty for the default Redis user.") : undefined}>
+        <TextInput required={engine === "postgres"} value={username} onChange={(event) => setUsername(event.target.value)} />
+      </Field>
+      <Field label={t("Port inside the container")}>
+        <TextInput type="number" min={1} max={65535} placeholder={String(defaultPort)} value={port} onChange={(event) => setPort(event.target.value)} />
+      </Field>
+      <Field label={t("Password")} hint={saved ? t("Leave empty to keep the saved password.") : undefined}>
+        <TextInput type="password" autoComplete="new-password" disabled={clearPassword} value={password} onChange={(event) => setPassword(event.target.value)} />
+      </Field>
+      {saved && (
+        <label className="flex items-center gap-2 text-sm text-ink">
+          <input type="checkbox" checked={clearPassword} onChange={(event) => setClearPassword(event.target.checked)} />
+          {t("Clear saved password")}
+        </label>
+      )}
+      {save.error && <Alert tone="error">{errorMessage(save.error, t("Could not connect database"))}</Alert>}
+      <div><Button type="submit" disabled={save.isPending}>{saved ? t("Save") : t("Connect database")}</Button></div>
+    </form>
+  );
+}
+
+function DisconnectDialog({
+  stackId, component, onClose,
+}: {
+  stackId: string;
+  component: ComposeComponent;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const queryClient = useQueryClient();
+  const disconnect = useMutation({
+    mutationFn: () => api<void>(connectionPath(stackId, component.name), { method: "DELETE" }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: composeComponentsKey(stackId) });
+      toast.success(t("Compose database disconnected"));
+      onClose();
+    },
+  });
+  return (
+    <Dialog open onClose={onClose} title={t("Disconnect database")}>
+      <p className="mb-4 text-sm text-muted">
+        {t("This removes the panel connection. The Compose database keeps running with its data. Reconnecting starts a new chart history.")}
+      </p>
+      {disconnect.error && <Alert tone="error">{errorMessage(disconnect.error, t("Could not disconnect database"))}</Alert>}
+      <Button variant="danger" disabled={disconnect.isPending} onClick={() => disconnect.mutate()}>
+        {t("Disconnect database")}
+      </Button>
+    </Dialog>
+  );
+}
