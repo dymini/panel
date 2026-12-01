@@ -11,6 +11,15 @@ A compose stack is a service of kind `compose` that runs one `docker compose` pr
 
 Set the *main service* to the compose service that serves HTTP. New domains target it unless you choose another compose service in the domain form.
 
+## Browse services in a stack
+
+In **Projects**, expand **Compose services** below a stack to see its service
+names and images. Select a service name to open its logs, or choose **Open
+Database** to jump to a connected database. From the stack's
+**General → Services** table you can also connect an existing PostgreSQL or
+Redis service, including one that uses a custom image. See
+[Databases inside Compose stacks](databases.md#databases-inside-compose-stacks).
+
 ## What Dymini Panel changes in your file
 
 The original file is stored unchanged. The generated file, shown on the stack's General tab and written to `stacks/<project>/dymini-panel-compose.yml`, differs as follows:

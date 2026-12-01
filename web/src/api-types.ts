@@ -3531,7 +3531,7 @@ export interface paths {
         };
         /** Read the database console settings of a database service: agent_access (off, read, read_write) is what agent grants (AI agents, the iOS app) may do with its data; max_rows and timeout_secs are the per-query defaults and ceilings */
         get: operations["get_v1_services__id__db_settings"];
-        /** Change the database console settings (admin): agent_access off|read|read_write, max_rows 1-5000, timeout_secs 1-300. Agent grants may lower agent_access but never raise it */
+        /** Change the database console settings (admin): agent_access off|read|read_write (Compose connections allow off or read), max_rows 1-5000, timeout_secs 1-300. Agent grants may lower agent_access but never raise it */
         put: operations["put_v1_services__id__db_settings"];
         post?: never;
         delete?: never;
@@ -3933,6 +3933,41 @@ export interface paths {
         /** Stop the stack action that is running */
         post: operations["post_v1_services__id__stack_cancel"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}/stack/components": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List a Compose stack's services and database connections. Each attached database ID works with /api/v1/services/{id}/db for the read-only console and with the metrics API as service_id */
+        get: operations["get_v1_services__id__stack_components"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}/stack/databases/{component}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Connect an existing Compose Postgres or Redis instance to the read-only database console (admin). The component is the service key in Compose YAML. Agent data access starts off */
+        put: operations["put_v1_services__id__stack_databases__component_"];
+        post?: never;
+        /** Disconnect a Compose database from the console (admin). The Compose service, container and data are left alone */
+        delete: operations["delete_v1_services__id__stack_databases__component_"];
         options?: never;
         head?: never;
         patch?: never;
@@ -5313,6 +5348,27 @@ export interface components {
         ComponentsStarted: {
             /** @description Agents and caches queued for an update. */
             queued: number;
+        };
+        ComposeComponent: {
+            database?: components["schemas"]["ComposeDatabaseView"] | null;
+            image?: string | null;
+            name: string;
+            /** @description Whether the service is still present in the Compose file. */
+            present: boolean;
+            /** @description Suggested engine, when known from an unambiguous image name. */
+            suggested_engine?: string | null;
+        };
+        ComposeDatabaseView: {
+            database: string;
+            engine: string;
+            /**
+             * Format: uuid
+             * @description Use this ID with /services/{id}/db and as service_id for database metrics.
+             */
+            id: string;
+            /** Format: int32 */
+            port: number;
+            username: string;
         };
         ConfirmSsh: {
             /** @description True once the script ran on the server and a connection through Cloudflare worked. */
@@ -7303,6 +7359,21 @@ export interface components {
             config: Record<string, never>;
             enabled?: boolean | null;
             name: string;
+        };
+        SaveComposeDatabase: {
+            /** @description Required for Postgres. Redis uses the database index in console requests. */
+            database?: string | null;
+            /** @description postgres or redis. To change the engine or database name, disconnect first. */
+            engine: string;
+            /** @description Omit to retain the saved password. An empty string selects passwordless authentication. */
+            password?: string | null;
+            /**
+             * Format: int32
+             * @description TCP port inside the container. Defaults to 5432 or 6379.
+             */
+            port?: number | null;
+            /** @description PostgreSQL login or Redis ACL user. Redis defaults to the default user. */
+            username?: string | null;
         };
         SaveCredentials: {
             /** @description 32-character Cloudflare account id. */
@@ -13715,7 +13786,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Change the database console settings (admin): agent_access off|read|read_write, max_rows 1-5000, timeout_secs 1-300. Agent grants may lower agent_access but never raise it */
+            /** @description Change the database console settings (admin): agent_access off|read|read_write (Compose connections allow off or read), max_rows 1-5000, timeout_secs 1-300. Agent grants may lower agent_access but never raise it */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -14359,6 +14430,68 @@ export interface operations {
         responses: {
             /** @description Stop the stack action that is running */
             202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_v1_services__id__stack_components: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List a Compose stack's services and database connections. Each attached database ID works with /api/v1/services/{id}/db for the read-only console and with the metrics API as service_id */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComposeComponent"][];
+                };
+            };
+        };
+    };
+    put_v1_services__id__stack_databases__component_: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SaveComposeDatabase"];
+            };
+        };
+        responses: {
+            /** @description Connect an existing Compose Postgres or Redis instance to the read-only database console (admin). The component is the service key in Compose YAML. Agent data access starts off */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComposeDatabaseView"];
+                };
+            };
+        };
+    };
+    delete_v1_services__id__stack_databases__component_: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Disconnect a Compose database from the console (admin). The Compose service, container and data are left alone */
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };

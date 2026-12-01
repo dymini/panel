@@ -5942,7 +5942,7 @@
         "tags": [
           "databases"
         ],
-        "summary": "Change the database console settings (admin): agent_access off|read|read_write, max_rows 1-5000, timeout_secs 1-300. Agent grants may lower agent_access but never raise it",
+        "summary": "Change the database console settings (admin): agent_access off|read|read_write (Compose connections allow off or read), max_rows 1-5000, timeout_secs 1-300. Agent grants may lower agent_access but never raise it",
         "operationId": "put_v1_services__id__db_settings",
         "requestBody": {
           "content": {
@@ -5955,7 +5955,7 @@
         },
         "responses": {
           "200": {
-            "description": "Change the database console settings (admin): agent_access off|read|read_write, max_rows 1-5000, timeout_secs 1-300. Agent grants may lower agent_access but never raise it",
+            "description": "Change the database console settings (admin): agent_access off|read|read_write (Compose connections allow off or read), max_rows 1-5000, timeout_secs 1-300. Agent grants may lower agent_access but never raise it",
             "content": {
               "application/json": {
                 "schema": {
@@ -6669,6 +6669,72 @@
         "responses": {
           "202": {
             "description": "Stop the stack action that is running"
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/stack/components": {
+      "get": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "List a Compose stack's services and database connections. Each attached database ID works with /api/v1/services/{id}/db for the read-only console and with the metrics API as service_id",
+        "operationId": "get_v1_services__id__stack_components",
+        "responses": {
+          "200": {
+            "description": "List a Compose stack's services and database connections. Each attached database ID works with /api/v1/services/{id}/db for the read-only console and with the metrics API as service_id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ComposeComponent"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/stack/databases/{component}": {
+      "put": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Connect an existing Compose Postgres or Redis instance to the read-only database console (admin). The component is the service key in Compose YAML. Agent data access starts off",
+        "operationId": "put_v1_services__id__stack_databases__component_",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveComposeDatabase"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Connect an existing Compose Postgres or Redis instance to the read-only database console (admin). The component is the service key in Compose YAML. Agent data access starts off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComposeDatabaseView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Disconnect a Compose database from the console (admin). The Compose service, container and data are left alone",
+        "operationId": "delete_v1_services__id__stack_databases__component_",
+        "responses": {
+          "204": {
+            "description": "Disconnect a Compose database from the console (admin). The Compose service, container and data are left alone"
           }
         }
       }
@@ -9935,6 +10001,75 @@
             "type": "integer",
             "description": "Agents and caches queued for an update.",
             "minimum": 0
+          }
+        }
+      },
+      "ComposeComponent": {
+        "type": "object",
+        "required": [
+          "name",
+          "present"
+        ],
+        "properties": {
+          "database": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ComposeDatabaseView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "image": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "present": {
+            "type": "boolean",
+            "description": "Whether the service is still present in the Compose file."
+          },
+          "suggested_engine": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Suggested engine, when known from an unambiguous image name."
+          }
+        }
+      },
+      "ComposeDatabaseView": {
+        "type": "object",
+        "required": [
+          "id",
+          "engine",
+          "database",
+          "username",
+          "port"
+        ],
+        "properties": {
+          "database": {
+            "type": "string"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Use this ID with /services/{id}/db and as service_id for database metrics."
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "username": {
+            "type": "string"
           }
         }
       },
@@ -16572,6 +16707,48 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "SaveComposeDatabase": {
+        "type": "object",
+        "required": [
+          "engine"
+        ],
+        "properties": {
+          "database": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required for Postgres. Redis uses the database index in console requests."
+          },
+          "engine": {
+            "type": "string",
+            "description": "postgres or redis. To change the engine or database name, disconnect first."
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Omit to retain the saved password. An empty string selects passwordless authentication."
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "TCP port inside the container. Defaults to 5432 or 6379.",
+            "minimum": 0
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "PostgreSQL login or Redis ACL user. Redis defaults to the default user."
           }
         }
       },

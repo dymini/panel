@@ -341,6 +341,7 @@ pub fn router(state: AppState) -> axum::Router {
         .merge(routes::github_repos::router())
         .merge(routes::databases::router())
         .merge(routes::db_console::router())
+        .merge(routes::compose_databases::router())
         .merge(routes::host_health::router())
         .merge(routes::s3_admin::router())
         .merge(routes::backups::router())

@@ -58,6 +58,9 @@ use crate::routes::cloudflare::{
     SaveCredentials, SetEnforcement, SetReplicas, SetZone, SetupAccess, SetupSsh, SshScript,
     SshSetup, TeardownReport,
 };
+use crate::routes::compose_databases::{
+    ComposeComponent, ComposeDatabaseView, SaveComposeDatabase,
+};
 use crate::routes::databases::{
     ConnectionView, CreateDatabase, DatabaseEngineView, LifecycleView, LogsView, UpdateDatabase,
 };
@@ -288,6 +291,9 @@ use crate::routes::mfa::{
         BucketListing,
         DeletedObject,
         SaveDbConsoleSettings,
+        ComposeComponent,
+        ComposeDatabaseView,
+        SaveComposeDatabase,
         DbOverview,
         DbInsights,
         DbTable,
@@ -1262,7 +1268,7 @@ pub(crate) const ROUTES: &[Route] = &[
         path: "/api/v1/services/{id}/db/settings",
         method: HttpMethod::Put,
         tag: "databases",
-        summary: "Change the database console settings (admin): agent_access off|read|read_write, max_rows 1-5000, timeout_secs 1-300. Agent grants may lower agent_access but never raise it",
+        summary: "Change the database console settings (admin): agent_access off|read|read_write (Compose connections allow off or read), max_rows 1-5000, timeout_secs 1-300. Agent grants may lower agent_access but never raise it",
         request: Some("SaveDbConsoleSettings"),
         response: Some("DbConsoleSettings"),
         status: 200,
@@ -1734,6 +1740,33 @@ pub(crate) const ROUTES: &[Route] = &[
         request: Some("CreateStack"),
         response: Some("StackView"),
         status: 201,
+    },
+    Route {
+        path: "/api/v1/services/{id}/stack/components",
+        method: HttpMethod::Get,
+        tag: "databases",
+        summary: "List a Compose stack's services and database connections. Each attached database ID works with /api/v1/services/{id}/db for the read-only console and with the metrics API as service_id",
+        request: None,
+        response: Some("[ComposeComponent]"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/services/{id}/stack/databases/{component}",
+        method: HttpMethod::Put,
+        tag: "databases",
+        summary: "Connect an existing Compose Postgres or Redis instance to the read-only database console (admin). The component is the service key in Compose YAML. Agent data access starts off",
+        request: Some("SaveComposeDatabase"),
+        response: Some("ComposeDatabaseView"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/services/{id}/stack/databases/{component}",
+        method: HttpMethod::Delete,
+        tag: "databases",
+        summary: "Disconnect a Compose database from the console (admin). The Compose service, container and data are left alone",
+        request: None,
+        response: None,
+        status: 204,
     },
     Route {
         path: "/api/v1/services/{id}/stack",

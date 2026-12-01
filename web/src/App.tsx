@@ -76,6 +76,9 @@ const ServersPage = lazy(() =>
 const BuildersPage = lazy(() =>
   import("./pages/BuildersPage").then((m) => ({ default: m.BuildersPage })),
 );
+const ComposeDatabasePage = lazy(() =>
+  import("./pages/ComposeDatabasePage").then((m) => ({ default: m.ComposeDatabasePage })),
+);
 const ServicePage = lazy(() =>
   import("./pages/ServicePage").then((m) => ({ default: m.ServicePage })),
 );
@@ -164,6 +167,7 @@ function AppRoutes() {
         <Route path="projects/templates" element={<TemplatesPage />} />
         <Route path="projects/plugins" element={<PluginsPage />} />
         <Route path="services/:id" element={<ServicePage />} />
+        <Route path="services/:id/compose/database" element={<ComposeDatabasePage />} />
 
         {/* Infrastructure */}
         <Route path="infrastructure" element={<Navigate to="/infrastructure/servers" replace />} />
