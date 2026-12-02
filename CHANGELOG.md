@@ -8,6 +8,8 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-02
+
 ### Added
 - **Switch PostgreSQL databases in the console.** Choose a database on the same instance to view its health, browse its tables, or run SQL. API and MCP callers can list databases and select one for each request.
 
