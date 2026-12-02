@@ -5,7 +5,9 @@ use axum::http::StatusCode;
 use axum::routing::{get, put};
 use axum::Json;
 use chrono::{DateTime, Utc};
-use dymini_panel_core::{validate_compose_service, ContainerInfo, Engine, NodeDriver};
+use dymini_panel_core::{
+    compose_postgres_defaults, validate_compose_service, ContainerInfo, Engine, NodeDriver,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::ToSchema;
@@ -36,6 +38,10 @@ pub struct ComposeComponent {
     pub present: bool,
     /// Suggested engine, when known from an unambiguous image name.
     pub suggested_engine: Option<String>,
+    /// Suggested PostgreSQL database from the Compose service's environment.
+    pub suggested_database: Option<String>,
+    /// Suggested PostgreSQL username from the Compose service's environment.
+    pub suggested_username: Option<String>,
     pub database: Option<ComposeDatabaseView>,
 }
 
@@ -51,7 +57,7 @@ pub struct ComposeDatabaseView {
 
 #[derive(Deserialize, ToSchema)]
 pub struct SaveComposeDatabase {
-    /// postgres or redis. To change the engine or database name, disconnect first.
+    /// postgres or redis. To change the engine, disconnect first.
     pub engine: String,
     /// Required for Postgres. Redis uses the database index in console requests.
     pub database: Option<String>,
@@ -139,16 +145,22 @@ async fn components(
             .into_iter()
             .map(|database| (database.service_name.clone(), database.view()))
             .collect::<std::collections::HashMap<_, _>>();
+    let mut defaults = compose_postgres_defaults(&stack.spec.generated_yaml);
     let mut components: Vec<_> = stack
         .spec
         .services
         .into_iter()
-        .map(|service| ComposeComponent {
-            suggested_engine: service.image.as_deref().and_then(suggested_engine),
-            database: databases.remove(&service.name),
-            name: service.name,
-            present: true,
-            image: service.image,
+        .map(|service| {
+            let hint = defaults.remove(&service.name).unwrap_or_default();
+            ComposeComponent {
+                suggested_engine: service.image.as_deref().and_then(suggested_engine),
+                suggested_database: hint.database.filter(|name| valid_login_name(name)),
+                suggested_username: hint.username.filter(|name| valid_login_name(name)),
+                database: databases.remove(&service.name),
+                name: service.name,
+                present: true,
+                image: service.image,
+            }
         })
         .collect();
     // Keep the saved connection visible for removal when a service is renamed
@@ -161,6 +173,8 @@ async fn components(
                 image: None,
                 present: false,
                 suggested_engine: None,
+                suggested_database: None,
+                suggested_username: None,
                 database: Some(database),
             }),
     );
@@ -211,10 +225,9 @@ async fn save(
             (id, stack_id, service_name, engine, database_name, username, port, password_enc)
         VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::bytea, $9))
         ON CONFLICT (stack_id, service_name) DO UPDATE
-        SET username = EXCLUDED.username, port = EXCLUDED.port,
+        SET database_name = EXCLUDED.database_name, username = EXCLUDED.username, port = EXCLUDED.port,
             password_enc = COALESCE($8, compose_databases.password_enc)
         WHERE compose_databases.engine = EXCLUDED.engine
-          AND compose_databases.database_name = EXCLUDED.database_name
         RETURNING *
         "#,
     )
@@ -233,7 +246,7 @@ async fn save(
     .ok_or_else(|| {
         conflict(
             "database_identity_changed",
-            "Disconnect before changing the engine or database name",
+            "Disconnect before changing the engine",
         )
     })?;
     audit::record(
@@ -249,25 +262,24 @@ async fn save(
     Ok(Json(saved.view()))
 }
 
+fn valid_login_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b"_.-".contains(&ch))
+}
+
 fn connection_fields(
     engine: Engine,
     body: &SaveComposeDatabase,
 ) -> Result<(&str, &str, u16), ApiError> {
     let username = body.username.as_deref().unwrap_or_default();
     let database = body.database.as_deref().unwrap_or_default();
-    // psql accepts connection strings in its database argument. Only allow a
-    // literal name so the panel always connects to loopback in this container.
-    let valid_name = |name: &str| {
-        !name.is_empty()
-            && name.len() <= 128
-            && name
-                .bytes()
-                .all(|ch| ch.is_ascii_alphanumeric() || b"_.-".contains(&ch))
-    };
     let result = match engine {
-        Engine::Postgres if valid_name(database) && valid_name(username) => (database, username, 5432),
+        Engine::Postgres if valid_login_name(database) && valid_login_name(username) => (database, username, 5432),
         Engine::Postgres => return Err(bad("invalid_login", "Postgres needs a database and username using letters, digits, underscores, dots or hyphens")),
-        Engine::Redis if username.is_empty() || valid_name(username) => ("", username, 6379),
+        Engine::Redis if username.is_empty() || valid_login_name(username) => ("", username, 6379),
         Engine::Redis => return Err(bad("invalid_login", "Invalid Redis ACL username")),
         _ => return Err(bad("engine_unsupported", "Compose databases support Postgres and Redis")),
     };

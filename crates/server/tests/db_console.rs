@@ -474,6 +474,11 @@ async fn settings_policy_and_scopes_without_docker(pool: PgPool) {
         body["properties"]["sql"].is_object(),
         "body schema is inlined: {body}"
     );
+    assert_eq!(
+        query_tool["inputSchema"]["properties"]["query"]["properties"]["database"]["type"],
+        "string"
+    );
+    assert!(tool("get_v1_services__id__db_databases").is_some());
     assert!(tool("post_v1_services__id__db_execute").is_none());
     let called = send(
         app,
@@ -604,6 +609,95 @@ async fn docker_console_round_trip(pool: PgPool) {
     }
 }
 
+async fn postgres_database_selection(client: &Client, base: &str) {
+    let database = "dbname=postgres";
+    let selector = "database=dbname%3Dpostgres";
+    client
+        .ok(
+            "POST",
+            &format!("{base}/execute"),
+            Some(json!({ "sql": "CREATE DATABASE \"dbname=postgres\"" })),
+        )
+        .await;
+    client.ok(
+        "POST",
+        &format!("{base}/execute?{selector}"),
+        Some(json!({ "sql": "CREATE TABLE selected_only (id int); INSERT INTO selected_only VALUES (42)" })),
+    ).await;
+    let list = client.ok("GET", &format!("{base}/databases"), None).await;
+    assert_eq!(list["default_database"], "app");
+    let databases = list["databases"].as_array().unwrap();
+    assert!(databases
+        .iter()
+        .any(|db| db["name"] == database && db["size_bytes"].is_number()));
+    assert!(databases.iter().all(|db| db["name"] != "template1"));
+
+    let overview = client
+        .ok("GET", &format!("{base}/overview?{selector}"), None)
+        .await;
+    assert_eq!(overview["chart_metrics"], json!([]));
+    assert!(overview["stats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|stat| { stat["key"] == "tables" && stat["value"].as_f64() == Some(1.0) }));
+    let tables = client
+        .ok("GET", &format!("{base}/tables?{selector}"), None)
+        .await;
+    assert_eq!(tables[0]["name"], "selected_only");
+    assert_eq!(
+        client.ok("GET", &format!("{base}/tables"), None).await,
+        json!([])
+    );
+    let table = client
+        .ok(
+            "GET",
+            &format!("{base}/table?name=selected_only&{selector}"),
+            None,
+        )
+        .await;
+    assert_eq!(table["columns"][0]["name"], "id");
+    let rows = client
+        .ok(
+            "GET",
+            &format!("{base}/rows?name=selected_only&{selector}"),
+            None,
+        )
+        .await;
+    assert_eq!(rows["result"]["rows"], json!([["42"]]));
+    let query = client
+        .ok(
+            "POST",
+            &format!("{base}/query?{selector}"),
+            Some(json!({ "sql": "SELECT current_database(), id FROM selected_only" })),
+        )
+        .await;
+    assert_eq!(query["result"]["rows"], json!([[database, "42"]]));
+    client
+        .ok(
+            "POST",
+            &format!("{base}/explain?{selector}"),
+            Some(json!({ "sql": "SELECT * FROM selected_only" })),
+        )
+        .await;
+    let insights = client
+        .ok("GET", &format!("{base}/insights?{selector}"), None)
+        .await;
+    assert!(insights["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|finding| finding["object"] == r#""public"."selected_only""#));
+    let missing = client
+        .call(
+            "POST",
+            &format!("{base}/query?database=missing"),
+            Some(json!({ "sql": "SELECT current_database()" })),
+        )
+        .await;
+    assert_eq!(code(&missing), "query_failed");
+}
+
 async fn round_trip(client: &Client, pg: &str, my: &str, rd: &str, maria: &str) {
     // Postgres
     let overview = wait_ready(client, pg).await;
@@ -616,6 +710,7 @@ async fn round_trip(client: &Client, pg: &str, my: &str, rd: &str, maria: &str) 
         "{overview}"
     );
     let base = format!("/api/v1/services/{pg}/db");
+    postgres_database_selection(client, &base).await;
     let created = client
         .ok(
             "POST",
@@ -948,6 +1043,8 @@ services:
     image: postgres:16
     environment:
       POSTGRES_PASSWORD: compose-test-password
+      POSTGRES_DB: console_app
+      POSTGRES_USER: console_owner
     command: ["postgres", "-p", "5440"]
     volumes:
       - postgres-data:/var/lib/postgresql/data
@@ -988,10 +1085,12 @@ async fn compose_database_registration_and_access(pool: PgPool) {
     assert_eq!(listed[0]["name"], "cache");
     assert_eq!(listed[0]["suggested_engine"], "redis");
     assert_eq!(listed[1]["suggested_engine"], "postgres");
+    assert_eq!(listed[1]["suggested_database"], "console_app");
+    assert_eq!(listed[1]["suggested_username"], "console_owner");
     assert_eq!(listed[2]["suggested_engine"], Value::Null);
     assert_eq!(listed[1]["database"], Value::Null);
     let mut connection = json!({
-        "engine": "postgres", "username": "postgres", "database": "postgres",
+        "engine": "postgres", "username": "console_owner", "database": "postgres",
         "port": 5440, "password": "compose-test-password"
     });
     let bad_login = client
@@ -999,7 +1098,7 @@ async fn compose_database_registration_and_access(pool: PgPool) {
             "PUT",
             &saved_path,
             Some(json!({
-                "engine": "postgres", "username": "postgres", "database": "host=unrelated-db"
+                "engine": "postgres", "username": "console_owner", "database": "host=unrelated-db"
             })),
         )
         .await;
@@ -1021,25 +1120,18 @@ async fn compose_database_registration_and_access(pool: PgPool) {
         .await
         .unwrap();
     assert_ne!(encrypted, b"compose-test-password");
-    connection.as_object_mut().unwrap().remove("password");
-    let updated = client.ok("PUT", &saved_path, Some(connection)).await;
-    assert_eq!(updated["id"], id);
-    let kept: Vec<u8> = sqlx::query_scalar("SELECT password_enc FROM compose_databases")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(kept, encrypted);
-
     let token = client.agent("full").await;
     let via_mcp = as_agent(
         &client.app,
         &token,
         "POST",
-        &format!("{db}/query"),
+        &format!("{db}/query?database=console_app"),
         Some(json!({"sql": "SELECT 1"})),
     )
     .await;
     assert_eq!(code(&via_mcp), "agent_access_off");
+    let list = as_agent(&client.app, &token, "GET", &format!("{db}/databases"), None).await;
+    assert_eq!(code(&list), "agent_access_off");
     let elevate = as_agent(
         &client.app,
         &token,
@@ -1076,14 +1168,39 @@ async fn compose_database_registration_and_access(pool: PgPool) {
     assert_eq!(code(&read_write), "compose_database_read_only");
     assert_eq!(
         client
-            .ok("PUT", &settings, Some(json!({"agent_access":"read"})))
+            .ok(
+                "PUT",
+                &settings,
+                Some(json!({"agent_access":"read","max_rows":123,"timeout_secs":7}))
+            )
             .await["agent_access"],
         "read"
     );
+    let configured = client.ok("GET", &settings, None).await;
+    connection.as_object_mut().unwrap().remove("password");
+    connection["database"] = json!("console_app");
+    connection["username"] = json!("another_user");
+    connection["port"] = json!(5432);
+    let updated = client.ok("PUT", &saved_path, Some(connection)).await;
+    assert_eq!(updated["id"], id);
+    assert_eq!(updated["database"], "console_app");
+    assert_eq!(updated["username"], "another_user");
+    assert_eq!(updated["port"], 5432);
+    let kept: Vec<u8> = sqlx::query_scalar("SELECT password_enc FROM compose_databases")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, encrypted);
+    assert_eq!(client.ok("GET", &settings, None).await, configured);
+    let engine_change = client
+        .call("PUT", &saved_path, Some(json!({"engine":"redis"})))
+        .await;
+    assert_eq!(code(&engine_change), "database_identity_changed");
+
     let write = client
         .call(
             "POST",
-            &format!("{db}/execute"),
+            &format!("{db}/execute?database=console_app"),
             Some(json!({"sql": "SELECT 1"})),
         )
         .await;
@@ -1154,7 +1271,7 @@ async fn compose_databases_run_read_only_and_survive_redeploy(pool: PgPool) {
                 "PUT",
                 &format!("/api/v1/services/{stack}/stack/databases/database"),
                 Some(json!({
-                    "engine": "postgres", "database": "postgres", "username": "postgres",
+                    "engine": "postgres", "database": "postgres", "username": "console_owner",
                     "port": 5440, "password": "compose-test-password"
                 })),
             )
@@ -1190,18 +1307,76 @@ async fn compose_databases_run_read_only_and_survive_redeploy(pool: PgPool) {
             }
         }
         let base = format!("/api/v1/services/{pg}/db");
+        let list = client.ok("GET", &format!("{base}/databases"), None).await;
+        assert_eq!(list["default_database"], "postgres");
+        assert!(list["databases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|db| db["name"] == "console_app"));
+        client
+            .ok(
+                "PUT",
+                &format!("{base}/settings"),
+                Some(json!({"agent_access":"read"})),
+            )
+            .await;
+        let token = client.agent("full").await;
+        let reply = as_agent(
+            &client.app,
+            &token,
+            "POST",
+            "/mcp",
+            Some(json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": "post_v1_services__id__db_query",
+                    "arguments": {
+                        "path": {"id":pg},
+                        "query": {"database":"console_app"},
+                        "body": {"sql":"SELECT current_database()"}
+                    }
+                }
+            })),
+        )
+        .await;
+        let result = reply.body["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            result.starts_with("HTTP 200") && result.contains("console_app"),
+            "{result}"
+        );
         let result = client
             .ok(
                 "POST",
                 &format!("{base}/query"),
                 Some(json!({
-                    "sql": "SELECT 42 AS answer"
+                    "sql": "SELECT current_database(), 42 AS answer"
                 })),
             )
             .await;
-        assert_eq!(result["result"]["rows"], json!([["42"]]));
+        assert_eq!(result["result"]["rows"], json!([["postgres", "42"]]));
         let tables = client.ok("GET", &format!("{base}/tables"), None).await;
         assert!(tables.is_array());
+        let edited = client
+            .ok(
+                "PUT",
+                &format!("/api/v1/services/{stack}/stack/databases/database"),
+                Some(json!({
+                    "engine": "postgres", "database": "console_app", "username": "console_owner",
+                    "port": 5440
+                })),
+            )
+            .await;
+        assert_eq!(edited["id"], pg);
+        let result = client
+            .ok(
+                "POST",
+                &format!("{base}/query"),
+                Some(json!({"sql":"SELECT current_database()"})),
+            )
+            .await;
+        assert_eq!(result["result"]["rows"], json!([["console_app"]]));
+
         let redis_base = format!("/api/v1/services/{redis}/db");
         let keys = client.ok("GET", &format!("{redis_base}/keys"), None).await;
         assert_eq!(keys["keys"], json!([]));

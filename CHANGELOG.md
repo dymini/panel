@@ -8,6 +8,13 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Added
+- **Switch PostgreSQL databases in the console.** Choose a database on the same instance to view its health, browse its tables, or run SQL. API and MCP callers can list databases and select one for each request.
+
+### Changed
+- **Edit a Compose database connection in place.** Change the database name, username, or port while keeping console settings and the saved password when the password field is left blank.
+- **Compose PostgreSQL connection suggestions.** The setup form prefills the database name and username from literal `POSTGRES_DB` and `POSTGRES_USER` values in the Compose service.
+
 ## [0.20.0] - 2026-12-01
 
 ### Added

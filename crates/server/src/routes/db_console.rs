@@ -31,7 +31,7 @@ use dymini_panel_core::{Engine, ExecSpec, NodeDriver, ToolCommand};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::audit;
@@ -56,6 +56,7 @@ pub fn router() -> axum::Router<AppState> {
             get(get_settings).put(save_settings),
         )
         .route("/api/v1/services/{id}/db/overview", get(overview))
+        .route("/api/v1/services/{id}/db/databases", get(databases))
         .route("/api/v1/services/{id}/db/insights", get(insights))
         .route("/api/v1/services/{id}/db/tables", get(tables))
         .route("/api/v1/services/{id}/db/table", get(table))
@@ -111,6 +112,19 @@ pub struct DbOverview {
     pub chart_metrics: Vec<String>,
     pub agent_access: String,
     pub checked_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct DbDatabaseList {
+    /// Database used when an operation omits the database query parameter.
+    pub default_database: String,
+    pub databases: Vec<DbLogicalDatabase>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct DbLogicalDatabase {
+    pub name: String,
+    pub size_bytes: Option<i64>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -303,13 +317,22 @@ pub struct DbCancelResult {
 }
 
 #[derive(Deserialize)]
+struct DatabaseQuery {
+    database: Option<String>,
+}
+
+#[derive(Deserialize, IntoParams)]
 pub struct TableQuery {
+    /// PostgreSQL logical database on the same instance. Omit to use the configured default.
+    pub database: Option<String>,
     pub schema: Option<String>,
     pub name: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 pub struct RowsQuery {
+    /// PostgreSQL logical database on the same instance. Omit to use the configured default.
+    pub database: Option<String>,
     pub schema: Option<String>,
     pub name: String,
     pub limit: Option<i64>,
@@ -676,6 +699,28 @@ async fn connect(
 }
 
 impl Console {
+    /// Select a logical database for this request using the same login and container.
+    fn select_database(&mut self, database: Option<String>) -> Result<bool, ApiError> {
+        let Some(database) = database else {
+            return Ok(false);
+        };
+        if self.info.engine != Engine::Postgres {
+            return Err(bad(
+                "engine_mismatch",
+                "Database selection is available for PostgreSQL.",
+            ));
+        }
+        if database.is_empty() || database.len() > 63 || database.contains('\0') {
+            return Err(bad(
+                "invalid_database",
+                "Database names must be 1 to 63 bytes without NUL.",
+            ));
+        }
+        let changed = self.info.database != database;
+        self.info.database = database;
+        Ok(changed)
+    }
+
     fn login(&self) -> ConsoleLogin {
         ConsoleLogin {
             engine: self.info.engine,
@@ -959,20 +1004,58 @@ async fn overview(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<Uuid>,
+    Query(query): Query<DatabaseQuery>,
 ) -> Result<Json<DbOverview>, ApiError> {
-    let console = open(&state, &auth, id, Need::Meta).await?;
+    let mut console = open(&state, &auth, id, Need::Meta).await?;
+    let alternate = console.select_database(query.database)?;
     let (server_version, stats) = collect_stats(&console).await?;
     Ok(Json(DbOverview {
         engine: console.info.engine.as_str().into(),
         version: console.info.version.clone(),
         server_version,
         stats,
-        chart_metrics: crate::monitor::databases::metrics_for(console.info.engine)
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
+        chart_metrics: if alternate {
+            Vec::new()
+        } else {
+            crate::monitor::databases::metrics_for(console.info.engine)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        },
         agent_access: console.settings.agent_access.as_str().into(),
         checked_at: Utc::now(),
+    }))
+}
+
+async fn databases(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<DbDatabaseList>, ApiError> {
+    let console = open(&state, &auth, id, Need::Read).await?;
+    if console.info.engine != Engine::Postgres {
+        return Err(bad(
+            "engine_mismatch",
+            "Database discovery is available for PostgreSQL.",
+        ));
+    }
+    let result = catalog(&console, &console.login(), console::PG_DATABASES_SQL).await?;
+    let databases = result
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, _)| {
+            Some(DbLogicalDatabase {
+                name: result.get(index, "name")?.to_owned(),
+                size_bytes: result
+                    .get(index, "size_bytes")
+                    .and_then(|size| size.parse().ok()),
+            })
+        })
+        .collect();
+    Ok(Json(DbDatabaseList {
+        default_database: console.info.database,
+        databases,
     }))
 }
 
@@ -1060,8 +1143,10 @@ async fn insights(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<Uuid>,
+    Query(query): Query<DatabaseQuery>,
 ) -> Result<Json<DbInsights>, ApiError> {
-    let console = open(&state, &auth, id, Need::Read).await?;
+    let mut console = open(&state, &auth, id, Need::Read).await?;
+    console.select_database(query.database)?;
     let mut findings = Vec::new();
     let mut skipped = Vec::new();
     let mut slow_queries = None;
@@ -1213,8 +1298,10 @@ async fn tables(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<Uuid>,
+    Query(query): Query<DatabaseQuery>,
 ) -> Result<Json<Vec<DbTable>>, ApiError> {
-    let console = open(&state, &auth, id, Need::Read).await?;
+    let mut console = open(&state, &auth, id, Need::Read).await?;
+    console.select_database(query.database)?;
     let sql = match console.dialect()? {
         SqlDialect::Postgres => console::PG_TABLES_SQL,
         SqlDialect::Mysql => console::MYSQL_TABLES_SQL,
@@ -1254,7 +1341,8 @@ async fn table(
     Path(id): Path<Uuid>,
     Query(query): Query<TableQuery>,
 ) -> Result<Json<DbTableDetail>, ApiError> {
-    let console = open(&state, &auth, id, Need::Read).await?;
+    let mut console = open(&state, &auth, id, Need::Read).await?;
+    console.select_database(query.database)?;
     let dialect = console.dialect()?;
     let schema = default_schema(dialect, &console.info, query.schema);
     console::quote_ident(&query.name, dialect).map_err(statement_error)?;
@@ -1332,7 +1420,8 @@ async fn rows(
     Path(id): Path<Uuid>,
     Query(query): Query<RowsQuery>,
 ) -> Result<Json<DbQueryResponse>, ApiError> {
-    let console = open(&state, &auth, id, Need::Read).await?;
+    let mut console = open(&state, &auth, id, Need::Read).await?;
+    console.select_database(query.database)?;
     let dialect = console.dialect()?;
     let schema = default_schema(dialect, &console.info, query.schema);
     let limit = query.limit.unwrap_or(100);
@@ -1405,9 +1494,11 @@ async fn query(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<Uuid>,
+    Query(query): Query<DatabaseQuery>,
     Json(body): Json<DbQueryRequest>,
 ) -> Result<Json<DbQueryResponse>, ApiError> {
-    let console = open(&state, &auth, id, Need::Read).await?;
+    let mut console = open(&state, &auth, id, Need::Read).await?;
+    console.select_database(query.database)?;
     let dialect = console.dialect()?;
     let statement = single_read(&body.sql, dialect)?;
     let limits = console.limits(body.max_rows, body.timeout_secs)?;
@@ -1424,9 +1515,11 @@ async fn explain(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<Uuid>,
+    Query(query): Query<DatabaseQuery>,
     Json(body): Json<DbExplainRequest>,
 ) -> Result<Json<DbQueryResponse>, ApiError> {
-    let console = open(&state, &auth, id, Need::Read).await?;
+    let mut console = open(&state, &auth, id, Need::Read).await?;
+    console.select_database(query.database)?;
     let dialect = console.dialect()?;
     let mut statements = console::split_sql(&body.sql, dialect).map_err(statement_error)?;
     if statements.len() != 1 {
@@ -1491,9 +1584,11 @@ async fn execute(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<Uuid>,
+    Query(query): Query<DatabaseQuery>,
     Json(body): Json<DbExecuteRequest>,
 ) -> Result<Json<DbExecuteResponse>, ApiError> {
-    let console = open(&state, &auth, id, Need::Write).await?;
+    let mut console = open(&state, &auth, id, Need::Write).await?;
+    console.select_database(query.database)?;
     let dialect = console.dialect()?;
     let statements = console::split_sql(&body.sql, dialect).map_err(statement_error)?;
     confirm_or_explain(
@@ -1579,6 +1674,7 @@ async fn execute(
         "service",
         Some(&id.to_string()),
         json!({
+            "database": console.info.database,
             "statements": statements.iter().map(|s| s.preview.clone()).collect::<Vec<_>>(),
             "completed": completed,
             "transactional": plan.transactional,
@@ -2071,15 +2167,28 @@ async fn cancel(
 
 // ---------------------------------------------------------------- sampler
 
-/// Overview numbers of one running database, for the metrics sampler.
+#[derive(PartialEq, Eq)]
+pub(crate) struct SampleTarget {
+    container: String,
+    database: String,
+    port: Option<i32>,
+}
+
+/// Overview numbers and their database target, for the metrics sampler.
 pub(crate) async fn sample_stats(
     state: &AppState,
     service_id: Uuid,
-) -> Result<Vec<DbStat>, ApiError> {
+) -> Result<(SampleTarget, Vec<DbStat>), ApiError> {
     let compose = compose_databases::find(state, service_id).await?;
     let settings = load_settings(state, service_id, compose.as_ref()).await?;
     let console = connect(state, service_id, compose, settings).await?;
-    Ok(collect_stats(&console).await?.1)
+    let (_, stats) = collect_stats(&console).await?;
+    let target = SampleTarget {
+        container: console.container,
+        database: console.info.database,
+        port: console.compose_port,
+    };
+    Ok((target, stats))
 }
 
 #[cfg(test)]

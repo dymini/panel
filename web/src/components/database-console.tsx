@@ -32,6 +32,7 @@ import {
 type Service = Pick<Schemas["ServiceView"], "id" | "spec"> & {
   status?: string;
   readOnly?: boolean;
+  selectedDatabase?: string;
 };
 type QueryResult = Schemas["QueryResult"];
 type Stat = Schemas["DbStat"];
@@ -48,6 +49,24 @@ function engineOf(service: Service): string {
 
 function base(service: Service) {
   return `/api/v1/services/${service.id}/db`;
+}
+
+function defaultDatabaseOf(service: Service): string | undefined {
+  return (service.spec as { database?: string } | null)?.database;
+}
+
+function sqlDatabaseKey(service: Service) {
+  return service.selectedDatabase ?? defaultDatabaseOf(service);
+}
+
+function sqlPath(service: Service, operation: string, params = new URLSearchParams()) {
+  if (service.selectedDatabase) params.set("database", service.selectedDatabase);
+  const query = params.toString();
+  return `${base(service)}/${operation}${query ? `?${query}` : ""}`;
+}
+
+function sqlStorageId(service: Service) {
+  return service.selectedDatabase ? JSON.stringify([service.id, service.selectedDatabase]) : service.id;
 }
 
 function post<T>(path: string, body: unknown) {
@@ -78,6 +97,59 @@ export function DatabaseConsole({ service, view }: { service: Service; view: Dat
       </Alert>
     );
   }
+  if (engine === "postgres" && view !== "db_access" && view !== "db_sessions") {
+    return <PostgresConsole service={service} view={view} />;
+  }
+  return <ConsoleView service={service} view={view} />;
+}
+
+function PostgresConsole({ service, view }: { service: Service; view: DatabaseView }) {
+  const t = useT();
+  const [params, setParams] = useSearchParams();
+  const selectedDatabase = params.get("database") || undefined;
+  const listing = useQuery({
+    queryKey: ["db-databases", service.id],
+    queryFn: () => api<Schemas["DbDatabaseList"]>(`${base(service)}/databases`),
+  });
+  const defaultDatabase = defaultDatabaseOf(service) ?? listing.data?.default_database;
+  const alternatives = listing.data?.databases.filter(({ name }) => name !== defaultDatabase) ?? [];
+  return (
+    <div className="grid gap-4">
+      <div className="max-w-md">
+        <Field label={t("Database")}>
+          <Select
+            aria-label={t("Database")}
+            value={selectedDatabase ?? ""}
+            onChange={(event) => {
+              const database = event.target.value;
+              setParams((current) => {
+                const next = new URLSearchParams(current);
+                if (database) next.set("database", database);
+                else next.delete("database");
+                return next;
+              }, { replace: true });
+            }}
+          >
+            <option value="">{defaultDatabase ? t("{name} (default)", { name: defaultDatabase }) : t("Default database")}</option>
+            {selectedDatabase && !alternatives.some(({ name }) => name === selectedDatabase) && (
+              <option value={selectedDatabase}>{selectedDatabase}</option>
+            )}
+            {alternatives.map(({ name }) => <option key={name} value={name}>{name}</option>)}
+          </Select>
+        </Field>
+        {listing.isError && <p className="mt-1 text-xs text-muted">{errorMessage(listing.error, t("Could not list PostgreSQL databases"))}</p>}
+      </div>
+      <ConsoleView
+        key={JSON.stringify([service.id, selectedDatabase, defaultDatabase])}
+        service={{ ...service, selectedDatabase }}
+        view={view}
+      />
+    </div>
+  );
+}
+
+function ConsoleView({ service, view }: { service: Service; view: DatabaseView }) {
+  const engine = engineOf(service);
   switch (view) {
     case "db_health":
       return <Health service={service} />;
@@ -150,8 +222,8 @@ const DB_CHARTS: ChartSpec[] = [
 function Health({ service }: { service: Service }) {
   const t = useT();
   const overview = useQuery({
-    queryKey: ["db-overview", service.id],
-    queryFn: () => api<Schemas["DbOverview"]>(`${base(service)}/overview`),
+    queryKey: ["db-overview", service.id, sqlDatabaseKey(service)],
+    queryFn: () => api<Schemas["DbOverview"]>(sqlPath(service, "overview")),
     refetchInterval: 15_000,
   });
   const data = overview.data;
@@ -320,36 +392,40 @@ function SqlConsole({ service }: { service: Service }) {
   const t = useT();
   const canWrite = useCanWrite() && !service.readOnly;
   const queryClient = useQueryClient();
-  const [sql, setSql] = useState(() => sessionStorage.getItem(DRAFT_KEY(service.id)) ?? "SELECT 1;");
-  const [history, setHistory] = useState(() => loadHistory(service.id));
+  const storageId = sqlStorageId(service);
+  const [sql, setSql] = useState(() => sessionStorage.getItem(DRAFT_KEY(storageId)) ?? "SELECT 1;");
+  const [history, setHistory] = useState(() => loadHistory(storageId));
   const [outcome, setOutcome] = useState<SqlOutcome | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
 
   useEffect(() => {
-    sessionStorage.setItem(DRAFT_KEY(service.id), sql);
-  }, [service.id, sql]);
+    sessionStorage.setItem(DRAFT_KEY(storageId), sql);
+  }, [storageId, sql]);
 
   const read = useMutation({
     mutationFn: (mode: "query" | "explain" | "analyze") =>
       mode === "query"
-        ? post<Schemas["DbQueryResponse"]>(`${base(service)}/query`, { sql })
-        : post<Schemas["DbQueryResponse"]>(`${base(service)}/explain`, { sql, analyze: mode === "analyze" }),
+        ? post<Schemas["DbQueryResponse"]>(sqlPath(service, "query"), { sql })
+        : post<Schemas["DbQueryResponse"]>(sqlPath(service, "explain"), { sql, analyze: mode === "analyze" }),
     onSuccess: (data) => {
       setOutcome({ kind: "query", data });
-      setHistory(remember(service.id, sql));
+      setHistory(remember(storageId, sql));
     },
     onError: (error) => toast.error(errorMessage(error, t("Query failed"))),
   });
 
   const write = useMutation({
     mutationFn: (confirmDestructive: boolean) =>
-      post<Schemas["DbExecuteResponse"]>(`${base(service)}/execute`, { sql, confirm_destructive: confirmDestructive }),
+      post<Schemas["DbExecuteResponse"]>(sqlPath(service, "execute"), { sql, confirm_destructive: confirmDestructive }),
     onSuccess: async (data) => {
       setConfirm(null);
       setOutcome({ kind: "execute", data });
-      setHistory(remember(service.id, sql));
+      setHistory(remember(storageId, sql));
       toast.success(t("Changes applied"));
-      await queryClient.invalidateQueries({ queryKey: ["db-tables", service.id] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["db-tables", service.id] }),
+        queryClient.invalidateQueries({ queryKey: ["db-databases", service.id] }),
+      ]);
     },
     onError: (error) => {
       if (error instanceof ApiError && error.code === "confirmation_required") {
@@ -571,8 +647,8 @@ function TableBrowser({ service }: { service: Service }) {
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<{ schema: string; name: string } | null>(null);
   const tables = useQuery({
-    queryKey: ["db-tables", service.id],
-    queryFn: () => api<Schemas["DbTable"][]>(`${base(service)}/tables`),
+    queryKey: ["db-tables", service.id, sqlDatabaseKey(service)],
+    queryFn: () => api<Schemas["DbTable"][]>(sqlPath(service, "tables")),
   });
   const shown = (tables.data ?? []).filter((table) =>
     `${table.schema}.${table.name}`.toLowerCase().includes(search.trim().toLowerCase()),
@@ -643,8 +719,8 @@ function TableDetail({ service, schema, name }: { service: Service; schema: stri
   const pageSize = 50;
   const params = new URLSearchParams({ schema, name });
   const detail = useQuery({
-    queryKey: ["db-table", service.id, schema, name],
-    queryFn: () => api<Schemas["DbTableDetail"]>(`${base(service)}/table?${params.toString()}`),
+    queryKey: ["db-table", service.id, sqlDatabaseKey(service), schema, name],
+    queryFn: () => api<Schemas["DbTableDetail"]>(sqlPath(service, "table", params)),
   });
   const rowParams = new URLSearchParams({ schema, name, limit: String(pageSize), offset: String(offset) });
   if (order) {
@@ -652,8 +728,8 @@ function TableDetail({ service, schema, name }: { service: Service; schema: stri
     rowParams.set("order", order.desc ? "desc" : "asc");
   }
   const rows = useQuery({
-    queryKey: ["db-rows", service.id, schema, name, offset, order],
-    queryFn: () => api<Schemas["DbQueryResponse"]>(`${base(service)}/rows?${rowParams.toString()}`),
+    queryKey: ["db-rows", service.id, sqlDatabaseKey(service), schema, name, offset, order],
+    queryFn: () => api<Schemas["DbQueryResponse"]>(sqlPath(service, "rows", rowParams)),
   });
   return (
     <>
@@ -946,8 +1022,8 @@ function Insights({ service }: { service: Service }) {
   const t = useT();
   const [, setParams] = useSearchParams();
   const insights = useQuery({
-    queryKey: ["db-insights", service.id],
-    queryFn: () => api<Schemas["DbInsights"]>(`${base(service)}/insights`),
+    queryKey: ["db-insights", service.id, sqlDatabaseKey(service)],
+    queryFn: () => api<Schemas["DbInsights"]>(sqlPath(service, "insights")),
     refetchInterval: 60_000,
   });
   const data = insights.data;
@@ -958,7 +1034,7 @@ function Insights({ service }: { service: Service }) {
   }, [data]);
 
   function openInConsole(text: string) {
-    sessionStorage.setItem(DRAFT_KEY(service.id), text);
+    sessionStorage.setItem(DRAFT_KEY(sqlStorageId(service)), text);
     setParams((current) => {
       const next = new URLSearchParams(current);
       next.set("tab", "db_query");
@@ -1188,9 +1264,9 @@ function AccessSettings({ service }: { service: Service }) {
   return (
     <Card
       title={t("Agent access")}
-      description={t(
-        "What AI agents (over MCP) and the iOS app may do with this database's data, on top of the scopes they were approved with. People signed in to the panel follow their role.",
-      )}
+      description={engineOf(service) === "postgres"
+        ? t("These settings apply to all PostgreSQL databases reachable through this connection. Agent permissions also depend on their approved scopes and the PostgreSQL login.")
+        : t("What AI agents (over MCP) and the iOS app may do with this database's data, on top of the scopes they were approved with. People signed in to the panel follow their role.")}
       footer={
         current.updated_at ? <span>{t("Last changed {when}", { when: formatRelative(current.updated_at) })}</span> : <span>{t("Default settings")}</span>
       }
@@ -1222,7 +1298,7 @@ function AccessSettings({ service }: { service: Service }) {
           </Field>
         </div>
         <Disclosure title={t("What agents can call")}>
-          <ToolList readOnly={service.readOnly} />
+          <ToolList readOnly={service.readOnly} postgres={engineOf(service) === "postgres"} />
         </Disclosure>
         {canWrite ? (
           <div>
@@ -1238,7 +1314,7 @@ function AccessSettings({ service }: { service: Service }) {
   );
 }
 
-function ToolList({ readOnly }: { readOnly?: boolean }) {
+function ToolList({ readOnly, postgres }: { readOnly?: boolean; postgres: boolean }) {
   const t = useT();
   const rows: [string, string, ReactNode][] = [
     ["get_v1_services__id__db_overview", "databases:read", t("Health numbers and chart metric names")],
@@ -1249,6 +1325,9 @@ function ToolList({ readOnly }: { readOnly?: boolean }) {
     ["get_v1_services__id__db_keys / _key", "databases:read", t("Scan and read Redis keys")],
     ["get_v1_services__id__db_activity", "databases:read", t("Sessions")],
   ];
+  if (postgres) {
+    rows.unshift(["get_v1_services__id__db_databases", "databases:read", t("List PostgreSQL databases on this instance")]);
+  }
   if (!readOnly) {
     rows.push(
       ["post_v1_services__id__db_execute / _redis_execute", "databases:write", t("Changes; needs Read and write")],

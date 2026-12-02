@@ -101,6 +101,10 @@ fn pct(value: f64) -> String {
 
 // ---------------------------------------------------------------- Postgres
 
+pub const PG_DATABASES_SQL: &str = "SELECT datname AS name, pg_database_size(oid) AS size_bytes \
+    FROM pg_database WHERE NOT datistemplate AND datallowconn \
+    AND has_database_privilege(oid, 'CONNECT') ORDER BY datname";
+
 /// One row of server and database counters.
 pub const PG_OVERVIEW_SQL: &str = "SELECT current_setting('server_version') AS server_version, \
 floor(extract(epoch FROM now() - pg_postmaster_start_time()))::bigint AS uptime_secs, \

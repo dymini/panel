@@ -3352,6 +3352,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/services/{id}/db/databases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List connectable non-template PostgreSQL databases on the same instance, their sizes, and the configured default. Agent access must allow reads */
+        get: operations["get_v1_services__id__db_databases"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/services/{id}/db/execute": {
         parameters: {
             query?: never;
@@ -3963,7 +3980,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Connect an existing Compose Postgres or Redis instance to the read-only database console (admin). The component is the service key in Compose YAML. Agent data access starts off */
+        /** Connect or edit a Compose Postgres or Redis instance in the read-only database console (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections */
         put: operations["put_v1_services__id__stack_databases__component_"];
         post?: never;
         /** Disconnect a Compose database from the console (admin). The Compose service, container and data are left alone */
@@ -5355,8 +5372,12 @@ export interface components {
             name: string;
             /** @description Whether the service is still present in the Compose file. */
             present: boolean;
+            /** @description Suggested PostgreSQL database from the Compose service's environment. */
+            suggested_database?: string | null;
             /** @description Suggested engine, when known from an unambiguous image name. */
             suggested_engine?: string | null;
+            /** @description Suggested PostgreSQL username from the Compose service's environment. */
+            suggested_username?: string | null;
         };
         ComposeDatabaseView: {
             database: string;
@@ -5573,6 +5594,11 @@ export interface components {
             /** Format: date-time */
             updated_at?: string | null;
         };
+        DbDatabaseList: {
+            databases: components["schemas"]["DbLogicalDatabase"][];
+            /** @description Database used when an operation omits the database query parameter. */
+            default_database: string;
+        };
         DbExecuteRequest: {
             /** @description Required when a statement drops, truncates, or changes every row. */
             confirm_destructive?: boolean | null;
@@ -5672,6 +5698,11 @@ export interface components {
             /** @description Pass back as `cursor` for the next page; `0` means the scan is complete. */
             cursor: string;
             keys: components["schemas"]["DbKey"][];
+        };
+        DbLogicalDatabase: {
+            name: string;
+            /** Format: int64 */
+            size_bytes?: number | null;
         };
         DbOverview: {
             agent_access: string;
@@ -7363,7 +7394,7 @@ export interface components {
         SaveComposeDatabase: {
             /** @description Required for Postgres. Redis uses the database index in console requests. */
             database?: string | null;
-            /** @description postgres or redis. To change the engine or database name, disconnect first. */
+            /** @description postgres or redis. To change the engine, disconnect first. */
             engine: string;
             /** @description Omit to retain the saved password. An empty string selects passwordless authentication. */
             password?: string | null;
@@ -13533,9 +13564,32 @@ export interface operations {
             };
         };
     };
-    post_v1_services__id__db_execute: {
+    get_v1_services__id__db_databases: {
         parameters: {
             query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List connectable non-template PostgreSQL databases on the same instance, their sizes, and the configured default. Agent access must allow reads */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbDatabaseList"];
+                };
+            };
+        };
+    };
+    post_v1_services__id__db_execute: {
+        parameters: {
+            query?: {
+                /** @description PostgreSQL logical database on the same instance. Omit to use the configured default. */
+                database?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -13559,7 +13613,10 @@ export interface operations {
     };
     post_v1_services__id__db_explain: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description PostgreSQL logical database on the same instance. Omit to use the configured default. */
+                database?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -13583,7 +13640,10 @@ export interface operations {
     };
     get_v1_services__id__db_insights: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description PostgreSQL logical database on the same instance. Omit to use the configured default. */
+                database?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -13643,7 +13703,10 @@ export interface operations {
     };
     get_v1_services__id__db_overview: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description PostgreSQL logical database on the same instance. Omit to use the configured default. */
+                database?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -13663,7 +13726,10 @@ export interface operations {
     };
     post_v1_services__id__db_query: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description PostgreSQL logical database on the same instance. Omit to use the configured default. */
+                database?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -13735,7 +13801,17 @@ export interface operations {
     };
     get_v1_services__id__db_rows: {
         parameters: {
-            query?: never;
+            query: {
+                /** @description PostgreSQL logical database on the same instance. Omit to use the configured default. */
+                database?: string | null;
+                schema?: string | null;
+                name: string;
+                limit?: number | null;
+                offset?: number | null;
+                order_by?: string | null;
+                /** @description `asc` or `desc`. */
+                order?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -13799,7 +13875,12 @@ export interface operations {
     };
     get_v1_services__id__db_table: {
         parameters: {
-            query?: never;
+            query: {
+                /** @description PostgreSQL logical database on the same instance. Omit to use the configured default. */
+                database?: string | null;
+                schema?: string | null;
+                name: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -13819,7 +13900,10 @@ export interface operations {
     };
     get_v1_services__id__db_tables: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description PostgreSQL logical database on the same instance. Omit to use the configured default. */
+                database?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -14470,7 +14554,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Connect an existing Compose Postgres or Redis instance to the read-only database console (admin). The component is the service key in Compose YAML. Agent data access starts off */
+            /** @description Connect or edit a Compose Postgres or Redis instance in the read-only database console (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections */
             200: {
                 headers: {
                     [name: string]: unknown;

@@ -78,13 +78,17 @@ export function ComposeDatabasePage() {
             <Segmented
               label={t("Database")}
               value={view}
-              onChange={(value) => setParams({ component, tab: value })}
+              onChange={(value) => setParams((current) => {
+                const next = new URLSearchParams(current);
+                next.set("tab", value);
+                return next;
+              })}
               options={views}
             />
           </div>
           <DatabaseConsole
             key={database.id}
-            service={{ id: database.id, spec: { engine: database.engine }, readOnly: true }}
+            service={{ id: database.id, spec: { engine: database.engine, database: database.database }, readOnly: true }}
             view={view}
           />
         </>
@@ -122,8 +126,9 @@ function ConnectionForm({
   const queryClient = useQueryClient();
   const saved = component.database;
   const [engine, setEngine] = useState(saved?.engine ?? component.suggested_engine ?? "postgres");
-  const [name, setName] = useState(saved?.database ?? "postgres");
-  const [username, setUsername] = useState(saved?.username ?? (engine === "postgres" ? "postgres" : ""));
+  const postgresUser = component.suggested_username ?? "postgres";
+  const [name, setName] = useState(saved?.database ?? component.suggested_database ?? postgresUser);
+  const [username, setUsername] = useState(saved?.username ?? (engine === "postgres" ? postgresUser : ""));
   const [port, setPort] = useState(saved ? String(saved.port) : "");
   const [password, setPassword] = useState("");
   const [clearPassword, setClearPassword] = useState(false);
@@ -147,9 +152,10 @@ function ConnectionForm({
       setClearPassword(false);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: composeComponentsKey(stackId) }),
-        queryClient.invalidateQueries({ queryKey: ["db-overview", database.id] }),
+        ...["db-databases", "db-overview", "db-tables", "db-table", "db-rows", "db-insights", "db-sessions", "db-keys", "db-key"]
+          .map((key) => queryClient.invalidateQueries({ queryKey: [key, database.id] })),
       ]);
-      toast.success(t("Compose database connected"));
+      toast.success(saved ? t("Connection saved") : t("Compose database connected"));
       onSaved?.();
     },
   });
@@ -166,7 +172,7 @@ function ConnectionForm({
           disabled={Boolean(saved)}
           onChange={(event) => {
             setEngine(event.target.value);
-            setUsername(event.target.value === "postgres" ? "postgres" : "");
+            setUsername(event.target.value === "postgres" ? postgresUser : "");
             setPort("");
           }}
         >
@@ -176,7 +182,7 @@ function ConnectionForm({
       </Field>
       {engine === "postgres" && (
         <Field label={t("Database")}>
-          <TextInput required disabled={Boolean(saved)} value={name} onChange={(event) => setName(event.target.value)} />
+          <TextInput required value={name} onChange={(event) => setName(event.target.value)} />
         </Field>
       )}
       <Field label={t("Username")} hint={engine === "redis" ? t("Leave empty for the default Redis user.") : undefined}>

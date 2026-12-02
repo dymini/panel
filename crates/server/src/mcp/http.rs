@@ -819,14 +819,17 @@ fn tool_json(tool: Tool) -> Value {
         );
         required.push("path");
     }
-    properties.insert(
-        "query".into(),
-        json!({
-            "type": "object",
-            "description": "Query parameters. Values are strings, numbers, or booleans.",
-            "additionalProperties": {"type": "string"},
-        }),
-    );
+    let mut query = json!({
+        "type": "object",
+        "description": "Query parameters. Values are strings, numbers, or booleans.",
+        "additionalProperties": {"type": "string"},
+    });
+    if crate::openapi::accepts_database_param(tool.path) {
+        query["properties"] = json!({
+            "database": {"type": "string", "description": crate::openapi::POSTGRES_DATABASE_PARAM}
+        });
+    }
+    properties.insert("query".into(), query);
     if let Some(name) = tool.body_schema {
         let mut body = body_schema(name).unwrap_or_else(|| json!({}));
         body["description"] = json!(format!("JSON body ({name})"));
