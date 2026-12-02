@@ -141,6 +141,10 @@ pub fn dialect(engine: Engine) -> Result<SqlDialect, Error> {
 }
 
 fn psql_base(login: &ConsoleLogin, options: String, quiet: bool) -> ToolCommand {
+    // psql treats -d as conninfo when it resembles a connection string.
+    // Pass one quoted libpq value so even those names stay on the same server.
+    let database = login.database.replace('\\', "\\\\").replace('\'', "\\'");
+    let database = format!("dbname='{database}'");
     let mut argv = vec![
         "psql".to_owned(),
         "-X".into(),
@@ -152,7 +156,7 @@ fn psql_base(login: &ConsoleLogin, options: String, quiet: bool) -> ToolCommand 
         "-U".into(),
         login.username.clone(),
         "-d".into(),
-        login.database.clone(),
+        database,
     ];
     if quiet {
         argv.push("-q".into());

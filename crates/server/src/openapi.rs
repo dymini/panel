@@ -3,7 +3,7 @@
 use utoipa::openapi::path::HttpMethod;
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::openapi::{OpenApi, Ref};
-use utoipa::{Modify, OpenApi as OpenApiDerive};
+use utoipa::{IntoParams, Modify, OpenApi as OpenApiDerive};
 
 use crate::backup::RestoreRequest;
 use crate::cloudflare::{DnsOutcome, SkippedHost, SyncReport};
@@ -65,10 +65,11 @@ use crate::routes::databases::{
     ConnectionView, CreateDatabase, DatabaseEngineView, LifecycleView, LogsView, UpdateDatabase,
 };
 use crate::routes::db_console::{
-    DbCancelRequest, DbCancelResult, DbColumn, DbConsoleSettings, DbExecuteRequest,
+    DbCancelRequest, DbCancelResult, DbColumn, DbConsoleSettings, DbDatabaseList, DbExecuteRequest,
     DbExecuteResponse, DbExplainRequest, DbIndex, DbInsights, DbKey, DbKeyDetail, DbKeyPage,
-    DbOverview, DbQueryRequest, DbQueryResponse, DbRedisRequest, DbRedisResponse, DbSession,
-    DbStatementResult, DbTable, DbTableDetail, SaveDbConsoleSettings,
+    DbLogicalDatabase, DbOverview, DbQueryRequest, DbQueryResponse, DbRedisRequest,
+    DbRedisResponse, DbSession, DbStatementResult, DbTable, DbTableDetail, RowsQuery,
+    SaveDbConsoleSettings, TableQuery,
 };
 use crate::routes::docs::{DocHit, DocPage, DocSearchResponse, DocSummary};
 use crate::routes::edge::{
@@ -295,6 +296,8 @@ use crate::routes::mfa::{
         ComposeDatabaseView,
         SaveComposeDatabase,
         DbOverview,
+        DbDatabaseList,
+        DbLogicalDatabase,
         DbInsights,
         DbTable,
         DbColumn,
@@ -1274,6 +1277,15 @@ pub(crate) const ROUTES: &[Route] = &[
         status: 200,
     },
     Route {
+        path: "/api/v1/services/{id}/db/databases",
+        method: HttpMethod::Get,
+        tag: "databases",
+        summary: "List connectable non-template PostgreSQL databases on the same instance, their sizes, and the configured default. Agent access must allow reads",
+        request: None,
+        response: Some("DbDatabaseList"),
+        status: 200,
+    },
+    Route {
         path: "/api/v1/services/{id}/db/overview",
         method: HttpMethod::Get,
         tag: "databases",
@@ -1754,7 +1766,7 @@ pub(crate) const ROUTES: &[Route] = &[
         path: "/api/v1/services/{id}/stack/databases/{component}",
         method: HttpMethod::Put,
         tag: "databases",
-        summary: "Connect an existing Compose Postgres or Redis instance to the read-only database console (admin). The component is the service key in Compose YAML. Agent data access starts off",
+        summary: "Connect or edit a Compose Postgres or Redis instance in the read-only database console (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections",
         request: Some("SaveComposeDatabase"),
         response: Some("ComposeDatabaseView"),
         status: 200,
@@ -2851,13 +2863,25 @@ pub(crate) const ROUTES: &[Route] = &[
     Route { path: "/api/v1/cloudflare/preflight", method: HttpMethod::Get, tag: "cloudflare", summary: "Checks that must pass before the public ports are closed (admin)", request: None, response: Some("Readiness"), status: 200 },
 ];
 
+pub(crate) const POSTGRES_DATABASE_PARAM: &str =
+    "PostgreSQL logical database on the same instance. Omit to use the configured default.";
+
+pub(crate) fn accepts_database_param(path: &str) -> bool {
+    matches!(
+        path.strip_prefix("/api/v1/services/{id}/db/"),
+        Some(
+            "overview" | "insights" | "tables" | "table" | "rows" | "query" | "explain" | "execute"
+        )
+    )
+}
+
 fn add(doc: &mut OpenApi, route: &Route) {
     use utoipa::openapi::content::ContentBuilder;
-    use utoipa::openapi::path::OperationBuilder;
+    use utoipa::openapi::path::{OperationBuilder, ParameterBuilder, ParameterIn};
     use utoipa::openapi::request_body::RequestBodyBuilder;
     use utoipa::openapi::response::{ResponseBuilder, ResponsesBuilder};
-    use utoipa::openapi::schema::{ArrayBuilder, Schema};
-    use utoipa::openapi::RefOr;
+    use utoipa::openapi::schema::{ArrayBuilder, Object, Schema, Type};
+    use utoipa::openapi::{RefOr, Required};
 
     let mut responses = ResponsesBuilder::new();
     let response_body = ResponseBuilder::new().description(route.summary);
@@ -2882,6 +2906,25 @@ fn add(doc: &mut OpenApi, route: &Route) {
         .summary(Some(route.summary))
         .operation_id(Some(operation_id(route)))
         .responses(responses.build());
+    let query = || Some(ParameterIn::Query);
+    operation = match route.path {
+        "/api/v1/services/{id}/db/table" => {
+            operation.parameters(Some(TableQuery::into_params(query)))
+        }
+        "/api/v1/services/{id}/db/rows" => {
+            operation.parameters(Some(RowsQuery::into_params(query)))
+        }
+        path if accepts_database_param(path) => operation.parameter(
+            ParameterBuilder::new()
+                .name("database")
+                .parameter_in(ParameterIn::Query)
+                .required(Required::False)
+                .description(Some(POSTGRES_DATABASE_PARAM))
+                .schema(Some(Object::with_type(Type::String)))
+                .build(),
+        ),
+        _ => operation,
+    };
     if let Some(name) = route.request {
         operation = operation.request_body(Some(
             RequestBodyBuilder::new()

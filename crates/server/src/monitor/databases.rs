@@ -15,6 +15,7 @@ use futures_util::StreamExt;
 use uuid::Uuid;
 
 use super::{insert_samples, Sample};
+use crate::routes::db_console::{sample_stats, SampleTarget};
 use crate::AppState;
 
 pub const DATABASE_SAMPLE_SECS: u64 = 30;
@@ -151,7 +152,7 @@ pub fn database_samples(
 }
 
 pub async fn run(state: AppState) {
-    let mut previous: HashMap<Uuid, Previous> = HashMap::new();
+    let mut previous = HashMap::new();
     let mut ticker = tokio::time::interval(Duration::from_secs(DATABASE_SAMPLE_SECS));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -162,7 +163,10 @@ pub async fn run(state: AppState) {
     }
 }
 
-async fn sample(state: &AppState, previous: &mut HashMap<Uuid, Previous>) -> anyhow::Result<()> {
+async fn sample(
+    state: &AppState,
+    previous: &mut HashMap<Uuid, (SampleTarget, Previous)>,
+) -> anyhow::Result<()> {
     let rows = sqlx::query_as::<_, (Uuid, Uuid)>(
         r#"
         SELECT id, server_id FROM services
@@ -177,15 +181,12 @@ async fn sample(state: &AppState, previous: &mut HashMap<Uuid, Previous>) -> any
     .fetch_all(&state.pool)
     .await?;
     previous.retain(|id, _| rows.iter().any(|(target, _)| target == id));
-    let results: Vec<(Uuid, Uuid, Option<Vec<DbStat>>)> = futures_util::stream::iter(rows)
+    let results: Vec<_> = futures_util::stream::iter(rows)
         .map(|(id, server_id)| async move {
-            let stats = tokio::time::timeout(
-                Duration::from_secs(20),
-                crate::routes::db_console::sample_stats(state, id),
-            )
-            .await
-            .ok()
-            .and_then(Result::ok);
+            let stats = tokio::time::timeout(Duration::from_secs(20), sample_stats(state, id))
+                .await
+                .ok()
+                .and_then(Result::ok);
             (id, server_id, stats)
         })
         .buffer_unordered(CONCURRENCY)
@@ -194,14 +195,18 @@ async fn sample(state: &AppState, previous: &mut HashMap<Uuid, Previous>) -> any
     let at = Utc::now();
     let mut samples = Vec::new();
     for (service_id, server_id, stats) in results {
-        let Some(stats) = stats else {
+        let Some((target, stats)) = stats else {
             previous.remove(&service_id);
             continue;
         };
-        let (found, next) =
-            database_samples(server_id, service_id, &stats, at, previous.get(&service_id));
+        // A Compose connection can keep its ID while switching databases.
+        let last = previous
+            .get(&service_id)
+            .filter(|(before, _)| before == &target)
+            .map(|(_, counters)| counters);
+        let (found, next) = database_samples(server_id, service_id, &stats, at, last);
         samples.extend(found);
-        previous.insert(service_id, next);
+        previous.insert(service_id, (target, next));
     }
     insert_samples(&state.pool, at, &samples).await?;
     Ok(())

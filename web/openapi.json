@@ -7,7 +7,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "0.20.0"
+    "version": "0.21.0"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -5663,6 +5663,27 @@
         }
       }
     },
+    "/api/v1/services/{id}/db/databases": {
+      "get": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "List connectable non-template PostgreSQL databases on the same instance, their sizes, and the configured default. Agent access must allow reads",
+        "operationId": "get_v1_services__id__db_databases",
+        "responses": {
+          "200": {
+            "description": "List connectable non-template PostgreSQL databases on the same instance, their sizes, and the configured default. Agent access must allow reads",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbDatabaseList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/services/{id}/db/execute": {
       "post": {
         "tags": [
@@ -5670,6 +5691,17 @@
         ],
         "summary": "Run SQL that changes data or schema (INSERT, UPDATE, DELETE, CREATE INDEX [CONCURRENTLY], ALTER, VACUUM, ANALYZE, …). Several statements separated by ';' run in one transaction when the engine allows it (transactional=true: all or nothing). Needs write access and, for agent grants, agent_access=read_write. DROP, TRUNCATE, ALTER … DROP and DELETE/UPDATE without WHERE return 409 confirmation_required until confirm_destructive=true. Client commands (\\d, \\!, SOURCE, …), COPY, LOAD DATA and server file access are refused",
         "operationId": "post_v1_services__id__db_execute",
+        "parameters": [
+          {
+            "name": "database",
+            "in": "query",
+            "description": "PostgreSQL logical database on the same instance. Omit to use the configured default.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -5700,6 +5732,17 @@
         ],
         "summary": "Show the query plan of one statement. Body: sql (without EXPLAIN); analyze=true runs it and reports real timings (read statements only). Use it to check that a new index is used",
         "operationId": "post_v1_services__id__db_explain",
+        "parameters": [
+          {
+            "name": "database",
+            "in": "query",
+            "description": "PostgreSQL logical database on the same instance. Omit to use the configured default.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -5730,6 +5773,17 @@
         ],
         "summary": "Run health checks and get findings, each with a suggested SQL statement or Redis command: missing, unused, duplicate or invalid indexes, foreign keys without index, tables without primary key, dead rows, long-running or blocked sessions, cache hit ratio, connection and memory limits, failed persistence, slow queries. Review a suggestion, then run it with …/db/execute or …/db/redis/execute",
         "operationId": "get_v1_services__id__db_insights",
+        "parameters": [
+          {
+            "name": "database",
+            "in": "query",
+            "description": "PostgreSQL logical database on the same instance. Omit to use the configured default.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Run health checks and get findings, each with a suggested SQL statement or Redis command: missing, unused, duplicate or invalid indexes, foreign keys without index, tables without primary key, dead rows, long-running or blocked sessions, cache hit ratio, connection and memory limits, failed persistence, slow queries. Review a suggestion, then run it with …/db/execute or …/db/redis/execute",
@@ -5793,6 +5847,17 @@
         ],
         "summary": "Database health numbers for Postgres, MySQL, MariaDB or Redis: connections, size, cache hit ratio, throughput counters, memory, uptime. Allowed whatever agent_access is. History for charts: GET /api/v1/metrics?service_id=<id>&metrics=db_connections,db_tps,db_ops_per_sec,db_cache_hit_ratio,db_size_bytes,db_memory_bytes",
         "operationId": "get_v1_services__id__db_overview",
+        "parameters": [
+          {
+            "name": "database",
+            "in": "query",
+            "description": "PostgreSQL logical database on the same instance. Omit to use the configured default.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Database health numbers for Postgres, MySQL, MariaDB or Redis: connections, size, cache hit ratio, throughput counters, memory, uptime. Allowed whatever agent_access is. History for charts: GET /api/v1/metrics?service_id=<id>&metrics=db_connections,db_tps,db_ops_per_sec,db_cache_hit_ratio,db_size_bytes,db_memory_bytes",
@@ -5814,6 +5879,17 @@
         ],
         "summary": "Run one read-only SQL statement (SELECT, WITH, SHOW, EXPLAIN, VALUES, TABLE, DESCRIBE) in a read-only session and get columns and rows (values are text or null). Body: sql; optional max_rows and timeout_secs, capped by the settings. Statements that change anything are refused with write_statement: use …/db/execute",
         "operationId": "post_v1_services__id__db_query",
+        "parameters": [
+          {
+            "name": "database",
+            "in": "query",
+            "description": "PostgreSQL logical database on the same instance. Omit to use the configured default.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -5904,6 +5980,86 @@
         ],
         "summary": "Browse rows of one table. Query: name (required), schema, limit (default 100, at most max_rows), offset, order_by (column name), order (asc|desc). result.truncated=true means more rows follow; raise offset",
         "operationId": "get_v1_services__id__db_rows",
+        "parameters": [
+          {
+            "name": "database",
+            "in": "query",
+            "description": "PostgreSQL logical database on the same instance. Omit to use the configured default.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "schema",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "order_by",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "`asc` or `desc`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Browse rows of one table. Query: name (required), schema, limit (default 100, at most max_rows), offset, order_by (column name), order (asc|desc). result.truncated=true means more rows follow; raise offset",
@@ -5974,6 +6130,39 @@
         ],
         "summary": "Describe one table: columns (type, nullable, default) and indexes (definition, size, scans). Query: name (required), schema (default public on Postgres; the service database on MySQL/MariaDB)",
         "operationId": "get_v1_services__id__db_table",
+        "parameters": [
+          {
+            "name": "database",
+            "in": "query",
+            "description": "PostgreSQL logical database on the same instance. Omit to use the configured default.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "schema",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Describe one table: columns (type, nullable, default) and indexes (definition, size, scans). Query: name (required), schema (default public on Postgres; the service database on MySQL/MariaDB)",
@@ -5995,6 +6184,17 @@
         ],
         "summary": "List tables and views of a SQL database with row estimates and sizes",
         "operationId": "get_v1_services__id__db_tables",
+        "parameters": [
+          {
+            "name": "database",
+            "in": "query",
+            "description": "PostgreSQL logical database on the same instance. Omit to use the configured default.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "List tables and views of a SQL database with row estimates and sizes",
@@ -6702,7 +6902,7 @@
         "tags": [
           "databases"
         ],
-        "summary": "Connect an existing Compose Postgres or Redis instance to the read-only database console (admin). The component is the service key in Compose YAML. Agent data access starts off",
+        "summary": "Connect or edit a Compose Postgres or Redis instance in the read-only database console (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections",
         "operationId": "put_v1_services__id__stack_databases__component_",
         "requestBody": {
           "content": {
@@ -6715,7 +6915,7 @@
         },
         "responses": {
           "200": {
-            "description": "Connect an existing Compose Postgres or Redis instance to the read-only database console (admin). The component is the service key in Compose YAML. Agent data access starts off",
+            "description": "Connect or edit a Compose Postgres or Redis instance in the read-only database console (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections",
             "content": {
               "application/json": {
                 "schema": {
@@ -10034,12 +10234,26 @@
             "type": "boolean",
             "description": "Whether the service is still present in the Compose file."
           },
+          "suggested_database": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Suggested PostgreSQL database from the Compose service's environment."
+          },
           "suggested_engine": {
             "type": [
               "string",
               "null"
             ],
             "description": "Suggested engine, when known from an unambiguous image name."
+          },
+          "suggested_username": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Suggested PostgreSQL username from the Compose service's environment."
           }
         }
       },
@@ -10819,6 +11033,25 @@
           }
         }
       },
+      "DbDatabaseList": {
+        "type": "object",
+        "required": [
+          "default_database",
+          "databases"
+        ],
+        "properties": {
+          "databases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbLogicalDatabase"
+            }
+          },
+          "default_database": {
+            "type": "string",
+            "description": "Database used when an operation omits the database query parameter."
+          }
+        }
+      },
       "DbExecuteRequest": {
         "type": "object",
         "required": [
@@ -11112,6 +11345,24 @@
             "items": {
               "$ref": "#/components/schemas/DbKey"
             }
+          }
+        }
+      },
+      "DbLogicalDatabase": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           }
         }
       },
@@ -16725,7 +16976,7 @@
           },
           "engine": {
             "type": "string",
-            "description": "postgres or redis. To change the engine or database name, disconnect first."
+            "description": "postgres or redis. To change the engine, disconnect first."
           },
           "password": {
             "type": [

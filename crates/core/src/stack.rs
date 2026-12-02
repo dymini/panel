@@ -417,6 +417,57 @@ pub fn compose_variables(source: &str) -> Vec<String> {
         .collect()
 }
 
+#[derive(Default)]
+pub struct ComposePostgresDefaults {
+    pub database: Option<String>,
+    pub username: Option<String>,
+}
+
+/// Read the declared PostgreSQL login hints from normalized Compose YAML.
+pub fn compose_postgres_defaults(
+    yaml: &str,
+) -> std::collections::HashMap<String, ComposePostgresDefaults> {
+    let Ok(doc) = serde_yaml_ng::from_str::<Value>(yaml) else {
+        return Default::default();
+    };
+    doc.get("services")
+        .and_then(Value::as_mapping)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, service)| {
+            let defaults = ComposePostgresDefaults {
+                database: compose_env_value(service, "POSTGRES_DB"),
+                username: compose_env_value(service, "POSTGRES_USER"),
+            };
+            Some((name.as_str()?.to_owned(), defaults))
+        })
+        .collect()
+}
+
+/// Read a literal environment entry from a Compose service's mapping or list form.
+fn compose_env_value(service: &Value, name: &str) -> Option<String> {
+    let environment = service.get("environment")?;
+    let value = match environment {
+        Value::Mapping(entries) => match entries.get(name)? {
+            Value::String(value) => value.clone(),
+            Value::Number(value) => value.to_string(),
+            _ => return None,
+        },
+        Value::Sequence(entries) => {
+            entries
+                .iter()
+                .rev()
+                .filter_map(Value::as_str)
+                .find_map(|entry| {
+                    let (key, value) = entry.split_once('=').unwrap_or((entry, ""));
+                    (key == name).then(|| value.to_owned())
+                })?
+        }
+        _ => return None,
+    };
+    (!value.is_empty() && !value.contains('$')).then_some(value)
+}
+
 /// Render a `.env` file. Values are single-quoted so compose does not interpolate them.
 pub fn render_env_file(vars: &[(String, String)]) -> Result<String, Error> {
     let mut out = String::new();
@@ -577,6 +628,27 @@ volumes:
             doc["services"]["b"]["oom_score_adj"],
             crate::WORKLOAD_OOM_SCORE_ADJ
         );
+    }
+
+    #[test]
+    fn postgres_defaults_use_literal_environment_entries() {
+        let defaults = compose_postgres_defaults(
+            r#"
+services:
+  mapped:
+    environment:
+      POSTGRES_DB: application
+      POSTGRES_USER: ${DB_USER}
+  listed:
+    environment:
+      - POSTGRES_DB
+      - POSTGRES_USER=owner
+"#,
+        );
+        assert_eq!(defaults["mapped"].database.as_deref(), Some("application"));
+        assert_eq!(defaults["mapped"].username, None);
+        assert_eq!(defaults["listed"].database, None);
+        assert_eq!(defaults["listed"].username.as_deref(), Some("owner"));
     }
 
     #[test]

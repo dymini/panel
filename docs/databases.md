@@ -16,9 +16,13 @@ and keeps them out of console requests, responses, logs and the audit log.
 Open a stack's **General → Services** and choose **Connect database** beside
 the service. PostgreSQL and Redis images are suggested when recognized. For a
 custom image, select the engine in the connection form. Enter the existing
-database login and its port inside the container. PostgreSQL uses the database
-name and username, while Redis uses the default user unless you enter an ACL
-username. You can leave the password empty for a passwordless server.
+database login and its port inside the container. For PostgreSQL, the form
+prefills literal `POSTGRES_DB` and `POSTGRES_USER` values from the service's
+`environment` mapping or list. The suggested database falls back to the
+suggested user, which defaults to `postgres`. Enter the values manually when
+the Compose configuration uses interpolation or an environment file. Redis
+uses the default user unless you enter an ACL username. You can leave the
+password empty for a passwordless server.
 
 The client must be installed in the database container. It connects over TCP
 to loopback, so there is no need to publish a host port. The console supports
@@ -36,9 +40,11 @@ cancellation, and managed database backup and restore are available on
 standalone database services.
 
 A connection follows the Compose service key when the container is replaced.
-If you change the engine or PostgreSQL database name, disconnect and configure
-a new connection. Disconnecting leaves the running stack and its data in
-place. Reconnecting creates a new ID and starts a new chart history.
+Use **Edit connection** to update the default database, username, or port.
+The connection ID, agent access, query limits, and chart history are kept.
+Changing the engine requires a disconnect. Disconnecting leaves the running
+stack and its data in place. Reconnecting creates a new ID and starts a new
+chart history.
 
 For API or MCP access, list services and their connected database IDs with
 `GET /api/v1/services/{stack_id}/stack/components`. Administrators can connect
@@ -46,6 +52,38 @@ or disconnect with `PUT` or `DELETE /api/v1/services/{stack_id}/stack/databases/
 Pass the returned database ID to `/api/v1/services/{id}/db` and use it as
 `service_id` when reading database charts from `GET /api/v1/metrics`. The
 inventory and connection operations use the `databases` scopes.
+
+## Switch PostgreSQL databases
+
+Use the **Database** dropdown in **Health**, **Data**, **Console**, or
+**Insights** to select a database on the same PostgreSQL instance. The
+selection applies across these tabs. Live health numbers follow the selection.
+Historical charts track the configured default and appear when viewing it.
+After editing the default, the existing history still includes earlier samples.
+
+`GET /api/v1/services/{id}/db/databases` returns `default_database` and an
+alphabetized list of database names and sizes for non-template databases that
+allow connections and for which the stored login has `CONNECT` permission.
+The list is read-only and requires `agent_access` of at least `read` for agents.
+
+Pass the optional `database` query parameter to `db/overview`, `db/insights`,
+`db/tables`, `db/table`, `db/rows`, `db/query`, `db/explain`, or `db/execute`.
+Without it, the operation uses the configured default. PostgreSQL checks the
+stored login's permissions in the selected database. Console access rules
+apply to every selection, including Compose's read-only policy. To limit
+which databases an agent can query, use a PostgreSQL role with access only
+to the intended databases.
+
+For MCP, use `get_v1_services__id__db_databases` to discover names. For
+example, call `post_v1_services__id__db_query` with these arguments.
+
+```json
+{
+  "path": { "id": "<database connection ID>" },
+  "query": { "database": "knotree" },
+  "body": { "sql": "SELECT current_database()" }
+}
+```
 
 ## Health and charts
 
@@ -100,7 +138,7 @@ metrics:
   (for example `SCAN` instead of `KEYS`, the `db` field instead of `SELECT`).
 
 Rows per query (default 500, at most 5000) and the statement timeout (default 30
-seconds, at most 300) are set per database under **Agent access**; requests may ask for
+seconds, at most 300) are set per connection under **Agent access**; requests may ask for
 less, never more. Every change is recorded in the audit log with literals hidden.
 
 ## Data
@@ -144,13 +182,13 @@ session's statement or close the session (`pg_cancel_backend`/`pg_terminate_back
 ## Agent access
 
 AI agents connected over MCP and the iOS app sign in with an agent grant. Besides
-their approved scopes (`databases:read`, `databases:write`), each database has an
+their approved scopes (`databases:read`, `databases:write`), each connection has an
 **agent access** setting:
 
 | Setting | Agents and the iOS app can |
 | --- | --- |
 | **Off** | Read health numbers only |
-| **Read** (default) | Browse tables, rows and keys, run read queries and plans, read insights and sessions |
+| **Read** (default for managed services) | List PostgreSQL databases, browse tables, rows and keys, run read queries and plans, read insights and sessions |
 | **Read and write** | Also apply changes, run Redis writes, and cancel or close sessions |
 
 Destructive statements still need `confirm_destructive` at every level. People signed
@@ -166,6 +204,7 @@ All endpoints live under `/api/v1/services/{id}/db` and have the `databases` tag
 | --- | --- | --- |
 | `GET settings`, `PUT settings` | read / write | Agent access, rows per query, timeout |
 | `GET overview` | read | Numbers and chart metric names |
+| `GET databases` | read | PostgreSQL database names, sizes, and the configured default |
 | `GET insights` | read | Findings and slowest statements |
 | `GET tables`, `GET table?name=&schema=` | read | Schema |
 | `GET rows?name=&schema=&limit=&offset=&order_by=&order=` | read | Rows |

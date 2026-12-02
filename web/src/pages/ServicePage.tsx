@@ -175,7 +175,13 @@ export function ServicePage() {
     (domains.data ?? []).find((domain) => !domain.is_preview);
 
   function openTab(next: Tab) {
-    setParams(next === "general" ? {} : { tab: next }, { replace: true });
+    setParams((current) => {
+      const params = new URLSearchParams();
+      if (next !== "general") params.set("tab", next);
+      const database = current.get("database");
+      if (next.startsWith("db_") && database) params.set("database", database);
+      return params;
+    }, { replace: true });
   }
 
   if (service.error && !current) {
