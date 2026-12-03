@@ -8,6 +8,8 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-04
+
 ### Added
 - **Connect Compose databases without copying passwords.** The panel detects PostgreSQL, MySQL, MariaDB, MongoDB, and Redis credentials from the running container, tests the login, and saves the password securely.
 - **Extract a database from Compose.** Move a running PostgreSQL, MySQL, MariaDB, MongoDB, or Redis database to its own service while keeping the same container, storage, network addresses, credentials, and chart history. Update the node agent before using extraction on a remote server.
