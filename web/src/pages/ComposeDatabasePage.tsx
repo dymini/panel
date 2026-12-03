@@ -17,6 +17,8 @@ import { errorMessage } from "../format";
 import { useT } from "../i18n";
 import type { Schemas } from "../types";
 
+const ENGINE_PORTS: Record<string, number> = { postgres: 5432, mysql: 3306, mariadb: 3306, mongo: 27017, redis: 6379 };
+
 export function ComposeDatabasePage() {
   const { id = "" } = useParams();
   const [params, setParams] = useSearchParams();
@@ -44,6 +46,7 @@ export function ComposeDatabasePage() {
     ["db_access", t("Agent access")],
   ];
   const view = views.find(([key]) => key === params.get("tab"))?.[0] ?? "db_health";
+  const availableViews = database?.engine === "mongo" ? views.filter(([key]) => key === "db_health") : views;
   const stackName = stack.data?.name ?? t("Compose stack");
   return (
     <div className="grid gap-5">
@@ -52,7 +55,7 @@ export function ComposeDatabasePage() {
       </Link>
       <PageHeader
         title={component}
-        description={database ? t("Read-only database console") : selected?.image}
+        description={database?.engine === "mongo" ? t("Database connection") : database ? t("Read-only database console") : selected?.image}
         actions={
           database && canConfigure && (
             <>
@@ -86,7 +89,7 @@ export function ComposeDatabasePage() {
       ) : database ? (
         <>
           {present === false && <Alert tone="warning">{t("This service is missing from the Compose file.")}</Alert>}
-          <div className="max-w-full overflow-x-auto">
+          {availableViews.length > 1 && <div className="max-w-full overflow-x-auto">
             <Segmented
               label={t("Database")}
               value={view}
@@ -95,13 +98,13 @@ export function ComposeDatabasePage() {
                 next.set("tab", value);
                 return next;
               })}
-              options={views}
+              options={availableViews}
             />
-          </div>
+          </div>}
           <DatabaseConsole
             key={database.id}
             service={{ id: database.id, spec: { engine: database.engine, database: database.database }, readOnly: true }}
-            view={view}
+            view={availableViews.length === 1 ? "db_health" : view}
           />
         </>
       ) : canConfigure ? (
@@ -203,21 +206,21 @@ function ConnectionForm({
   const queryClient = useQueryClient();
   const saved = component.database;
   const [engine, setEngine] = useState(saved?.engine ?? component.suggested_engine ?? "postgres");
-  const postgresUser = component.suggested_username ?? "postgres";
-  const postgresDatabase = component.suggested_database ?? postgresUser;
+  const defaultUser = engine === "postgres" ? component.suggested_username ?? "postgres" : engine === "redis" ? "" : "root";
+  const defaultDatabase = engine === "postgres" ? component.suggested_database ?? defaultUser : engine === "mongo" ? "admin" : "mysql";
   const [name, setName] = useState(saved?.database ?? "");
   const [username, setUsername] = useState(saved?.username ?? "");
   const [port, setPort] = useState(saved ? String(saved.port) : "");
   const [useRuntimeCredentials, setUseRuntimeCredentials] = useState(!saved);
   const [password, setPassword] = useState("");
   const [clearPassword, setClearPassword] = useState(false);
-  const defaultPort = engine === "postgres" ? 5432 : 6379;
+  const defaultPort = ENGINE_PORTS[engine] ?? 5432;
   const save = useMutation({
     mutationFn: () => {
       const body: Schemas["SaveComposeDatabase"] = {
         engine,
-        database: engine === "postgres" ? name || (useRuntimeCredentials ? undefined : postgresDatabase) : undefined,
-        username: username || (useRuntimeCredentials ? undefined : engine === "postgres" ? postgresUser : ""),
+        database: engine !== "redis" ? name || (useRuntimeCredentials ? undefined : defaultDatabase) : undefined,
+        username: username || (useRuntimeCredentials ? undefined : defaultUser),
         port: port ? Number(port) : defaultPort,
         password: useRuntimeCredentials ? undefined : clearPassword ? "" : password || undefined,
         use_runtime_credentials: useRuntimeCredentials || undefined,
@@ -257,16 +260,19 @@ function ConnectionForm({
           }}
         >
           <option value="postgres">PostgreSQL</option>
+          <option value="mysql">MySQL</option>
+          <option value="mariadb">MariaDB</option>
+          <option value="mongo">MongoDB</option>
           <option value="redis">Redis</option>
         </Select>
       </Field>
-      {engine === "postgres" && (
+      {engine !== "redis" && (
         <Field label={t("Database")}>
-          <TextInput placeholder={useRuntimeCredentials ? t("From container environment") : postgresDatabase} value={name} onChange={(event) => setName(event.target.value)} />
+          <TextInput placeholder={useRuntimeCredentials ? t("From container environment") : defaultDatabase} value={name} onChange={(event) => setName(event.target.value)} />
         </Field>
       )}
       <Field label={t("Username")} hint={engine === "redis" && !useRuntimeCredentials ? t("Leave empty for the default Redis user.") : undefined}>
-        <TextInput placeholder={useRuntimeCredentials ? t("From container environment") : engine === "postgres" ? postgresUser : undefined} value={username} onChange={(event) => setUsername(event.target.value)} />
+        <TextInput placeholder={useRuntimeCredentials ? t("From container environment") : defaultUser || undefined} value={username} onChange={(event) => setUsername(event.target.value)} />
       </Field>
       <Field label={t("Port inside the container")}>
         <TextInput type="number" min={1} max={65535} placeholder={String(defaultPort)} value={port} onChange={(event) => setPort(event.target.value)} />

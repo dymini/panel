@@ -9,8 +9,9 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 ## [Unreleased]
 
 ### Added
-- **Connect Compose databases without copying passwords.** The panel detects PostgreSQL and Redis credentials from the running container, tests the login, and saves the password securely.
-- **Extract PostgreSQL and Redis from Compose.** Move a running database to its own service while keeping the same container, storage, network addresses, credentials, and chart history. Update the node agent before using extraction on a remote server.
+- **Connect Compose databases without copying passwords.** The panel detects PostgreSQL, MySQL, MariaDB, MongoDB, and Redis credentials from the running container, tests the login, and saves the password securely.
+- **Extract a database from Compose.** Move a running PostgreSQL, MySQL, MariaDB, MongoDB, or Redis database to its own service while keeping the same container, storage, network addresses, credentials, and chart history. Update the node agent before using extraction on a remote server.
+- **Monitor MongoDB in the web dashboard.** See connections, operation rates, resident memory and database size for standalone and connected Compose instances.
 - **Find and compare databases in one place.** Projects → Databases lists standalone and connected Compose databases with their latest connections, throughput, size or memory, and cache hit ratio.
 
 ### Fixed

@@ -80,7 +80,10 @@ pub use compose::{
     compose_args, docker_config_with_logins, ComposeAction, ComposeOptions, LogSink,
 };
 pub use crypto::Cipher;
-pub use database::{connection_string, database_runtime, DatabaseRequest, DatabaseRuntime, Engine};
+pub use database::{
+    configure_database_loopback, connection_string, database_runtime, DatabaseRequest,
+    DatabaseRuntime, Engine,
+};
 pub use driver::{
     validate_host_path, ArchiveSource, ByteStream, ComposeDatabaseMount, ComposeDatabaseRuntime,
     ContainerInfo, ContainerSpec, ContainerStats, DockerInfo, ExecOutput, ExecSpec, HealthState,

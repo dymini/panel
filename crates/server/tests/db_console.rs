@@ -1698,3 +1698,151 @@ async fn compose_database_extraction_preserves_live_data_and_stack_networks(pool
         std::panic::resume_unwind(panic);
     }
 }
+
+const OTHER_DATABASE_ENGINES: &str = r#"
+services:
+  app:
+    image: redis:7.4
+    command: ["sleep", "infinity"]
+  mysql:
+    image: mysql:8.4
+    command: ["mysqld", "--port=4406"]
+    environment:
+      MYSQL_DATABASE: app
+      MYSQL_USER: app
+      MYSQL_PASSWORD: isolated-mysql-app-password
+      MYSQL_ROOT_PASSWORD: isolated-mysql-root-password
+    volumes:
+      - mysql-data:/var/lib/mysql
+  mariadb:
+    image: mariadb:11.4
+    command: ["mariadbd", "--port=4407"]
+    environment:
+      MARIADB_DATABASE: app
+      MARIADB_USER: app
+      MARIADB_PASSWORD: isolated-mariadb-app-password
+      MARIADB_ROOT_PASSWORD: isolated-mariadb-root-password
+    volumes:
+      - mariadb-data:/var/lib/mysql
+  mongo:
+    image: mongo:8
+    command: ["mongod", "--port", "47017"]
+    environment:
+      MONGO_INITDB_DATABASE: app
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: isolated-mongo-root-password
+    volumes:
+      - mongo-data:/data/db
+volumes:
+  mysql-data:
+  mariadb-data:
+  mongo-data:
+"#;
+
+#[sqlx::test(migrations = "./migrations")]
+async fn compose_database_extraction_for_mysql_mariadb_and_mongo(pool: PgPool) {
+    if std::env::var("DYMINI_PANEL_DOCKER_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    let state = state(pool);
+    let client = Client::owner(dymini_panel_server::router(state.clone())).await;
+    let stack = create_stack_with_databases(&client, "local", OTHER_DATABASE_ENGINES).await;
+    let stack_path = format!("/api/v1/services/{stack}/stack");
+    compose_action(&client, &stack, "up").await;
+    let spec = client.ok("GET", &stack_path, None).await;
+    let project = spec["project"].as_str().unwrap();
+    let run = std::panic::AssertUnwindSafe(async {
+        for (engine, port) in [("mysql", 4406), ("mariadb", 4407), ("mongo", 47017)] {
+            let saved = connect_using_environment(
+                &client,
+                &stack,
+                engine,
+                json!({"engine":engine,"port":port,"use_runtime_credentials":true}),
+            )
+            .await;
+            let id = saved["id"].as_str().unwrap();
+            assert_eq!(saved["database"], "app");
+            assert_eq!(
+                saved["username"],
+                if engine == "mongo" { "admin" } else { "app" }
+            );
+            let before = wait_ready(&client, id).await;
+            assert_eq!(before["engine"], engine);
+            assert!(
+                before["stats"]
+                    .as_array()
+                    .is_some_and(|stats| !stats.is_empty()),
+                "{before}"
+            );
+            let route = format!("{stack_path}/databases/{engine}/extraction");
+            let plan = client.ok("GET", &route, None).await;
+            let container = plan["container_id"].as_str().unwrap();
+            let extracted = client
+                .ok(
+                    "POST",
+                    &route,
+                    Some(json!({
+                        "expected_container_id": container, "name": format!("managed-{engine}")
+                    })),
+                )
+                .await;
+            assert_eq!(extracted["id"], saved["id"]);
+            assert_eq!(extracted["spec"]["port"], port);
+            assert!(state
+                .local_driver
+                .container_running(container)
+                .await
+                .unwrap());
+            let overview = client
+                .ok("GET", &format!("/api/v1/services/{id}/db/overview"), None)
+                .await;
+            assert_eq!(overview["server_version"], before["server_version"]);
+            if engine != "mongo" {
+                let response = client
+                    .ok(
+                        "POST",
+                        &format!("/api/v1/services/{id}/db/query"),
+                        Some(json!({"sql":"SELECT DATABASE() AS database_name"})),
+                    )
+                    .await;
+                assert_eq!(response["result"]["rows"], json!([["app"]]));
+            }
+        }
+        client
+            .ok("DELETE", &format!("{stack_path}?volumes=true"), None)
+            .await;
+        let rows = client.ok("GET", "/api/v1/databases", None).await;
+        assert_eq!(rows.as_array().unwrap().len(), 3);
+        for row in rows.as_array().unwrap() {
+            let id = row["id"].as_str().unwrap();
+            assert_eq!(row["source"], "extracted");
+            let ready = client
+                .ok("GET", &format!("/api/v1/services/{id}/db/overview"), None)
+                .await;
+            assert_eq!(ready["engine"], row["engine"]);
+            client
+                .ok("DELETE", &format!("/api/v1/services/{id}/database"), None)
+                .await;
+        }
+    });
+    let outcome = futures_util::FutureExt::catch_unwind(run).await;
+    for component in ["app", "mysql", "mariadb", "mongo"] {
+        let _ = state
+            .local_driver
+            .remove_container(&format!("{project}-{component}-1"), true)
+            .await;
+    }
+    for volume in ["mysql-data", "mariadb-data", "mongo-data"] {
+        let _ = state
+            .local_driver
+            .remove_volume(&format!("{project}_{volume}"))
+            .await;
+    }
+    let _ = tokio::process::Command::new("docker")
+        .args(["network", "rm", &format!("{project}_default")])
+        .output()
+        .await;
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}

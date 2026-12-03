@@ -81,11 +81,11 @@ function useCanWrite() {
 export function DatabaseConsole({ service, view }: { service: Service; view: DatabaseView }) {
   const t = useT();
   const engine = engineOf(service);
-  if (engine === "mongo") {
+  if (engine === "mongo" && view !== "db_health") {
     return (
       <Card>
         <Empty icon="database" title={t("Console not available for MongoDB")}>
-          {t("The database console supports Postgres, MySQL, MariaDB and Redis. Use the terminal for MongoDB.")}
+          {t("Use the terminal to browse or change MongoDB documents.")}
         </Empty>
       </Card>
     );

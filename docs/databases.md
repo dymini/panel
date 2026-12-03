@@ -3,11 +3,11 @@
 Dymini Panel runs one-click Postgres, MySQL, MariaDB, MongoDB and Redis services. Each
 database service has a **Database** section in the web dashboard and a database screen
 in the [iOS app](ios-app.md), and AI agents control the same features over
-[MCP](mcp.md). Postgres, MySQL, MariaDB and Redis are supported by the console;
-MongoDB has the terminal.
+[MCP](mcp.md). Postgres, MySQL, MariaDB and Redis are supported by the console.
+MongoDB has health metrics and a web terminal for document queries and changes.
 
 Everything runs through the database's own client (`psql`, `mysql`/`mariadb`,
-`redis-cli`) inside its container, so it works on remote servers too and no database
+`mongosh`, `redis-cli`) inside its container, so it works on remote servers too and no database
 port has to be published. The panel passes stored passwords directly to clients
 and keeps them out of console requests, responses, logs and the audit log.
 
@@ -27,11 +27,16 @@ service and monitoring metadata without login credentials.
 ## Databases inside Compose stacks
 
 Open a stack's **General → Services** and choose **Connect database** beside
-the service. PostgreSQL and Redis images are suggested when recognized. For a
+the service. The engine is suggested when the image is recognized. For a
 custom image, select the engine in the connection form. **Use credentials from
 the running container** detects the resolved environment, including values
 provided through Compose interpolation or an environment file. For PostgreSQL,
 it reads `POSTGRES_USER`, `POSTGRES_DB` and `POSTGRES_PASSWORD` (or `PGPASSWORD`).
+For MySQL and MariaDB it reads the standard `MYSQL_*` or `MARIADB_*` variables.
+Use `root` explicitly to select the root password when the container also defines
+an application login. For MongoDB it reads `MONGO_INITDB_ROOT_USERNAME`,
+`MONGO_INITDB_ROOT_PASSWORD` and `MONGO_INITDB_DATABASE`, with `admin` as the
+authentication database.
 For Redis, it reads `REDIS_USERNAME` and `REDIS_PASSWORD` (or `REDISCLI_AUTH`).
 It can also use a resolved `--requirepass` argument passed directly to `redis-server`.
 Enter a database, username, or internal port to override the defaults. The
@@ -78,7 +83,7 @@ inventory and connection operations use the `databases` scopes.
 
 ## Extract a Compose database into its own service
 
-Connect the running PostgreSQL or Redis component, open its database console,
+Connect the running PostgreSQL, MySQL, MariaDB, MongoDB, or Redis component, open its database page,
 and choose **Extract as a service**. Review the container, storage and networks
 in the preview, then enter a service name in the same environment. The panel
 transfers the existing container to the new service without restarting it.
@@ -169,12 +174,16 @@ metrics:
 | Metric | Meaning |
 | --- | --- |
 | `db_connections`, `db_active_connections` | Open and busy connections |
-| `db_ops_per_sec` | Transactions (Postgres), queries (MySQL) or commands (Redis) per second |
+| `db_ops_per_sec` | Transactions (Postgres), queries (MySQL/MariaDB), operations (MongoDB), or commands (Redis) per second |
 | `db_reads_per_sec`, `db_writes_per_sec` | Rows read and rows written per second (SQL engines) |
 | `db_cache_hit_ratio` | Shared buffers, buffer pool or keyspace hit ratio, 0 to 1 |
 | `db_size_bytes`, `db_memory_bytes` | Database size (SQL) or memory used (Redis) |
 | `db_keys`, `db_blocked_clients` | Redis keys and blocked clients |
 | `db_longest_query_secs`, `db_waiting_locks` | Longest running statement and waiting locks (Postgres) |
+
+MongoDB uses `serverStatus` for connection counts, operation counters, resident
+memory and uptime. Its size is the configured database's storage plus index
+size. The saved login needs permission to run those commands.
 
 `GET /api/v1/services/{id}/db/overview` returns the current numbers and, in
 `chart_metrics`, the metric names that apply to the engine. Pass them to

@@ -60,13 +60,13 @@ pub struct ComposeDatabaseView {
 
 #[derive(Deserialize, ToSchema)]
 pub struct SaveComposeDatabase {
-    /// postgres or redis. To change the engine, disconnect first.
+    /// postgres, mysql, mariadb, mongo, or redis. To change the engine, disconnect first.
     pub engine: String,
-    /// Required for Postgres. Redis uses the database index in console requests.
+    /// Default database for SQL and MongoDB. Omit to use runtime discovery.
     pub database: Option<String>,
-    /// PostgreSQL login or Redis ACL user. Redis defaults to the default user.
+    /// Database login. Redis defaults to the default ACL user.
     pub username: Option<String>,
-    /// TCP port inside the container. Defaults to 5432 or 6379.
+    /// TCP port inside the container. Defaults to the engine's standard port.
     pub port: Option<u16>,
     /// Omit to retain the saved password. An empty string selects passwordless authentication.
     pub password: Option<String>,
@@ -131,6 +131,9 @@ fn suggested_engine(image: &str) -> Option<String> {
     let name = image.rsplit('/').next()?.split([':', '@']).next()?;
     match name {
         "postgres" | "postgresql" | "timescaledb" | "postgis" => Some("postgres".into()),
+        "mariadb" => Some("mariadb".into()),
+        "mysql" => Some("mysql".into()),
+        "mongo" | "mongodb" => Some("mongo".into()),
         "redis" => Some("redis".into()),
         _ => None,
     }
@@ -362,14 +365,20 @@ async fn apply_runtime_credentials(
         Engine::Postgres => {
             r#"printf '%s\000%s\000%s\000' "${POSTGRES_USER:-postgres}" "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}" "${POSTGRES_PASSWORD:-${PGPASSWORD:-}}""#
         }
+        Engine::Mysql | Engine::Mariadb => {
+            r#"login=${MARIADB_USER:-${MYSQL_USER:-root}}
+if [ "${1:-$login}" = root ]; then
+    secret=${MARIADB_ROOT_PASSWORD:-${MYSQL_ROOT_PASSWORD:-}}
+else
+    secret=${MARIADB_PASSWORD:-${MYSQL_PASSWORD:-}}
+fi
+printf '%s\000%s\000%s\000' "$login" "${MARIADB_DATABASE:-${MYSQL_DATABASE:-mysql}}" "$secret""#
+        }
+        Engine::Mongo => {
+            r#"printf '%s\000%s\000%s\000' "${MONGO_INITDB_ROOT_USERNAME:-root}" "${MONGO_INITDB_DATABASE:-admin}" "${MONGO_INITDB_ROOT_PASSWORD:-}""#
+        }
         Engine::Redis => {
             r#"printf '%s\000\000%s\000' "${REDIS_USERNAME:-}" "${REDIS_PASSWORD:-${REDISCLI_AUTH:-}}""#
-        }
-        _ => {
-            return Err(bad(
-                "engine_unsupported",
-                "Compose databases support Postgres and Redis",
-            ))
         }
     };
     let failed = || {
@@ -380,7 +389,16 @@ async fn apply_runtime_credentials(
     };
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        driver.exec(container, vec!["sh".into(), "-c".into(), script.into()]),
+        driver.exec(
+            container,
+            vec![
+                "sh".into(),
+                "-c".into(),
+                script.into(),
+                "dymini-panel".into(),
+                body.username.clone().unwrap_or_default(),
+            ],
+        ),
     )
     .await
     .map_err(|_| failed())?
@@ -432,18 +450,20 @@ fn connection_fields(
 ) -> Result<(&str, &str, u16), ApiError> {
     let username = body.username.as_deref().unwrap_or_default();
     let database = body.database.as_deref().unwrap_or_default();
-    let result = match engine {
-        Engine::Postgres if valid_login_name(database) && valid_login_name(username) => (database, username, 5432),
-        Engine::Postgres => return Err(bad("invalid_login", "Postgres needs a database and username using letters, digits, underscores, dots or hyphens")),
-        Engine::Redis if username.is_empty() || valid_login_name(username) => ("", username, 6379),
+    let database = match engine {
+        Engine::Redis if username.is_empty() || valid_login_name(username) => "",
         Engine::Redis => return Err(bad("invalid_login", "Invalid Redis ACL username")),
-        _ => return Err(bad("engine_unsupported", "Compose databases support Postgres and Redis")),
+        _ if valid_login_name(database) && valid_login_name(username) => database,
+        _ => return Err(bad(
+            "invalid_login",
+            "Enter a database and username using letters, digits, underscores, dots or hyphens.",
+        )),
     };
-    let port = body.port.unwrap_or(result.2);
+    let port = body.port.unwrap_or_else(|| engine.port());
     if port == 0 {
         return Err(bad("invalid_port", "port must be 1 to 65535"));
     }
-    Ok((result.0, result.1, port))
+    Ok((database, username, port))
 }
 
 async fn remove(

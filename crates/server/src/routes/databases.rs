@@ -163,21 +163,12 @@ pub struct DatabaseInfo {
 impl DatabaseInfo {
     pub fn configure_client(&self, mut command: ToolCommand) -> ToolCommand {
         if self.adopted {
-            match self.engine {
-                Engine::Postgres => command.env.extend([
-                    ("PGHOST".into(), "127.0.0.1".into()),
-                    ("PGHOSTADDR".into(), "127.0.0.1".into()),
-                    ("PGPORT".into(), self.port.to_string()),
-                ]),
-                Engine::Redis if command.argv.first().is_some_and(|tool| tool == "redis-cli") => {
-                    let mut flags = vec!["-p".into(), self.port.to_string()];
-                    if !self.username.is_empty() {
-                        flags.extend(["--user".into(), self.username.clone()]);
-                    }
-                    command.argv.splice(1..1, flags);
-                }
-                _ => {}
-            }
+            dymini_panel_core::configure_database_loopback(
+                &mut command,
+                self.engine,
+                self.port,
+                &self.username,
+            );
         }
         command
     }

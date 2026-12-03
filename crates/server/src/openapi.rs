@@ -1782,7 +1782,7 @@ pub(crate) const ROUTES: &[Route] = &[
         path: "/api/v1/services/{id}/stack/databases/{component}",
         method: HttpMethod::Put,
         tag: "databases",
-        summary: "Connect or edit a Compose Postgres or Redis instance in the read-only database console (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections",
+        summary: "Connect or edit a Compose database instance (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections",
         request: Some("SaveComposeDatabase"),
         response: Some("ComposeDatabaseView"),
         status: 200,

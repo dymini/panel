@@ -90,7 +90,15 @@ pub fn metrics_for(engine: dymini_panel_core::Engine) -> Vec<&'static str> {
             "db_reads_per_sec",
             "db_writes_per_sec",
         ],
-        Engine::Mongo => return Vec::new(),
+        Engine::Mongo => &[
+            "db_cache_hit_ratio",
+            "db_keys",
+            "db_longest_query_secs",
+            "db_waiting_locks",
+            "db_blocked_clients",
+            "db_reads_per_sec",
+            "db_writes_per_sec",
+        ],
     };
     DATABASE_METRICS
         .iter()
@@ -174,7 +182,7 @@ async fn sample(
         r#"
         SELECT id, server_id FROM services
         WHERE kind = 'database' AND status = 'running' AND current_container_id IS NOT NULL
-          AND spec->>'engine' IN ('postgres', 'mysql', 'mariadb', 'redis')
+          AND spec->>'engine' IN ('postgres', 'mysql', 'mariadb', 'mongo', 'redis')
         UNION ALL
         SELECT db.id, stack.server_id FROM compose_databases db
         JOIN services stack ON stack.id = db.stack_id

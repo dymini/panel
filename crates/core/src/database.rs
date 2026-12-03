@@ -196,6 +196,45 @@ pub fn connection_string(
     Ok(value)
 }
 
+/// Target the running database inside its own container at its configured port.
+pub fn configure_database_loopback(
+    command: &mut crate::ToolCommand,
+    engine: Engine,
+    port: u16,
+    username: &str,
+) {
+    match engine {
+        Engine::Postgres => command.env.extend([
+            ("PGHOST".into(), "127.0.0.1".into()),
+            ("PGHOSTADDR".into(), "127.0.0.1".into()),
+            ("PGPORT".into(), port.to_string()),
+        ]),
+        Engine::Mysql | Engine::Mariadb => {
+            command.argv.splice(
+                1..1,
+                [
+                    "--protocol=TCP".into(),
+                    "--host=127.0.0.1".into(),
+                    format!("--port={port}"),
+                ],
+            );
+        }
+        Engine::Redis if command.argv.first().is_some_and(|tool| tool == "redis-cli") => {
+            let mut flags = vec!["-p".into(), port.to_string()];
+            if !username.is_empty() {
+                flags.extend(["--user".into(), username.to_owned()]);
+            }
+            command.argv.splice(1..1, flags);
+        }
+        Engine::Mongo if command.argv.first().is_some_and(|tool| tool == "sh") => {
+            command
+                .argv
+                .extend(["--host=127.0.0.1".into(), format!("--port={port}")]);
+        }
+        _ => {}
+    }
+}
+
 fn validate_ident(value: &str, label: &str) -> Result<(), Error> {
     let ok = !value.is_empty()
         && value.len() <= 63

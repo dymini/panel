@@ -10,11 +10,11 @@ links:
   - IN-069
 notes: null
 platform: 0
-status: in_progress
+status: implemented
 title: Unify database inventory and recent statistics across standalone and Compose services
 type: story
 unit: 0
-updated_at: "2026-12-03T18:48:05.766441198+00:00"
+updated_at: "2026-12-03T18:54:17.730631317+00:00"
 verify: null
 ---
 

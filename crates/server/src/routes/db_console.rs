@@ -592,7 +592,8 @@ impl From<DatabaseInfo> for Connection {
 
 struct Console {
     info: Connection,
-    compose_port: Option<i32>,
+    loopback_port: Option<u16>,
+    compose_owned: bool,
     settings: Settings,
     driver: Arc<dyn NodeDriver>,
     container: String,
@@ -669,19 +670,17 @@ async fn connect(
                 password,
                 root_password: None,
             },
-            compose_port: Some(database.port),
+            loopback_port: Some(
+                u16::try_from(database.port)
+                    .map_err(|_| bad("invalid_port", "Invalid database port."))?,
+            ),
+            compose_owned: true,
             settings,
             driver,
             container,
         });
     }
     let info = load_database(state, id).await?;
-    if info.engine == Engine::Mongo {
-        return Err(bad(
-            "engine_unsupported",
-            "The database console supports Postgres, MySQL, MariaDB and Redis. Use the terminal for MongoDB.",
-        ));
-    }
     let container = info.current_container_id.clone().ok_or_else(|| {
         conflict(
             "not_running",
@@ -689,10 +688,11 @@ async fn connect(
         )
     })?;
     let driver = driver_for(state, info.server_id).await?;
-    let port = info.adopted.then_some(i32::from(info.port));
+    let port = info.adopted.then_some(info.port);
     Ok(Console {
         info: info.into(),
-        compose_port: port,
+        loopback_port: port,
+        compose_owned: false,
         settings,
         driver,
         container,
@@ -707,9 +707,11 @@ pub(super) async fn verify_compose_login(
 ) -> Result<(), ApiError> {
     let target = compose_probe(driver, container, &login, port);
     let verified = match login.engine {
-        Engine::Postgres => catalog(&target, &login, "SELECT 1 AS connected")
-            .await
-            .is_ok_and(|result| result.get(0, "connected") == Some("1")),
+        Engine::Postgres | Engine::Mysql | Engine::Mariadb => {
+            catalog(&target, &login, "SELECT 1 AS connected")
+                .await
+                .is_ok_and(|result| result.get(0, "connected") == Some("1"))
+        }
         Engine::Redis => run(
             &target,
             console::redis_raw(&login.password, 0, &["PING"]),
@@ -718,7 +720,13 @@ pub(super) async fn verify_compose_login(
         )
         .await
         .is_ok_and(|result| result.error.is_none() && result.stdout.trim() == "PONG"),
-        _ => false,
+        Engine::Mongo => mongo_probe(
+            &target,
+            port,
+            r#"print(JSON.stringify({ok: admin.runCommand({ping: 1}).ok}));"#,
+        )
+        .await
+        .is_some_and(|value| value["ok"] == 1),
     };
     if !verified {
         // Client and driver output can include untrusted container data.
@@ -745,7 +753,8 @@ fn compose_probe(
             password: login.password.clone(),
             root_password: None,
         },
-        compose_port: Some(i32::from(port)),
+        loopback_port: Some(port),
+        compose_owned: true,
         settings: Settings {
             agent_access: AgentAccess::Off,
             max_rows: 1,
@@ -771,11 +780,14 @@ pub(super) async fn inspect_compose_storage(
         )
     };
     let (directory, version) = match login.engine {
-        Engine::Postgres => {
-            let row = catalog(
-                &target, &login,
-                "SELECT current_setting('data_directory') AS directory, current_setting('server_version') AS version",
-            ).await.map_err(|_| unavailable())?;
+        Engine::Postgres | Engine::Mysql | Engine::Mariadb => {
+            let sql = match login.engine {
+                Engine::Postgres => "SELECT current_setting('data_directory') AS directory, current_setting('server_version') AS version",
+                _ => "SELECT @@datadir AS directory, VERSION() AS version",
+            };
+            let row = catalog(&target, &login, sql)
+                .await
+                .map_err(|_| unavailable())?;
             (
                 row.get(0, "directory").ok_or_else(unavailable)?.to_owned(),
                 row.get(0, "version").ok_or_else(unavailable)?.to_owned(),
@@ -825,7 +837,24 @@ pub(super) async fn inspect_compose_storage(
             }
             (dir.to_owned(), version)
         }
-        _ => return Err(unavailable()),
+        Engine::Mongo => {
+            let result = mongo_probe(&target, port, r#"
+const options = admin.runCommand({getCmdLineOpts: 1});
+const info = admin.runCommand({buildInfo: 1});
+if (!options.ok || !info.ok) quit(1);
+print(JSON.stringify({directory: options.parsed.storage?.dbPath ?? "/data/db", version: info.version}));
+"#).await.ok_or_else(unavailable)?;
+            (
+                result["directory"]
+                    .as_str()
+                    .ok_or_else(unavailable)?
+                    .to_owned(),
+                result["version"]
+                    .as_str()
+                    .ok_or_else(unavailable)?
+                    .to_owned(),
+            )
+        }
     };
     if !directory.starts_with('/') || directory.contains(['\0', '\n', '\r']) {
         return Err(unavailable());
@@ -843,6 +872,36 @@ pub(super) async fn inspect_compose_storage(
         return Err(unavailable());
     }
     Ok((path.to_owned(), version))
+}
+
+async fn mongo_probe(target: &Console, port: u16, check: &str) -> Option<Value> {
+    const CONNECT: &str = r#"
+const login = encodeURIComponent(process.env.DYMINI_DB_USER);
+const pass = encodeURIComponent(process.env.DYMINI_DB_PASSWORD);
+const auth = pass ? login + ":" + pass + "@" : "";
+const admin = new Mongo("mongodb://" + auth + "127.0.0.1:" + process.env.DYMINI_DB_PORT + "/?authSource=admin&serverSelectionTimeoutMS=5000").getDB("admin");
+"#;
+    let command = ToolCommand {
+        argv: vec![
+            "mongosh".into(),
+            "--nodb".into(),
+            "--norc".into(),
+            "--quiet".into(),
+            "--eval".into(),
+            format!("{CONNECT}\n{check}"),
+        ],
+        env: vec![
+            ("DYMINI_DB_USER".into(), target.info.username.clone()),
+            ("DYMINI_DB_PASSWORD".into(), target.info.password.clone()),
+            ("DYMINI_DB_PORT".into(), port.to_string()),
+            ("DYMINI_DB_NAME".into(), target.info.database.clone()),
+        ],
+    };
+    let output = run(target, command, 5, false).await.ok()?;
+    if output.error.is_some() || output.truncated {
+        return None;
+    }
+    serde_json::from_str(output.stdout.trim()).ok()
 }
 
 impl Console {
@@ -961,22 +1020,13 @@ async fn run(
     timeout_secs: u64,
     drain: bool,
 ) -> Result<RunOutput, ApiError> {
-    if let Some(port) = console.compose_port {
-        match console.info.engine {
-            Engine::Postgres => tool.env.extend([
-                ("PGHOST".into(), "127.0.0.1".into()),
-                ("PGHOSTADDR".into(), "127.0.0.1".into()),
-                ("PGPORT".into(), port.to_string()),
-            ]),
-            Engine::Redis => {
-                let mut options = vec!["-p".into(), port.to_string()];
-                if !console.info.username.is_empty() {
-                    options.extend(["--user".into(), console.info.username.clone()]);
-                }
-                tool.argv.splice(1..1, options);
-            }
-            _ => unreachable!("Compose supports Postgres and Redis"),
-        }
+    if let Some(port) = console.loopback_port {
+        dymini_panel_core::configure_database_loopback(
+            &mut tool,
+            console.info.engine,
+            port,
+            &console.info.username,
+        );
     }
     let spec = ExecSpec {
         command: tool.argv,
@@ -1031,7 +1081,7 @@ fn node_error(console: &Console, message: &str) -> ApiError {
     if message.contains("is not running") || message.contains("No such container") {
         return conflict(
             "not_running",
-            if console.compose_port.is_some() {
+            if console.compose_owned {
                 "Start the Compose stack to use this database"
             } else {
                 "The database container is not running; start it first (POST …/start)."
@@ -1231,8 +1281,61 @@ async fn collect_stats(console: &Console) -> Result<(Option<String>, Vec<DbStat>
                 console::redis_overview_stats(&info),
             ))
         }
-        Engine::Mongo => Ok((None, Vec::new())),
+        Engine::Mongo => mongo_overview(console).await,
     }
+}
+
+async fn mongo_overview(console: &Console) -> Result<(Option<String>, Vec<DbStat>), ApiError> {
+    let port = console
+        .loopback_port
+        .unwrap_or_else(|| Engine::Mongo.port());
+    let values = mongo_probe(
+        console,
+        port,
+        r#"
+const status = admin.runCommand({serverStatus: 1});
+if (!status.ok) quit(1);
+const stats = admin.getSiblingDB(process.env.DYMINI_DB_NAME).runCommand({dbStats: 1});
+print(JSON.stringify({
+  version: status.version,
+  connections: Number(status.connections?.current),
+  active_connections: Number(status.connections?.active),
+  max_connections: Number(status.connections?.current) + Number(status.connections?.available),
+  uptime_secs: Number(status.uptime),
+  used_memory: Number(status.mem?.resident) * 1024 * 1024,
+  size_bytes: stats.ok ? Number(stats.storageSize) + Number(stats.indexSize) : null,
+  queries: Object.values(status.opcounters ?? {}).reduce((total, value) => total + Number(value), 0)
+}));
+"#,
+    )
+    .await
+    .ok_or_else(|| {
+        bad(
+            "mongo_health_unavailable",
+            "Could not read MongoDB health. Check that the saved login can run serverStatus.",
+        )
+    })?;
+    let version = values["version"].as_str().map(str::to_owned);
+    let stats = [
+        ("connections", "Connections", "count"),
+        ("active_connections", "Active connections", "count"),
+        ("max_connections", "Connection limit", "count"),
+        ("uptime_secs", "Uptime", "seconds"),
+        ("used_memory", "Memory used", "bytes"),
+        ("size_bytes", "Database size", "bytes"),
+        ("queries", "Operations processed", "count"),
+    ]
+    .into_iter()
+    .filter_map(|(key, label, unit)| {
+        Some(DbStat {
+            key: key.into(),
+            label: label.into(),
+            unit: unit.into(),
+            value: values[key].as_f64()?,
+        })
+    })
+    .collect();
+    Ok((version, stats))
 }
 
 type MysqlOverview = (
@@ -2318,7 +2421,7 @@ async fn cancel(
 pub(crate) struct SampleTarget {
     container: String,
     database: String,
-    port: Option<i32>,
+    port: Option<u16>,
 }
 
 /// Overview numbers and their database target, for the metrics sampler.
@@ -2333,7 +2436,7 @@ pub(crate) async fn sample_stats(
     let target = SampleTarget {
         container: console.container,
         database: console.info.database,
-        port: console.compose_port,
+        port: console.loopback_port,
     };
     Ok((target, stats))
 }

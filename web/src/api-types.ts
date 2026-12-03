@@ -3997,7 +3997,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Connect or edit a Compose Postgres or Redis instance in the read-only database console (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections */
+        /** Connect or edit a Compose database instance (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections */
         put: operations["put_v1_services__id__stack_databases__component_"];
         post?: never;
         /** Disconnect a Compose database from the console (admin). The Compose service, container and data are left alone */
@@ -7488,15 +7488,15 @@ export interface components {
             name: string;
         };
         SaveComposeDatabase: {
-            /** @description Required for Postgres. Redis uses the database index in console requests. */
+            /** @description Default database for SQL and MongoDB. Omit to use runtime discovery. */
             database?: string | null;
-            /** @description postgres or redis. To change the engine, disconnect first. */
+            /** @description postgres, mysql, mariadb, mongo, or redis. To change the engine, disconnect first. */
             engine: string;
             /** @description Omit to retain the saved password. An empty string selects passwordless authentication. */
             password?: string | null;
             /**
              * Format: int32
-             * @description TCP port inside the container. Defaults to 5432 or 6379.
+             * @description TCP port inside the container. Defaults to the engine's standard port.
              */
             port?: number | null;
             /**
@@ -7504,7 +7504,7 @@ export interface components {
              *     Explicit database and username fields override the environment defaults.
              */
             use_runtime_credentials?: boolean | null;
-            /** @description PostgreSQL login or Redis ACL user. Redis defaults to the default user. */
+            /** @description Database login. Redis defaults to the default ACL user. */
             username?: string | null;
         };
         SaveCredentials: {
@@ -14675,7 +14675,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Connect or edit a Compose Postgres or Redis instance in the read-only database console (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections */
+            /** @description Connect or edit a Compose database instance (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections */
             200: {
                 headers: {
                     [name: string]: unknown;
