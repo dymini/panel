@@ -8,6 +8,9 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Added
+- **Connect Compose databases without copying passwords.** The panel detects PostgreSQL and Redis credentials from the running container, tests the login, and saves the password securely.
+
 ## [0.21.1] - 2026-12-03
 
 ### Security

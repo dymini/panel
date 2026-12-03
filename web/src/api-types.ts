@@ -7403,6 +7403,11 @@ export interface components {
              * @description TCP port inside the container. Defaults to 5432 or 6379.
              */
             port?: number | null;
+            /**
+             * @description Discover and test credentials from the running container's environment.
+             *     Explicit database and username fields override the environment defaults.
+             */
+            use_runtime_credentials?: boolean | null;
             /** @description PostgreSQL login or Redis ACL user. Redis defaults to the default user. */
             username?: string | null;
         };

@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::audit;
 use crate::auth::AuthUser;
 use crate::error::ApiError;
+use crate::nodes::driver_for;
 use crate::stacks;
 use crate::state::AppState;
 
@@ -67,6 +68,9 @@ pub struct SaveComposeDatabase {
     pub port: Option<u16>,
     /// Omit to retain the saved password. An empty string selects passwordless authentication.
     pub password: Option<String>,
+    /// Discover and test credentials from the running container's environment.
+    /// Explicit database and username fields override the environment defaults.
+    pub use_runtime_credentials: Option<bool>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -186,7 +190,7 @@ async fn save(
     State(state): State<AppState>,
     auth: AuthUser,
     Path((stack_id, component)): Path<(Uuid, String)>,
-    Json(body): Json<SaveComposeDatabase>,
+    Json(mut body): Json<SaveComposeDatabase>,
 ) -> Result<Json<ComposeDatabaseView>, ApiError> {
     auth.require_admin()?;
     auth.require_write()?;
@@ -201,6 +205,31 @@ async fn save(
         return Err(not_found("Compose service is missing from the stack"));
     }
     let engine = Engine::parse(&body.engine).map_err(core_error)?;
+    let automatic = body.use_runtime_credentials.unwrap_or(false);
+    if automatic {
+        if body.password.is_some() {
+            return Err(bad(
+                "conflicting_credentials",
+                "Choose either a manual password or the container environment.",
+            ));
+        }
+        let driver = driver_for(&state, stack.server_id).await?;
+        let container = resolve_container(driver.as_ref(), &stack, &component).await?;
+        apply_runtime_credentials(driver.as_ref(), &container, engine, &mut body).await?;
+        let (database, username, port) = connection_fields(engine, &body)?;
+        super::db_console::verify_compose_login(
+            driver,
+            container,
+            dymini_panel_core::dbconsole::ConsoleLogin {
+                engine,
+                database: database.to_owned(),
+                username: username.to_owned(),
+                password: body.password.clone().unwrap_or_default(),
+            },
+            port,
+        )
+        .await?;
+    }
     let (database, username, port) = connection_fields(engine, &body)?;
     let encrypted = body
         .password
@@ -228,6 +257,7 @@ async fn save(
         SET database_name = EXCLUDED.database_name, username = EXCLUDED.username, port = EXCLUDED.port,
             password_enc = COALESCE($8, compose_databases.password_enc)
         WHERE compose_databases.engine = EXCLUDED.engine
+          AND (NOT $10 OR compose_databases.agent_access = 'off')
         RETURNING *
         "#,
     )
@@ -240,13 +270,18 @@ async fn save(
     .bind(i32::from(port))
     .bind(encrypted)
     .bind(empty)
+    .bind(automatic && auth.via_mcp)
     .fetch_optional(&state.pool)
     .await
     .map_err(ApiError::database)?
     .ok_or_else(|| {
         conflict(
             "database_identity_changed",
-            "Disconnect before changing the engine",
+            if automatic && auth.via_mcp {
+                "Automatic credentials require agent data access to be off and the engine to match."
+            } else {
+                "Disconnect before changing the engine"
+            },
         )
     })?;
     audit::record(
@@ -255,11 +290,72 @@ async fn save(
         "database.compose_save",
         "service",
         Some(&stack_id.to_string()),
-        json!({ "component": component, "database_id": saved.id, "engine": engine.as_str() }),
+        json!({
+            "component": component, "database_id": saved.id,
+            "engine": engine.as_str(), "runtime_credentials": automatic
+        }),
         None,
     )
     .await;
     Ok(Json(saved.view()))
+}
+
+async fn apply_runtime_credentials(
+    driver: &dyn NodeDriver,
+    container: &str,
+    engine: Engine,
+    body: &mut SaveComposeDatabase,
+) -> Result<(), ApiError> {
+    // Docker exec sees the resolved container environment, including env_file,
+    // Compose interpolation, and environment inherited from the image.
+    // Keep the command fixed and preserve newlines and whitespace in passwords.
+    let script = match engine {
+        Engine::Postgres => {
+            r#"printf '%s\000%s\000%s\000' "${POSTGRES_USER:-postgres}" "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}" "${POSTGRES_PASSWORD:-${PGPASSWORD:-}}""#
+        }
+        Engine::Redis => {
+            r#"printf '%s\000\000%s\000' "${REDIS_USERNAME:-}" "${REDIS_PASSWORD:-${REDISCLI_AUTH:-}}""#
+        }
+        _ => {
+            return Err(bad(
+                "engine_unsupported",
+                "Compose databases support Postgres and Redis",
+            ))
+        }
+    };
+    let failed = || {
+        conflict(
+            "runtime_credentials_unavailable",
+            "Could not read database credentials from the container. Enter the login manually.",
+        )
+    };
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        driver.exec(container, vec!["sh".into(), "-c".into(), script.into()]),
+    )
+    .await
+    .map_err(|_| failed())?
+    .map_err(|_| failed())?;
+    if result.exit_code != 0 {
+        return Err(failed());
+    }
+    let mut fields = result.output.split('\0');
+    let (Some(username), Some(database), Some(password), Some(""), None) = (
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+    ) else {
+        return Err(failed());
+    };
+    if password.len() > 4096 {
+        return Err(failed());
+    }
+    body.username.get_or_insert_with(|| username.to_owned());
+    body.database.get_or_insert_with(|| database.to_owned());
+    body.password = Some(password.to_owned());
+    Ok(())
 }
 
 fn valid_login_name(name: &str) -> bool {

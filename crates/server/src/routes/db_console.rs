@@ -698,6 +698,55 @@ async fn connect(
     })
 }
 
+pub(super) async fn verify_compose_login(
+    driver: Arc<dyn NodeDriver>,
+    container: String,
+    login: ConsoleLogin,
+    port: u16,
+) -> Result<(), ApiError> {
+    let target = Console {
+        info: Connection {
+            engine: login.engine,
+            version: String::new(),
+            database: login.database.clone(),
+            username: login.username.clone(),
+            password: login.password.clone(),
+            root_password: None,
+        },
+        compose_port: Some(i32::from(port)),
+        settings: Settings {
+            agent_access: AgentAccess::Off,
+            max_rows: 1,
+            timeout_secs: 5,
+            updated_at: None,
+        },
+        driver,
+        container,
+    };
+    let verified = match login.engine {
+        Engine::Postgres => catalog(&target, &login, "SELECT 1 AS connected")
+            .await
+            .is_ok_and(|result| result.get(0, "connected") == Some("1")),
+        Engine::Redis => run(
+            &target,
+            console::redis_raw(&login.password, 0, &["PING"]),
+            5,
+            false,
+        )
+        .await
+        .is_ok_and(|result| result.error.is_none() && result.stdout.trim() == "PONG"),
+        _ => false,
+    };
+    if !verified {
+        // Client and driver output can include untrusted container data.
+        return Err(bad(
+            "runtime_connection_failed",
+            "Could not connect with the container credentials. Check the database, username and port, or enter a password manually.",
+        ));
+    }
+    Ok(())
+}
+
 impl Console {
     /// Select a logical database for this request using the same login and container.
     fn select_database(&mut self, database: Option<String>) -> Result<bool, ApiError> {

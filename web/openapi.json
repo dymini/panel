@@ -16994,6 +16994,13 @@
             "description": "TCP port inside the container. Defaults to 5432 or 6379.",
             "minimum": 0
           },
+          "use_runtime_credentials": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Discover and test credentials from the running container's environment.\nExplicit database and username fields override the environment defaults."
+          },
           "username": {
             "type": [
               "string",

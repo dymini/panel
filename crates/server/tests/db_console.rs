@@ -1042,7 +1042,7 @@ services:
   database:
     image: postgres:16
     environment:
-      POSTGRES_PASSWORD: compose-test-password
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-compose-test-password}
       POSTGRES_DB: console_app
       POSTGRES_USER: console_owner
     command: ["postgres", "-p", "5440"]
@@ -1050,7 +1050,9 @@ services:
       - postgres-data:/var/lib/postgresql/data
   cache:
     image: redis:7.4
-    command: ["redis-server", "--port", "6380"]
+    environment:
+      REDIS_PASSWORD: ${CACHE_PASSWORD:-compose-test-cache}
+    command: ["sh", "-c", 'exec redis-server --port 6380 --requirepass "$$REDIS_PASSWORD"']
   worker:
     image: example.invalid/team/worker:latest
     profiles: ["worker"]
@@ -1256,6 +1258,29 @@ async fn compose_action(client: &Client, stack: &str, action: &str) {
     }
 }
 
+async fn connect_using_environment(
+    client: &Client,
+    stack: &str,
+    component: &str,
+    request: Value,
+) -> Value {
+    let path = format!("/api/v1/services/{stack}/stack/databases/{component}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let response = client.call("PUT", &path, Some(request.clone())).await;
+        if response.status.is_success() {
+            assert!(response.body.get("password").is_none());
+            return response.body;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{component} did not accept container credentials: {}",
+            response.body
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn compose_databases_run_read_only_and_survive_redeploy(pool: PgPool) {
     if std::env::var("DYMINI_PANEL_DOCKER_TESTS").as_deref() != Ok("1") {
@@ -1266,28 +1291,33 @@ async fn compose_databases_run_read_only_and_survive_redeploy(pool: PgPool) {
     let client = Client::owner(dymini_panel_server::router(state.clone())).await;
     let stack = create_database_stack(&client, "local").await;
     let run = std::panic::AssertUnwindSafe(async {
-        let pg = client
-            .ok(
-                "PUT",
-                &format!("/api/v1/services/{stack}/stack/databases/database"),
-                Some(json!({
-                    "engine": "postgres", "database": "postgres", "username": "console_owner",
-                    "port": 5440, "password": "compose-test-password"
-                })),
-            )
-            .await;
-        let redis = client
-            .ok(
-                "PUT",
-                &format!("/api/v1/services/{stack}/stack/databases/cache"),
-                Some(json!({
-                    "engine": "redis", "port": 6380
-                })),
-            )
-            .await;
+        for (key, value) in [
+            ("DB_PASSWORD", "postgres-password with spaces"),
+            ("CACHE_PASSWORD", "redis-password with spaces"),
+        ] {
+            client
+                .ok(
+                    "PUT",
+                    &format!("/api/v1/services/{stack}/env"),
+                    Some(json!({"key":key,"value":value,"is_build_secret":false})),
+                )
+                .await;
+        }
+        compose_action(&client, &stack, "up").await;
+        let pg = connect_using_environment(
+            &client, &stack, "database",
+            json!({"engine":"postgres","database":"postgres","port":5440,"use_runtime_credentials":true}),
+        ).await;
+        assert_eq!(pg["username"], "console_owner");
+        let redis = connect_using_environment(
+            &client,
+            &stack,
+            "cache",
+            json!({"engine":"redis","port":6380,"use_runtime_credentials":true}),
+        )
+        .await;
         let pg = pg["id"].as_str().unwrap();
         let redis = redis["id"].as_str().unwrap();
-        compose_action(&client, &stack, "up").await;
         assert_eq!(wait_ready(&client, pg).await["engine"], "postgres");
         assert_eq!(wait_ready(&client, redis).await["engine"], "redis");
         dymini_panel_server::start_monitoring(&state);

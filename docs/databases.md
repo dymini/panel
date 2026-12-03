@@ -15,14 +15,20 @@ and keeps them out of console requests, responses, logs and the audit log.
 
 Open a stack's **General → Services** and choose **Connect database** beside
 the service. PostgreSQL and Redis images are suggested when recognized. For a
-custom image, select the engine in the connection form. Enter the existing
-database login and its port inside the container. For PostgreSQL, the form
-prefills literal `POSTGRES_DB` and `POSTGRES_USER` values from the service's
-`environment` mapping or list. The suggested database falls back to the
-suggested user, which defaults to `postgres`. Enter the values manually when
-the Compose configuration uses interpolation or an environment file. Redis
-uses the default user unless you enter an ACL username. You can leave the
-password empty for a passwordless server.
+custom image, select the engine in the connection form. **Use credentials from
+the running container** detects the resolved environment, including values
+provided through Compose interpolation or an environment file. For PostgreSQL,
+it reads `POSTGRES_USER`, `POSTGRES_DB` and `POSTGRES_PASSWORD` (or `PGPASSWORD`).
+For Redis, it reads `REDIS_USERNAME` and `REDIS_PASSWORD` (or `REDISCLI_AUTH`).
+Enter a database, username, or internal port to override the defaults. The
+panel checks the login over loopback before saving it. It encrypts the password
+on the server. To pick up a rotated password, edit the connection and select
+the container credentials again.
+
+For a dedicated login, a Docker secret file, or a Redis password supplied only
+through a server config or command argument, clear the checkbox and enter the
+login manually. Redis uses the default user unless you enter an ACL username.
+You can leave the password empty for a passwordless server.
 
 The client must be installed in the database container. It connects over TCP
 to loopback, so there is no need to publish a host port. The console supports
@@ -49,6 +55,9 @@ chart history.
 For API or MCP access, list services and their connected database IDs with
 `GET /api/v1/services/{stack_id}/stack/components`. Administrators can connect
 or disconnect with `PUT` or `DELETE /api/v1/services/{stack_id}/stack/databases/{component}`.
+Set `use_runtime_credentials: true` and omit `password` on PUT to detect and test
+the login. An AI agent can use this mode while the connection's agent data
+access is off. A person can enable read access after reviewing the connection.
 Pass the returned database ID to `/api/v1/services/{id}/db` and use it as
 `service_id` when reading database charts from `GET /api/v1/metrics`. The
 inventory and connection operations use the `databases` scopes.

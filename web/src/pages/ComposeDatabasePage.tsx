@@ -127,9 +127,11 @@ function ConnectionForm({
   const saved = component.database;
   const [engine, setEngine] = useState(saved?.engine ?? component.suggested_engine ?? "postgres");
   const postgresUser = component.suggested_username ?? "postgres";
-  const [name, setName] = useState(saved?.database ?? component.suggested_database ?? postgresUser);
-  const [username, setUsername] = useState(saved?.username ?? (engine === "postgres" ? postgresUser : ""));
+  const postgresDatabase = component.suggested_database ?? postgresUser;
+  const [name, setName] = useState(saved?.database ?? "");
+  const [username, setUsername] = useState(saved?.username ?? "");
   const [port, setPort] = useState(saved ? String(saved.port) : "");
+  const [useRuntimeCredentials, setUseRuntimeCredentials] = useState(!saved);
   const [password, setPassword] = useState("");
   const [clearPassword, setClearPassword] = useState(false);
   const defaultPort = engine === "postgres" ? 5432 : 6379;
@@ -137,10 +139,11 @@ function ConnectionForm({
     mutationFn: () => {
       const body: Schemas["SaveComposeDatabase"] = {
         engine,
-        database: engine === "postgres" ? name : undefined,
-        username,
+        database: engine === "postgres" ? name || (useRuntimeCredentials ? undefined : postgresDatabase) : undefined,
+        username: username || (useRuntimeCredentials ? undefined : engine === "postgres" ? postgresUser : ""),
         port: port ? Number(port) : defaultPort,
-        password: clearPassword ? "" : password || undefined,
+        password: useRuntimeCredentials ? undefined : clearPassword ? "" : password || undefined,
+        use_runtime_credentials: useRuntimeCredentials || undefined,
       };
       return api<Schemas["ComposeDatabaseView"]>(connectionPath(stackId, component.name), {
         method: "PUT",
@@ -172,7 +175,7 @@ function ConnectionForm({
           disabled={Boolean(saved)}
           onChange={(event) => {
             setEngine(event.target.value);
-            setUsername(event.target.value === "postgres" ? postgresUser : "");
+            setUsername("");
             setPort("");
           }}
         >
@@ -182,19 +185,25 @@ function ConnectionForm({
       </Field>
       {engine === "postgres" && (
         <Field label={t("Database")}>
-          <TextInput required value={name} onChange={(event) => setName(event.target.value)} />
+          <TextInput placeholder={useRuntimeCredentials ? t("From container environment") : postgresDatabase} value={name} onChange={(event) => setName(event.target.value)} />
         </Field>
       )}
-      <Field label={t("Username")} hint={engine === "redis" ? t("Leave empty for the default Redis user.") : undefined}>
-        <TextInput required={engine === "postgres"} value={username} onChange={(event) => setUsername(event.target.value)} />
+      <Field label={t("Username")} hint={engine === "redis" && !useRuntimeCredentials ? t("Leave empty for the default Redis user.") : undefined}>
+        <TextInput placeholder={useRuntimeCredentials ? t("From container environment") : engine === "postgres" ? postgresUser : undefined} value={username} onChange={(event) => setUsername(event.target.value)} />
       </Field>
       <Field label={t("Port inside the container")}>
         <TextInput type="number" min={1} max={65535} placeholder={String(defaultPort)} value={port} onChange={(event) => setPort(event.target.value)} />
       </Field>
-      <Field label={t("Password")} hint={saved ? t("Leave empty to keep the saved password.") : undefined}>
-        <TextInput type="password" autoComplete="new-password" disabled={clearPassword} value={password} onChange={(event) => setPassword(event.target.value)} />
-      </Field>
-      {saved && (
+      <label className="flex items-center gap-2 text-sm text-ink">
+        <input type="checkbox" checked={useRuntimeCredentials} onChange={(event) => setUseRuntimeCredentials(event.target.checked)} />
+        {t("Use credentials from the running container")}
+      </label>
+      {!useRuntimeCredentials && (
+        <Field label={t("Password")} hint={saved ? t("Leave empty to keep the saved password.") : undefined}>
+          <TextInput type="password" autoComplete="new-password" disabled={clearPassword} value={password} onChange={(event) => setPassword(event.target.value)} />
+        </Field>
+      )}
+      {saved && !useRuntimeCredentials && (
         <label className="flex items-center gap-2 text-sm text-ink">
           <input type="checkbox" checked={clearPassword} onChange={(event) => setClearPassword(event.target.checked)} />
           {t("Clear saved password")}
