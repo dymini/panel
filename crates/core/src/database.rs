@@ -188,7 +188,10 @@ pub fn connection_string(
         Engine::Mongo => {
             format!("mongodb://{username}:{password}@{host}:{port}/{database}?authSource=admin")
         }
-        Engine::Redis => format!("redis://:{password}@{host}:{port}/0"),
+        Engine::Redis if username.is_empty() && password.is_empty() => {
+            format!("redis://{host}:{port}/0")
+        }
+        Engine::Redis => format!("redis://{username}:{password}@{host}:{port}/0"),
     };
     Ok(value)
 }

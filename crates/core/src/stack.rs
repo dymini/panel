@@ -1,6 +1,9 @@
 //! Rewrite a user's compose file so it runs under a Dymini Panel project name and
 //! routed services join the shared proxy network.
 
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
 
 use crate::{validate_name, Error, PROXY_NETWORK};
@@ -24,6 +27,169 @@ pub struct StackPlan {
     pub yaml: String,
     pub services: Vec<StackService>,
     pub warnings: Vec<String>,
+}
+
+/// Runtime resource names retained by a database after it leaves the stack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetachedComposeDatabase {
+    pub component: String,
+    /// Compose resource key to the existing name on the Docker host.
+    pub networks: BTreeMap<String, String>,
+    pub volumes: BTreeMap<String, String>,
+}
+
+/// Remove adopted components from the source used to generate Compose plans.
+/// The old Compose project still contains the adopted containers, so the
+/// caller must also disable orphan cleanup when running the rewritten file.
+pub fn detach_compose_databases(
+    source: &str,
+    detached: &[DetachedComposeDatabase],
+) -> Result<String, Error> {
+    let mut doc: Value = serde_yaml_ng::from_str(source)
+        .map_err(|error| Error::Validation(format!("compose file is not valid YAML: {error}")))?;
+    doc.apply_merge()
+        .map_err(|error| Error::Validation(format!("compose merge keys: {error}")))?;
+    let root = doc
+        .as_mapping_mut()
+        .ok_or_else(|| Error::Validation("compose file must be a mapping".into()))?;
+    if root.contains_key("include") {
+        return Err(Error::Validation(
+            "Database extraction needs a Compose file with all services declared directly.".into(),
+        ));
+    }
+    let services = root
+        .get_mut("services")
+        .and_then(Value::as_mapping_mut)
+        .ok_or_else(|| Error::Validation("compose file has no services".into()))?;
+    for database in detached {
+        if let Some(Value::Mapping(service)) = services.get(database.component.as_str()) {
+            if service.contains_key("volumes_from")
+                || ["network_mode", "ipc", "pid", "uts"]
+                    .into_iter()
+                    .any(|field| {
+                        service
+                            .get(field)
+                            .and_then(Value::as_str)
+                            .is_some_and(|mode| {
+                                mode.starts_with("service:") || mode.starts_with("container:")
+                            })
+                    })
+            {
+                return Err(Error::Validation(format!(
+                    "Database '{}' depends on the runtime of another container.",
+                    database.component
+                )));
+            }
+        }
+        services.remove(database.component.as_str());
+    }
+    if services.is_empty() {
+        return Err(Error::Validation(
+            "The source stack must have at least one remaining service.".into(),
+        ));
+    }
+    for (name, spec) in services {
+        let name = name.as_str().unwrap_or_default();
+        let Some(service) = spec.as_mapping_mut() else {
+            return Err(Error::Validation(format!(
+                "service '{name}' must be a mapping"
+            )));
+        };
+        if service.contains_key("extends") {
+            return Err(Error::Validation(
+                "Database extraction needs remaining Compose services declared without extends."
+                    .into(),
+            ));
+        }
+        for database in detached {
+            remove_detached_dependency(name, service, &database.component)?;
+        }
+    }
+    for database in detached {
+        externalize_resources(root, "networks", &database.networks)?;
+        externalize_resources(root, "volumes", &database.volumes)?;
+    }
+    serde_yaml_ng::to_string(&doc)
+        .map_err(|error| Error::Validation(format!("could not write compose file: {error}")))
+}
+
+fn remove_detached_dependency(
+    name: &str,
+    service: &mut Mapping,
+    component: &str,
+) -> Result<(), Error> {
+    for field in ["network_mode", "ipc", "pid", "uts"] {
+        if service
+            .get(field)
+            .and_then(Value::as_str)
+            .and_then(|mode| mode.strip_prefix("service:"))
+            == Some(component)
+        {
+            return Err(Error::Validation(format!(
+                "Compose service '{name}' shares '{field}' with database '{component}'."
+            )));
+        }
+    }
+    for field in ["links", "volumes_from"] {
+        if service
+            .get(field)
+            .and_then(Value::as_sequence)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|entry| entry.split(':').next() == Some(component))
+        {
+            return Err(Error::Validation(format!(
+                "Compose service '{name}' references database '{component}' in '{field}'."
+            )));
+        }
+    }
+    if let Some(dependencies) = service.get_mut("depends_on") {
+        let empty = match dependencies {
+            Value::Sequence(items) => {
+                items.retain(|item| item.as_str() != Some(component));
+                items.is_empty()
+            }
+            Value::Mapping(items) => {
+                items.remove(component);
+                items.is_empty()
+            }
+            _ => {
+                return Err(Error::Validation(format!(
+                    "Invalid depends_on for '{name}'."
+                )))
+            }
+        };
+        if empty {
+            service.remove("depends_on");
+        }
+    }
+    Ok(())
+}
+
+fn externalize_resources(
+    root: &mut Mapping,
+    category: &str,
+    names: &BTreeMap<String, String>,
+) -> Result<(), Error> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    let value = root.entry(key(category)).or_insert(Value::Null);
+    if value.is_null() {
+        *value = Value::Mapping(Mapping::new());
+    }
+    let resources = value
+        .as_mapping_mut()
+        .ok_or_else(|| Error::Validation(format!("top-level {category} must be a mapping")))?;
+    for (resource, actual_name) in names {
+        let definition = Mapping::from_iter([
+            (key("name"), key(&actual_name.replace('$', "$$"))),
+            (key("external"), Value::Bool(true)),
+        ]);
+        resources.insert(key(resource), Value::Mapping(definition));
+    }
+    Ok(())
 }
 
 fn key(name: &str) -> Value {
@@ -502,6 +668,69 @@ pub fn render_env_file(vars: &[(String, String)]) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detached_database_keeps_docker_resources_external_and_other_dependencies() {
+        let source = r#"
+services:
+  app:
+    image: blog:latest
+    depends_on:
+      db: {condition: service_healthy}
+      worker: {condition: service_started}
+    environment:
+      DATABASE_HOST: db
+  worker:
+    image: blog-worker:latest
+    depends_on: [db]
+  db:
+    image: postgres:16
+    volumes: [data:/var/lib/postgresql/data]
+volumes:
+  data: {name: database-data}
+  other: {}
+"#;
+        let detached = [DetachedComposeDatabase {
+            component: "db".into(),
+            networks: [("default".into(), "blog_default".into())].into(),
+            volumes: [("data".into(), "database-data".into())].into(),
+        }];
+        let rewritten = detach_compose_databases(source, &detached).unwrap();
+        let yaml: Value = serde_yaml_ng::from_str(&rewritten).unwrap();
+        assert!(yaml["services"]["db"].is_null());
+        assert_eq!(
+            yaml["services"]["app"]["environment"]["DATABASE_HOST"],
+            "db"
+        );
+        assert!(yaml["services"]["app"]["depends_on"]["db"].is_null());
+        assert_eq!(
+            yaml["services"]["app"]["depends_on"]["worker"]["condition"],
+            "service_started"
+        );
+        assert!(yaml["services"]["worker"]["depends_on"].is_null());
+        assert_eq!(yaml["networks"]["default"]["name"], "blog_default");
+        assert_eq!(yaml["networks"]["default"]["external"], true);
+        assert_eq!(yaml["volumes"]["data"]["external"], true);
+        assert_eq!(yaml["volumes"]["data"]["name"], "database-data");
+        assert_eq!(yaml["volumes"]["other"], Value::Mapping(Mapping::new()));
+        assert_eq!(
+            detach_compose_databases(&rewritten, &detached).unwrap(),
+            rewritten
+        );
+    }
+
+    #[test]
+    fn detached_database_rejects_compose_namespace_dependencies() {
+        let source =
+            "services:\n  app:\n    network_mode: service:db\n  db:\n    image: postgres:16\n";
+        let detached = [DetachedComposeDatabase {
+            component: "db".into(),
+            networks: BTreeMap::new(),
+            volumes: BTreeMap::new(),
+        }];
+        let error = detach_compose_databases(source, &detached).unwrap_err();
+        assert!(error.to_string().contains("shares 'network_mode'"));
+    }
 
     const SAMPLE: &str = r#"
 version: "3.8"

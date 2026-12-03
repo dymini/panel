@@ -10,8 +10,8 @@ use axum::routing::{get, post};
 use axum::Json;
 use base64::Engine as _;
 use dymini_panel_core::{
-    connection_string, database_runtime, validate_name, ContainerSpec, DatabaseRequest, Engine,
-    NodeDriver, PortMapping, VolumeMount, PROXY_NETWORK,
+    connection_string, database_runtime, validate_name, ArchiveSource, ContainerSpec,
+    DatabaseRequest, Engine, NodeDriver, PortMapping, ToolCommand, VolumeMount, PROXY_NETWORK,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -147,6 +147,11 @@ pub struct DatabaseInfo {
     pub volume: String,
     pub database: String,
     pub username: String,
+    pub port: u16,
+    pub adopted: bool,
+    pub storage: ArchiveSource,
+    pub data_directory: Option<String>,
+    pub storage_is_data_root: bool,
     pub password: String,
     pub root_password: Option<String>,
     pub public_port: Option<u16>,
@@ -156,6 +161,27 @@ pub struct DatabaseInfo {
 }
 
 impl DatabaseInfo {
+    pub fn configure_client(&self, mut command: ToolCommand) -> ToolCommand {
+        if self.adopted {
+            match self.engine {
+                Engine::Postgres => command.env.extend([
+                    ("PGHOST".into(), "127.0.0.1".into()),
+                    ("PGHOSTADDR".into(), "127.0.0.1".into()),
+                    ("PGPORT".into(), self.port.to_string()),
+                ]),
+                Engine::Redis if command.argv.first().is_some_and(|tool| tool == "redis-cli") => {
+                    let mut flags = vec!["-p".into(), self.port.to_string()];
+                    if !self.username.is_empty() {
+                        flags.extend(["--user".into(), self.username.clone()]);
+                    }
+                    command.argv.splice(1..1, flags);
+                }
+                _ => {}
+            }
+        }
+        command
+    }
+
     pub fn credentials(&self) -> dymini_panel_core::DumpCredentials {
         dymini_panel_core::DumpCredentials {
             engine: self.engine,
@@ -175,7 +201,7 @@ impl DatabaseInfo {
     }
 }
 
-fn password_key(engine: Engine) -> &'static str {
+pub(super) fn password_key(engine: Engine) -> &'static str {
     match engine {
         Engine::Postgres => "POSTGRES_PASSWORD",
         Engine::Mysql => "MYSQL_PASSWORD",
@@ -252,15 +278,41 @@ pub async fn load_database(state: &AppState, service_id: Uuid) -> Result<Databas
             "the database password variable was removed; set it again under Environment",
         )
     })?;
+    let adopted = spec.get("adopted").and_then(Value::as_bool) == Some(true);
+    let volume = spec_str(&spec, "volume").unwrap_or_default();
+    let storage = if adopted {
+        serde_json::from_value(spec.get("storage").cloned().unwrap_or_default()).map_err(|_| {
+            conflict(
+                "database_storage_unavailable",
+                "The adopted database storage is missing.",
+            )
+        })?
+    } else {
+        ArchiveSource::Volume {
+            name: volume.clone(),
+        }
+    };
     Ok(DatabaseInfo {
         service_id: row.id,
         server_id: row.server_id,
         engine,
         version: spec_str(&spec, "version").unwrap_or_default(),
         container: spec_str(&spec, "container").unwrap_or_default(),
-        volume: spec_str(&spec, "volume").unwrap_or_default(),
+        volume,
         database: spec_str(&spec, "database").unwrap_or_default(),
         username: spec_str(&spec, "username").unwrap_or_default(),
+        adopted,
+        storage,
+        data_directory: spec_str(&spec, "data_directory"),
+        storage_is_data_root: spec
+            .get("storage_is_data_root")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        port: spec
+            .get("port")
+            .and_then(Value::as_u64)
+            .and_then(|port| u16::try_from(port).ok())
+            .unwrap_or_else(|| engine.port()),
         password,
         root_password,
         public_port: spec
@@ -274,6 +326,12 @@ pub async fn load_database(state: &AppState, service_id: Uuid) -> Result<Databas
 }
 
 fn container_spec(info: &DatabaseInfo) -> Result<ContainerSpec, ApiError> {
+    if info.adopted {
+        return Err(conflict(
+            "adopted_database_runtime",
+            "An adopted database uses the runtime settings of its existing container.",
+        ));
+    }
     let runtime = database_runtime(&DatabaseRequest {
         engine: info.engine,
         version: info.version.clone(),
@@ -442,6 +500,12 @@ async fn update_database(
     auth.require_write()?;
     check_resources(body.memory_bytes, body.nano_cpus)?;
     let info = load_database(&state, id).await?;
+    if info.adopted {
+        return Err(conflict(
+            "adopted_database_runtime",
+            "An adopted database uses the runtime settings of its existing container.",
+        ));
+    }
     let public_port: Option<u16> = if body.clear_public_port.unwrap_or(false) {
         None
     } else {
@@ -484,9 +548,18 @@ async fn delete_database(
 ) -> Result<StatusCode, ApiError> {
     auth.require_write()?;
     let info = load_database(&state, id).await?;
+    if info.adopted && query.purge_volume.unwrap_or(false) {
+        return Err(conflict(
+            "adopted_database_storage",
+            "Delete the service first, then remove its storage separately if no other services use it.",
+        ));
+    }
     if let Some(container) = &info.current_container_id {
         let driver = driver_for(&state, info.server_id).await?;
         if let Err(error) = driver.remove_container(container, true).await {
+            if info.adopted {
+                return Err(core_error(error));
+            }
             tracing::warn!(%error, service_id = %id, "database container was not removed");
         }
         if query.purge_volume.unwrap_or(false) {
@@ -521,7 +594,7 @@ async fn connection(
     auth.require_admin()?;
     auth.require_write()?;
     let info = load_database(&state, id).await?;
-    let port = info.engine.port();
+    let port = info.port;
     let internal_url = connection_string(
         info.engine,
         &info.container,
@@ -584,8 +657,10 @@ pub async fn start_service(state: &AppState, id: Uuid) -> Result<LifecycleView, 
             if driver.container_running(container).await.unwrap_or(false) {
                 return set_status(state, id, "running", Some(container.clone())).await;
             }
-            if driver.start_container(container).await.is_ok() {
-                return set_status(state, id, "running", Some(container.clone())).await;
+            match driver.start_container(container).await {
+                Ok(()) => return set_status(state, id, "running", Some(container.clone())).await,
+                Err(error) if info.adopted => return Err(core_error(error)),
+                Err(_) => {}
             }
             let _ = driver.remove_container(container, true).await;
         }
@@ -663,6 +738,12 @@ async fn create_database_container(
 /// Replace the container with the current spec. The named volume is kept.
 pub async fn recreate(state: &AppState, id: Uuid) -> Result<LifecycleView, ApiError> {
     let info = load_database(state, id).await?;
+    if info.adopted {
+        return Err(conflict(
+            "adopted_database_runtime",
+            "An adopted database uses the runtime settings of its existing container.",
+        ));
+    }
     let driver = driver_for(state, info.server_id).await?;
     if let Some(container) = &info.current_container_id {
         let _ = driver.stop_container(container, 30).await;

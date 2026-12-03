@@ -14,9 +14,10 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use dymini_panel_core::{
-    compose_image_env_vars, redact, render_env_file, transform_compose, validate_branch,
-    validate_compose_service, validate_git_url, validate_name, validate_rel_path, ComposeAction,
-    ComposeOptions, LogSink, NodeDriver, RegistryAuth, MAX_COMPOSE_BYTES,
+    compose_image_env_vars, detach_compose_databases, redact, render_env_file, transform_compose,
+    validate_branch, validate_compose_service, validate_git_url, validate_name, validate_rel_path,
+    ComposeAction, ComposeOptions, DetachedComposeDatabase, LogSink, NodeDriver, RegistryAuth,
+    MAX_COMPOSE_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -84,6 +85,9 @@ pub struct StackSpec {
     /// the same container port. Turn this off only when the app must bind a host port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_isolation: Option<bool>,
+    /// Stored separately so a source refresh cannot overwrite a completed extraction.
+    #[serde(skip)]
+    pub detached_databases: Vec<DetachedComposeDatabase>,
 }
 
 /// A stack that exists only while a pull request is open.
@@ -453,8 +457,22 @@ pub async fn load(state: &AppState, id: Uuid) -> Result<StackRow, ApiError> {
     if row.kind != "compose" {
         return Err(bad("invalid_kind", "this service is not a compose stack"));
     }
-    let spec: StackSpec = serde_json::from_value(row.spec)
+    let mut spec: StackSpec = serde_json::from_value(row.spec)
         .map_err(|_| bad("invalid_spec", "stored stack spec is not valid"))?;
+    spec.detached_databases = sqlx::query_scalar::<_, sqlx::types::Json<DetachedComposeDatabase>>(
+        "SELECT resources FROM compose_database_extractions WHERE stack_id = $1 ORDER BY component",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::database)?
+    .into_iter()
+    .map(|resources| resources.0)
+    .collect();
+    if !spec.detached_databases.is_empty() {
+        let routed = routed_services(state, id, &spec).await?;
+        replan(&mut spec, &routed)?;
+    }
     Ok(StackRow {
         id: row.id,
         server_id: row.server_id,
@@ -512,9 +530,17 @@ pub fn replan(spec: &mut StackSpec, routed: &[String]) -> Result<(), ApiError> {
         return Ok(());
     }
     let routed: Vec<&str> = routed.iter().map(String::as_str).collect();
+    let rewritten;
+    let source = if spec.detached_databases.is_empty() {
+        &spec.compose_yaml
+    } else {
+        rewritten = detach_compose_databases(&spec.compose_yaml, &spec.detached_databases)
+            .map_err(core_error)?;
+        &rewritten
+    };
     let plan = transform_compose(
         &spec.project,
-        &spec.compose_yaml,
+        source,
         &routed,
         spec.network_isolation.unwrap_or(true),
     )
@@ -1216,6 +1242,10 @@ async fn run(state: &AppState, id: Uuid, action: StackAction, log: &LiveLog) -> 
         .map_err(|error| error.public_message())?;
     if action.writes_files() {
         write_files(state, &mut stack, driver.as_ref(), &env, log).await?;
+    } else if !stack.spec.detached_databases.is_empty() {
+        write_detached_compose(driver.as_ref(), &stack.spec)
+            .await
+            .map_err(|error| error.public_message())?;
     }
     let logins = if action.pulls() {
         registry_logins(state, &stack.spec).await
@@ -1224,7 +1254,10 @@ async fn run(state: &AppState, id: Uuid, action: StackAction, log: &LiveLog) -> 
     };
     secrets.extend(logins.iter().map(|login| login.password.clone()));
     log.set_secrets(secrets.clone());
-    let compose = action.compose(stack.spec.build_on_deploy);
+    let mut compose = action.compose(stack.spec.build_on_deploy);
+    if !stack.spec.detached_databases.is_empty() {
+        compose = compose.keep_orphans();
+    }
     log.push(&format!("$ docker compose {}\n", compose_label(compose)));
     let sink: LogSink = {
         let log = log.clone();
@@ -1255,13 +1288,13 @@ async fn run(state: &AppState, id: Uuid, action: StackAction, log: &LiveLog) -> 
 
 fn compose_label(action: ComposeAction) -> &'static str {
     match action {
-        ComposeAction::Up => "up -d",
-        ComposeAction::UpBuild => "up -d --build",
-        ComposeAction::UpPull => "up -d --pull always",
-        ComposeAction::Down => "down",
+        ComposeAction::Up | ComposeAction::UpKeepOrphans => "up -d",
+        ComposeAction::UpBuild | ComposeAction::UpBuildKeepOrphans => "up -d --build",
+        ComposeAction::UpPull | ComposeAction::UpPullKeepOrphans => "up -d --pull always",
+        ComposeAction::Down | ComposeAction::DownKeepOrphans => "down",
         ComposeAction::Restart => "restart",
         ComposeAction::Pull => "pull",
-        ComposeAction::Destroy => "down --volumes",
+        ComposeAction::Destroy | ComposeAction::DestroyKeepOrphans => "down --volumes",
     }
 }
 
@@ -1532,17 +1565,29 @@ pub async fn running_states(state: &AppState, stack: &StackRow) -> Vec<Option<bo
 
 /// Stop the project, optionally drop its named volumes, blank the `.env`, and delete the row.
 pub async fn destroy(state: &AppState, id: Uuid, volumes: bool) -> Result<(), ApiError> {
+    let mut tx = state.pool.begin().await.map_err(ApiError::database)?;
+    // Serialize removal with extraction and the deployment claim on this row.
+    sqlx::query("SELECT id FROM services WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(ApiError::database)?
+        .ok_or_else(|| not_found("service not found"))?;
     let stack = load(state, id).await?;
     if stack.status == "deploying" {
         return Err(conflict("deploy_in_progress", "a stack action is running"));
     }
     if !stack.spec.compose_path.is_empty() {
         let driver = driver_for(state, stack.server_id).await?;
-        let action = if volumes {
+        let mut action = if volumes {
             ComposeAction::Destroy
         } else {
             ComposeAction::Down
         };
+        if !stack.spec.detached_databases.is_empty() {
+            write_detached_compose(driver.as_ref(), &stack.spec).await?;
+            action = action.keep_orphans();
+        }
         let env = load_env(state, id).await?;
         driver
             .compose(&stack.spec.project, &stack.spec.compose_path, action)
@@ -1559,10 +1604,29 @@ pub async fn destroy(state: &AppState, id: Uuid, volumes: bool) -> Result<(), Ap
         }
     }
     sqlx::query!(r#"DELETE FROM services WHERE id = $1"#, id)
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await
         .map_err(ApiError::database)?;
+    tx.commit().await.map_err(ApiError::database)?;
     Ok(())
+}
+
+async fn write_detached_compose(driver: &dyn NodeDriver, spec: &StackSpec) -> Result<(), ApiError> {
+    if spec.generated_yaml.is_empty() {
+        return Err(conflict(
+            "compose_plan_unavailable",
+            "The stack needs its current Compose file before this action.",
+        ));
+    }
+    driver
+        .write_file(&spec.compose_path, spec.generated_yaml.as_bytes())
+        .await
+        .map_err(|_| {
+            conflict(
+                "compose_write_failed",
+                "Could not write the protected Compose file.",
+            )
+        })
 }
 
 /// A compose project name chosen by the user. It is the prefix of the stack's containers,

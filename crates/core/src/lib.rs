@@ -45,9 +45,10 @@ pub use access::{
 };
 pub use backup::{
     dump_command, dump_extension, filter_databases, mysql_list_databases_command, object_key,
-    redis_bgsave_command, redis_persistence_command, restore_command, retry_backoff_secs,
-    validate_extra_args, validate_prefix, validate_tool_options, Compression, Consistency,
-    DumpCredentials, KeyVars, RedisPersistence, RetentionSpec, ToolCommand, ToolOptions,
+    redis_archive_command, redis_bgsave_command, redis_persistence_command, restore_command,
+    retry_backoff_secs, validate_extra_args, validate_prefix, validate_tool_options, Compression,
+    Consistency, DumpCredentials, KeyVars, RedisPersistence, RetentionSpec, ToolCommand,
+    ToolOptions,
 };
 pub mod redact;
 pub use buildspec::{
@@ -81,10 +82,10 @@ pub use compose::{
 pub use crypto::Cipher;
 pub use database::{connection_string, database_runtime, DatabaseRequest, DatabaseRuntime, Engine};
 pub use driver::{
-    validate_host_path, ArchiveSource, ByteStream, ContainerInfo, ContainerSpec, ContainerStats,
-    DockerInfo, ExecOutput, ExecSpec, HealthState, LogLine, LogLineStream, LogStreamKind,
-    NodeDriver, PortMapping, ReadyProbe, RegistryAuth, ReplaceContainer, ReplaceReport,
-    TerminalInput, TerminalInputStream, VolumeMount,
+    validate_host_path, ArchiveSource, ByteStream, ComposeDatabaseMount, ComposeDatabaseRuntime,
+    ContainerInfo, ContainerSpec, ContainerStats, DockerInfo, ExecOutput, ExecSpec, HealthState,
+    LogLine, LogLineStream, LogStreamKind, NodeDriver, PortMapping, ReadyProbe, RegistryAuth,
+    ReplaceContainer, ReplaceReport, TerminalInput, TerminalInputStream, VolumeMount,
 };
 pub use dymini_panel_image::{
     compose_image_env_vars, generate_device_code, image_env_slug, image_object_key,
@@ -144,9 +145,9 @@ pub use rollout::{
 };
 pub use schedule::{is_due, next_after, parse_timezone, validate_schedule, PRESETS};
 pub use stack::{
-    compose_postgres_defaults, compose_variable_refs, compose_variables, render_env_file,
-    transform_compose, validate_compose_service, ComposePostgresDefaults, StackPlan, StackService,
-    VariableRef, MAX_COMPOSE_BYTES,
+    compose_postgres_defaults, compose_variable_refs, compose_variables, detach_compose_databases,
+    render_env_file, transform_compose, validate_compose_service, ComposePostgresDefaults,
+    DetachedComposeDatabase, StackPlan, StackService, VariableRef, MAX_COMPOSE_BYTES,
 };
 pub use template::{ResolvedTemplate, Template, TemplateVariable, VariableKind};
 pub mod plugin;

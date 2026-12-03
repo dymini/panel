@@ -210,12 +210,8 @@ const DB_CHARTS: ChartSpec[] = [
   { title: msg("Database size"), metrics: ["db_size_bytes"], unit: "bytes" },
   { title: msg("Memory used"), metrics: ["db_memory_bytes"], unit: "bytes" },
   { title: msg("Keys"), metrics: ["db_keys"], unit: "count" },
-  {
-    title: msg("Longest query and lock waits"),
-    metrics: ["db_longest_query_secs", "db_waiting_locks"],
-    labels: { db_longest_query_secs: msg("longest query (s)"), db_waiting_locks: msg("waiting locks") },
-    unit: "plain",
-  },
+  { title: msg("Longest query (seconds)"), metrics: ["db_longest_query_secs"], unit: "plain" },
+  { title: msg("Waiting locks"), metrics: ["db_waiting_locks"], unit: "count" },
   { title: msg("Blocked clients"), metrics: ["db_blocked_clients"], unit: "count" },
 ];
 

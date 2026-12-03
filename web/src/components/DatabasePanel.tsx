@@ -26,6 +26,8 @@ interface DatabaseSpec {
   username?: string;
   container?: string;
   volume?: string;
+  adopted?: boolean;
+  storage?: { kind: string; path?: string };
   port?: number;
   public_port?: number | null;
   memory_bytes?: number | null;
@@ -83,12 +85,14 @@ export function DatabasePanel({ service }: { service: Schemas["ServiceView"] }) 
     <>
       <Card
         title={t("Database")}
-        description={t("Managed container with its own volume and generated credentials.")}
+        description={spec.adopted
+          ? t("This database uses the container, storage and credentials from its original Compose stack.")
+          : t("Managed container with its own volume and generated credentials.")}
       >
         <DefinitionList
           items={[
             { label: t("Internal host"), value: `${spec.container}:${spec.port}`, mono: true },
-            { label: t("Volume"), value: spec.volume || "—", mono: true },
+            { label: t("Storage"), value: spec.volume || spec.storage?.path || "—", mono: true },
             {
               label: t("Database / user"),
               value: `${spec.database || "—"} / ${spec.username || "—"}`,
@@ -143,7 +147,7 @@ export function DatabasePanel({ service }: { service: Schemas["ServiceView"] }) 
           </div>
         ) : null}
       </Card>
-      <Card
+      {!spec.adopted && <Card
         title={t("Ports and limits")}
         description={t("Changes apply the next time the database restarts.")}
       >
@@ -209,7 +213,7 @@ export function DatabasePanel({ service }: { service: Schemas["ServiceView"] }) 
             </Button>
           </div>
         </form>
-      </Card>
+      </Card>}
     </>
   );
 }

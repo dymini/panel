@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "../api";
 import { useAuth } from "../auth";
@@ -11,7 +11,7 @@ import {
 } from "../components/compose-databases";
 import { DatabaseConsole, type DatabaseView } from "../components/database-console";
 import {
-  Alert, Button, Card, Dialog, Empty, Field, PageHeader, Segmented, Select, Skeleton, TextInput,
+  Alert, Button, Card, DefinitionList, Dialog, Empty, Field, PageHeader, Segmented, Select, Skeleton, TextInput,
 } from "../components/ui";
 import { errorMessage } from "../format";
 import { useT } from "../i18n";
@@ -32,6 +32,7 @@ export function ComposeDatabasePage() {
   const database = selected?.database;
   const [editing, setEditing] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [extracting, setExtracting] = useState(false);
   const canConfigure = user?.role === "admin";
   const present = selected?.present;
   const views: [DatabaseView, string][] = [
@@ -55,6 +56,11 @@ export function ComposeDatabasePage() {
         actions={
           database && canConfigure && (
             <>
+              {present && (
+                <Button variant="secondary" onClick={() => setExtracting(true)}>
+                  {t("Extract as a service")}
+                </Button>
+              )}
               <Button variant="secondary" disabled={present === false} onClick={() => setEditing(true)}>
                 {t("Edit connection")}
               </Button>
@@ -71,6 +77,12 @@ export function ComposeDatabasePage() {
         <Alert tone="error">{errorMessage(inventory.error, t("Could not load Compose services"))}</Alert>
       ) : !selected ? (
         <Empty title={t("Compose service not found")} />
+      ) : selected.detached_service_id ? (
+        <Card title={t("Database moved to its own service")}>
+          <Link className="text-sm font-medium text-pine hover:underline" to={`/services/${selected.detached_service_id}?tab=${view}`}>
+            {t("Open Database")}
+          </Link>
+        </Card>
       ) : database ? (
         <>
           {present === false && <Alert tone="warning">{t("This service is missing from the Compose file.")}</Alert>}
@@ -107,7 +119,72 @@ export function ComposeDatabasePage() {
       {disconnecting && selected && database && (
         <DisconnectDialog stackId={id} component={selected} onClose={() => setDisconnecting(false)} />
       )}
+      {extracting && selected && database && (
+        <ExtractionDialog stackId={id} component={selected} onClose={() => setExtracting(false)} />
+      )}
     </div>
+  );
+}
+
+function ExtractionDialog({
+  stackId, component, onClose,
+}: {
+  stackId: string;
+  component: ComposeComponent;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const path = `${connectionPath(stackId, component.name)}/extraction`;
+  const [name, setName] = useState(component.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 63));
+  const preview = useQuery({
+    queryKey: ["compose-database-extraction", stackId, component.name],
+    queryFn: () => api<Schemas["ComposeDatabaseExtraction"]>(path),
+    retry: false,
+    staleTime: 0,
+  });
+  const extraction = useMutation({
+    mutationFn: (containerId: string) => api<Schemas["ServiceView"]>(path, {
+      method: "POST",
+      body: JSON.stringify({ name, expected_container_id: containerId }),
+    }),
+    onSuccess: (service) => {
+      for (const queryKey of [composeComponentsKey(stackId), ["service", stackId], ["stack", stackId], ["services"], ["database-inventory"], ["db-settings", service.id]]) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
+      toast.success(t("Database moved to its own service"));
+      navigate(`/services/${service.id}?tab=db_health`);
+    },
+  });
+  return (
+    <Dialog open onClose={() => { if (!extraction.isPending) onClose(); }} title={t("Extract as a service")}>
+      <p className="mb-4 text-sm text-muted">
+        {t("The existing database keeps running on the same storage and networks. Future stack actions only manage the remaining Compose services.")}
+      </p>
+      {preview.isPending && <Skeleton className="h-24 w-full" />}
+      {preview.error && <Alert tone="error">{errorMessage(preview.error, t("Could not verify the extraction plan"))}</Alert>}
+      {preview.data && (
+        <form className="grid gap-4" onSubmit={(event) => {
+          event.preventDefault();
+          if (preview.data) extraction.mutate(preview.data.container_id);
+        }}>
+          <DefinitionList items={[
+            { label: t("Container"), value: preview.data.container_name, mono: true },
+            { label: t("Storage"), value: preview.data.storage_name, mono: true },
+            { label: t("Networks"), value: preview.data.network_names.join(", ") || "—", mono: true },
+          ]} />
+          <Field label={t("Service name")}>
+            <TextInput required value={name} maxLength={63} onChange={(event) => setName(event.target.value)} />
+          </Field>
+          {extraction.error && <Alert tone="error">{errorMessage(extraction.error, t("Could not extract the database"))}</Alert>}
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" disabled={preview.isFetching || extraction.isPending}>{t("Extract as a service")}</Button>
+            <Button variant="secondary" type="button" disabled={extraction.isPending} onClick={onClose}>{t("Cancel")}</Button>
+          </div>
+        </form>
+      )}
+    </Dialog>
   );
 }
 

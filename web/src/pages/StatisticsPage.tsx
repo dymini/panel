@@ -206,6 +206,9 @@ export function StatisticsPage() {
           <p className="mt-0.5 text-sm text-muted">
             {t("Traffic, resources, and operations across Dymini Panel.")}
           </p>
+          <Link className="mt-2 inline-block text-sm font-medium text-pine hover:underline" to="/projects/databases">
+            {t("Database statistics")}
+          </Link>
         </div>
         <LiveControlBar
           ranges={STATS_RANGES}

@@ -21,6 +21,26 @@ pub struct ContainerInfo {
     pub labels: std::collections::BTreeMap<String, String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComposeDatabaseMount {
+    /// No archive source for mounts such as tmpfs that cannot retain data.
+    pub source: Option<ArchiveSource>,
+    pub target: String,
+    pub writable: bool,
+}
+
+/// The resources of a running Compose database. The node does not return
+/// environment values, startup arguments, or arbitrary container labels.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComposeDatabaseRuntime {
+    pub name: String,
+    pub image: String,
+    pub mounts: Vec<ComposeDatabaseMount>,
+    pub network_names: Vec<String>,
+    pub resources: crate::DetachedComposeDatabase,
+    pub public_port: Option<u16>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LogStreamKind {
     Stdout,
@@ -257,6 +277,20 @@ pub trait NodeDriver: Send + Sync {
     async fn restart_container(&self, id: &str) -> Result<(), Error>;
     async fn remove_container(&self, id: &str, force: bool) -> Result<(), Error>;
     async fn container_running(&self, id: &str) -> Result<bool, Error>;
+    async fn compose_database_runtime(
+        &self,
+        _id: &str,
+        _project: &str,
+        _component: &str,
+        _port: u16,
+    ) -> Result<ComposeDatabaseRuntime, Error> {
+        Err(unsupported("compose_database_runtime"))
+    }
+    /// Redis accepts an initial password as a direct server argument. Return
+    /// only that argument, never the rest of the container startup command.
+    async fn redis_startup_password(&self, _id: &str) -> Result<Option<String>, Error> {
+        Ok(None)
+    }
     /// IPv4 address on the proxy network, when the driver can see it.
     async fn container_ipv4(&self, _id: &str) -> Result<Option<String>, Error> {
         Ok(None)

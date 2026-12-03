@@ -287,6 +287,12 @@ pub fn pg_overview_stats(row: &QueryResult) -> Vec<DbStat> {
         "count",
     );
     push(
+        "rollbacks",
+        "Transactions rolled back",
+        get("xact_rollback"),
+        "count",
+    );
+    push(
         "rollback_ratio",
         "Rollback ratio",
         ratio(rollback, commit + rollback),

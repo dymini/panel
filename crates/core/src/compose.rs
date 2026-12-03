@@ -20,6 +20,37 @@ pub enum ComposeAction {
     Pull,
     /// `down --volumes --remove-orphans`: removes containers and named volumes.
     Destroy,
+    // These have distinct wire names so older agents reject the operation
+    // instead of accidentally deleting an adopted database as an orphan.
+    UpKeepOrphans,
+    UpBuildKeepOrphans,
+    UpPullKeepOrphans,
+    DownKeepOrphans,
+    DestroyKeepOrphans,
+}
+
+impl ComposeAction {
+    pub fn keep_orphans(self) -> Self {
+        match self {
+            Self::Up => Self::UpKeepOrphans,
+            Self::UpBuild => Self::UpBuildKeepOrphans,
+            Self::UpPull => Self::UpPullKeepOrphans,
+            Self::Down => Self::DownKeepOrphans,
+            Self::Destroy => Self::DestroyKeepOrphans,
+            other => other,
+        }
+    }
+
+    pub fn keeps_orphans(self) -> bool {
+        matches!(
+            self,
+            Self::UpKeepOrphans
+                | Self::UpBuildKeepOrphans
+                | Self::UpPullKeepOrphans
+                | Self::DownKeepOrphans
+                | Self::DestroyKeepOrphans
+        )
+    }
 }
 
 /// Receives the output of a running command, a few lines at a time.
@@ -51,29 +82,37 @@ pub fn compose_args(
         "-f".to_owned(),
         file.to_owned(),
         match action {
-            ComposeAction::Up | ComposeAction::UpBuild | ComposeAction::UpPull => "up",
-            ComposeAction::Down | ComposeAction::Destroy => "down",
+            ComposeAction::Up
+            | ComposeAction::UpBuild
+            | ComposeAction::UpPull
+            | ComposeAction::UpKeepOrphans
+            | ComposeAction::UpBuildKeepOrphans
+            | ComposeAction::UpPullKeepOrphans => "up",
+            ComposeAction::Down
+            | ComposeAction::Destroy
+            | ComposeAction::DownKeepOrphans
+            | ComposeAction::DestroyKeepOrphans => "down",
             ComposeAction::Restart => "restart",
             ComposeAction::Pull => "pull",
         }
         .to_owned(),
     ];
     match action {
-        ComposeAction::Up => {
-            args.push("-d".to_owned());
-            args.push("--remove-orphans".to_owned());
+        ComposeAction::Up | ComposeAction::UpKeepOrphans => args.push("-d".into()),
+        ComposeAction::UpBuild | ComposeAction::UpBuildKeepOrphans => {
+            args.extend(["-d", "--build"].map(str::to_owned));
         }
-        ComposeAction::UpBuild => {
-            args.extend(["-d", "--build", "--remove-orphans"].map(str::to_owned));
+        ComposeAction::UpPull | ComposeAction::UpPullKeepOrphans => {
+            args.extend(["-d", "--pull", "always"].map(str::to_owned));
         }
-        ComposeAction::UpPull => {
-            args.extend(["-d", "--pull", "always", "--remove-orphans"].map(str::to_owned));
-        }
-        ComposeAction::Destroy => {
-            args.push("--volumes".to_owned());
-            args.push("--remove-orphans".to_owned());
-        }
+        ComposeAction::Destroy | ComposeAction::DestroyKeepOrphans => args.push("--volumes".into()),
         _ => {}
+    }
+    if matches!(
+        action,
+        ComposeAction::Up | ComposeAction::UpBuild | ComposeAction::UpPull | ComposeAction::Destroy
+    ) {
+        args.push("--remove-orphans".into());
     }
     Ok(args)
 }
@@ -185,6 +224,29 @@ mod tests {
             &pull[5..],
             ["up", "-d", "--pull", "always", "--remove-orphans"]
         );
+    }
+
+    #[test]
+    fn protected_compose_actions_never_remove_orphans() {
+        for action in [
+            ComposeAction::Up,
+            ComposeAction::UpBuild,
+            ComposeAction::UpPull,
+            ComposeAction::Down,
+            ComposeAction::Destroy,
+        ] {
+            let protected = action.keep_orphans();
+            assert!(protected.keeps_orphans());
+            let ordinary = compose_args("blog", "compose.yml", action).unwrap();
+            let expected: Vec<_> = ordinary
+                .into_iter()
+                .filter(|arg| arg != "--remove-orphans")
+                .collect();
+            assert_eq!(
+                compose_args("blog", "compose.yml", protected).unwrap(),
+                expected
+            );
+        }
     }
 
     fn login(server: &str) -> RegistryAuth {

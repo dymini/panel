@@ -689,9 +689,10 @@ async fn connect(
         )
     })?;
     let driver = driver_for(state, info.server_id).await?;
+    let port = info.adopted.then_some(i32::from(info.port));
     Ok(Console {
         info: info.into(),
-        compose_port: None,
+        compose_port: port,
         settings,
         driver,
         container,
@@ -704,25 +705,7 @@ pub(super) async fn verify_compose_login(
     login: ConsoleLogin,
     port: u16,
 ) -> Result<(), ApiError> {
-    let target = Console {
-        info: Connection {
-            engine: login.engine,
-            version: String::new(),
-            database: login.database.clone(),
-            username: login.username.clone(),
-            password: login.password.clone(),
-            root_password: None,
-        },
-        compose_port: Some(i32::from(port)),
-        settings: Settings {
-            agent_access: AgentAccess::Off,
-            max_rows: 1,
-            timeout_secs: 5,
-            updated_at: None,
-        },
-        driver,
-        container,
-    };
+    let target = compose_probe(driver, container, &login, port);
     let verified = match login.engine {
         Engine::Postgres => catalog(&target, &login, "SELECT 1 AS connected")
             .await
@@ -745,6 +728,121 @@ pub(super) async fn verify_compose_login(
         ));
     }
     Ok(())
+}
+
+fn compose_probe(
+    driver: Arc<dyn NodeDriver>,
+    container: String,
+    login: &ConsoleLogin,
+    port: u16,
+) -> Console {
+    Console {
+        info: Connection {
+            engine: login.engine,
+            version: String::new(),
+            database: login.database.clone(),
+            username: login.username.clone(),
+            password: login.password.clone(),
+            root_password: None,
+        },
+        compose_port: Some(i32::from(port)),
+        settings: Settings {
+            agent_access: AgentAccess::Off,
+            max_rows: 1,
+            timeout_secs: 5,
+            updated_at: None,
+        },
+        driver,
+        container,
+    }
+}
+
+pub(super) async fn inspect_compose_storage(
+    driver: Arc<dyn NodeDriver>,
+    container: String,
+    login: ConsoleLogin,
+    port: u16,
+) -> Result<(String, String), ApiError> {
+    let target = compose_probe(driver, container, &login, port);
+    let unavailable = || {
+        conflict(
+            "database_storage_unverified",
+            "Could not verify the database storage. Check that the saved login can inspect the server settings.",
+        )
+    };
+    let (directory, version) = match login.engine {
+        Engine::Postgres => {
+            let row = catalog(
+                &target, &login,
+                "SELECT current_setting('data_directory') AS directory, current_setting('server_version') AS version",
+            ).await.map_err(|_| unavailable())?;
+            (
+                row.get(0, "directory").ok_or_else(unavailable)?.to_owned(),
+                row.get(0, "version").ok_or_else(unavailable)?.to_owned(),
+            )
+        }
+        Engine::Redis => {
+            let call = |args: &[&str]| {
+                run(
+                    &target,
+                    console::redis_raw(&login.password, 0, args),
+                    5,
+                    false,
+                )
+            };
+            let (dir, info, saving) = tokio::join!(
+                call(&["CONFIG", "GET", "dir"]),
+                call(&["INFO"]),
+                call(&["CONFIG", "GET", "save"]),
+            );
+            let output = |result: Result<RunOutput, ApiError>| {
+                result
+                    .ok()
+                    .filter(|out| out.error.is_none() && !out.truncated)
+                    .map(|out| out.stdout)
+                    .ok_or_else(unavailable)
+            };
+            let dir = output(dir)?;
+            let dir = dir
+                .strip_prefix("dir\n")
+                .ok_or_else(unavailable)?
+                .trim_end_matches('\n');
+            let info = console::redis_info(&output(info)?);
+            let version = info
+                .get("redis_version")
+                .ok_or_else(unavailable)?
+                .to_owned();
+            let saving = output(saving)?;
+            let snapshots = saving
+                .strip_prefix("save\n")
+                .ok_or_else(unavailable)?
+                .trim();
+            if info.get("aof_enabled").is_none_or(|value| value != "1") && snapshots.is_empty() {
+                return Err(conflict(
+                    "redis_persistence_disabled",
+                    "Enable Redis snapshots or append-only persistence before extracting this database.",
+                ));
+            }
+            (dir.to_owned(), version)
+        }
+        _ => return Err(unavailable()),
+    };
+    if !directory.starts_with('/') || directory.contains(['\0', '\n', '\r']) {
+        return Err(unavailable());
+    }
+    let resolved = target
+        .driver
+        .exec(
+            &target.container,
+            vec!["readlink".into(), "-f".into(), directory],
+        )
+        .await
+        .map_err(|_| unavailable())?;
+    let path = resolved.output.strip_suffix('\n').ok_or_else(unavailable)?;
+    if resolved.exit_code != 0 || !path.starts_with('/') || path.contains(['\0', '\n', '\r']) {
+        return Err(unavailable());
+    }
+    Ok((path.to_owned(), version))
 }
 
 impl Console {

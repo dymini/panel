@@ -36,7 +36,10 @@ const GAUGES: &[(&str, &str)] = &[
 
 /// Rates: metric name and the counters summed for it.
 const RATES: &[(&str, &[&str])] = &[
-    ("db_ops_per_sec", &["commits", "queries", "commands"]),
+    (
+        "db_ops_per_sec",
+        &["commits", "rollbacks", "queries", "commands"],
+    ),
     ("db_reads_per_sec", &["rows_read", "selects"]),
     (
         "db_writes_per_sec",

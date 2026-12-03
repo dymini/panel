@@ -44,6 +44,8 @@ pub struct ComposeComponent {
     /// Suggested PostgreSQL username from the Compose service's environment.
     pub suggested_username: Option<String>,
     pub database: Option<ComposeDatabaseView>,
+    /// Independent database service created by extracting the component.
+    pub detached_service_id: Option<Uuid>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -161,6 +163,7 @@ async fn components(
                 suggested_database: hint.database.filter(|name| valid_login_name(name)),
                 suggested_username: hint.username.filter(|name| valid_login_name(name)),
                 database: databases.remove(&service.name),
+                detached_service_id: None,
                 name: service.name,
                 present: true,
                 image: service.image,
@@ -180,6 +183,30 @@ async fn components(
                 suggested_database: None,
                 suggested_username: None,
                 database: Some(database),
+                detached_service_id: None,
+            }),
+    );
+    let detached = sqlx::query_as::<_, (String, Uuid, Option<String>, Option<String>)>(
+        "SELECT x.component, s.id, s.spec->>'image', s.spec->>'engine'
+         FROM compose_database_extractions x JOIN services s ON s.id = x.database_id
+         WHERE x.stack_id = $1",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    components.extend(
+        detached
+            .into_iter()
+            .map(|(name, id, image, engine)| ComposeComponent {
+                name,
+                image,
+                present: false,
+                suggested_engine: engine,
+                suggested_database: None,
+                suggested_username: None,
+                database: None,
+                detached_service_id: Some(id),
             }),
     );
     components.sort_by(|a, b| a.name.cmp(&b.name));
@@ -248,6 +275,27 @@ async fn save(
         })
         .transpose()?;
     let empty = state.cipher.encrypt(b"").map_err(core_error)?;
+    let mut tx = state.pool.begin().await.map_err(ApiError::database)?;
+    sqlx::query("SELECT id FROM services WHERE id = $1 FOR UPDATE")
+        .bind(stack_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(ApiError::database)?
+        .ok_or_else(|| not_found("Compose stack not found."))?;
+    let detached = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM compose_database_extractions WHERE stack_id = $1 AND component = $2)",
+    )
+    .bind(stack_id)
+    .bind(&component)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(ApiError::database)?;
+    if detached {
+        return Err(conflict(
+            "already_extracted",
+            "This database has already been extracted.",
+        ));
+    }
     let saved = sqlx::query_as::<_, ComposeDatabase>(
         r#"
         INSERT INTO compose_databases
@@ -271,7 +319,7 @@ async fn save(
     .bind(encrypted)
     .bind(empty)
     .bind(automatic && auth.via_mcp)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(ApiError::database)?
     .ok_or_else(|| {
@@ -284,6 +332,7 @@ async fn save(
             },
         )
     })?;
+    tx.commit().await.map_err(ApiError::database)?;
     audit::record(
         &state.pool,
         Some(auth.id),
@@ -349,6 +398,17 @@ async fn apply_runtime_credentials(
     ) else {
         return Err(failed());
     };
+    let startup_password = if engine == Engine::Redis && password.is_empty() {
+        // Compose can substitute a stack variable directly into --requirepass
+        // without adding it to the process environment.
+        driver
+            .redis_startup_password(container)
+            .await
+            .unwrap_or_default()
+    } else {
+        None
+    };
+    let password = startup_password.as_deref().unwrap_or(password);
     if password.len() > 4096 {
         return Err(failed());
     }
