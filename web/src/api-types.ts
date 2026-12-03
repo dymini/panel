@@ -1423,6 +1423,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/databases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List standalone and connected Compose databases with recent health samples */
+        get: operations["get_v1_databases"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/docs": {
         parameters: {
             query?: never;
@@ -3980,11 +3997,29 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Connect or edit a Compose Postgres or Redis instance in the read-only database console (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections */
+        /** Connect or edit a Compose database instance (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections */
         put: operations["put_v1_services__id__stack_databases__component_"];
         post?: never;
         /** Disconnect a Compose database from the console (admin). The Compose service, container and data are left alone */
         delete: operations["delete_v1_services__id__stack_databases__component_"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}/stack/databases/{component}/extraction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview adopting a running Compose database into an independent database service (admin) */
+        get: operations["get_v1_services__id__stack_databases__component__extraction"];
+        put?: never;
+        /** Adopt the previewed database, keeping its running container, storage and console ID (admin) */
+        post: operations["post_v1_services__id__stack_databases__component__extraction"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -5368,6 +5403,11 @@ export interface components {
         };
         ComposeComponent: {
             database?: components["schemas"]["ComposeDatabaseView"] | null;
+            /**
+             * Format: uuid
+             * @description Independent database service created by extracting the component.
+             */
+            detached_service_id?: string | null;
             image?: string | null;
             name: string;
             /** @description Whether the service is still present in the Compose file. */
@@ -5378,6 +5418,20 @@ export interface components {
             suggested_engine?: string | null;
             /** @description Suggested PostgreSQL username from the Compose service's environment. */
             suggested_username?: string | null;
+        };
+        ComposeDatabaseExtraction: {
+            container_id: string;
+            container_name: string;
+            data_directory: string;
+            /** Format: uuid */
+            database_id: string;
+            engine: string;
+            image: string;
+            network_names: string[];
+            /** Format: int32 */
+            port: number;
+            storage_kind: string;
+            storage_name: string;
         };
         ComposeDatabaseView: {
             database: string;
@@ -5557,6 +5611,42 @@ export interface components {
             default_port: number;
             engine: string;
             versions: string[];
+        };
+        DatabaseInventoryEntry: {
+            /** Format: double */
+            cache_hit_ratio?: number | null;
+            /** Format: double */
+            connections?: number | null;
+            engine: string;
+            environment: string;
+            /**
+             * Format: uuid
+             * @description Console and metric history ID, for both standalone and attached databases.
+             */
+            id: string;
+            /** Format: double */
+            memory_bytes?: number | null;
+            name: string;
+            /** Format: double */
+            operations_per_second?: number | null;
+            project: string;
+            /**
+             * Format: date-time
+             * @description Latest database sample within the last two minutes.
+             */
+            sampled_at?: string | null;
+            server: string;
+            /** Format: double */
+            size_bytes?: number | null;
+            /** @description standalone, compose, or extracted. */
+            source: string;
+            stack?: string | null;
+            /**
+             * Format: uuid
+             * @description The source stack for a database still managed by Compose.
+             */
+            stack_id?: string | null;
+            status: string;
         };
         DbCancelRequest: {
             /** @description Close the whole session instead of cancelling its current statement. */
@@ -6116,6 +6206,12 @@ export interface components {
             service_id?: string | null;
             severity: string;
             title: string;
+        };
+        ExtractComposeDatabase: {
+            /** @description The running container ID returned by the preview. */
+            expected_container_id: string;
+            /** @description New service name in the stack's environment. */
+            name: string;
         };
         FactorInput: {
             email_code?: string | null;
@@ -7392,18 +7488,23 @@ export interface components {
             name: string;
         };
         SaveComposeDatabase: {
-            /** @description Required for Postgres. Redis uses the database index in console requests. */
+            /** @description Default database for SQL and MongoDB. Omit to use runtime discovery. */
             database?: string | null;
-            /** @description postgres or redis. To change the engine, disconnect first. */
+            /** @description postgres, mysql, mariadb, mongo, or redis. To change the engine, disconnect first. */
             engine: string;
             /** @description Omit to retain the saved password. An empty string selects passwordless authentication. */
             password?: string | null;
             /**
              * Format: int32
-             * @description TCP port inside the container. Defaults to 5432 or 6379.
+             * @description TCP port inside the container. Defaults to the engine's standard port.
              */
             port?: number | null;
-            /** @description PostgreSQL login or Redis ACL user. Redis defaults to the default user. */
+            /**
+             * @description Discover and test credentials from the running container's environment.
+             *     Explicit database and username fields override the environment defaults.
+             */
+            use_runtime_credentials?: boolean | null;
+            /** @description Database login. Redis defaults to the default ACL user. */
             username?: string | null;
         };
         SaveCredentials: {
@@ -10672,6 +10773,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DatabaseEngineView"][];
+                };
+            };
+        };
+    };
+    get_v1_databases: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List standalone and connected Compose databases with recent health samples */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseInventoryEntry"][];
                 };
             };
         };
@@ -14554,7 +14675,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Connect or edit a Compose Postgres or Redis instance in the read-only database console (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections */
+            /** @description Connect or edit a Compose database instance (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -14580,6 +14701,50 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    get_v1_services__id__stack_databases__component__extraction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Preview adopting a running Compose database into an independent database service (admin) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComposeDatabaseExtraction"];
+                };
+            };
+        };
+    };
+    post_v1_services__id__stack_databases__component__extraction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ExtractComposeDatabase"];
+            };
+        };
+        responses: {
+            /** @description Adopt the previewed database, keeping its running container, storage and console ID (admin) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceView"];
+                };
             };
         };
     };

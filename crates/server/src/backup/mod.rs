@@ -16,10 +16,10 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use dymini_panel_core::{
     dump_command, dump_extension, expired_ids, filter_databases, is_due,
-    mysql_list_databases_command, object_key, redis_bgsave_command, redis_persistence_command,
-    restore_command, retry_backoff_secs, validate_host_path, ArchiveSource, BackupPoint,
-    ByteStream, Compression, Consistency, Engine, Error, ExecSpec, KeyVars, NodeDriver,
-    RedisPersistence, RetentionSpec, ToolCommand, ToolOptions,
+    mysql_list_databases_command, object_key, redis_archive_command, redis_bgsave_command,
+    redis_persistence_command, restore_command, retry_backoff_secs, validate_host_path,
+    ArchiveSource, BackupPoint, ByteStream, Compression, Consistency, Engine, Error, ExecSpec,
+    KeyVars, NodeDriver, RedisPersistence, RetentionSpec, ToolCommand, ToolOptions,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -567,11 +567,15 @@ async fn prepare(
             }
             _ => None,
         };
-        if info.engine == Engine::Redis {
+        let command = if info.engine == Engine::Redis {
             redis_snapshot(driver, &container, &info, log).await?;
-        }
-        let command = dump_command(&info.credentials(), &job.tool_options, databases.as_deref())
-            .map_err(core_error)?;
+            redis_archive_command(info.data_directory.as_deref().unwrap_or("/data"))
+        } else {
+            info.configure_client(
+                dump_command(&info.credentials(), &job.tool_options, databases.as_deref())
+                    .map_err(core_error)?,
+            )
+        };
         log.line(format!("running {}", command.argv.join(" ")));
         let stream = driver
             .exec_read(&container, exec(command))
@@ -704,6 +708,7 @@ async fn redis_snapshot(
     log: &mut RunLog,
 ) -> Result<(), ApiError> {
     let read = |command: ToolCommand| async move {
+        let command = info.configure_client(command);
         let bytes = pipeline::collect(driver.exec_read(container, exec(command)).await?).await?;
         Ok::<String, Error>(String::from_utf8_lossy(&bytes).trim().to_owned())
     };
@@ -1432,27 +1437,27 @@ async fn restore_inner(
                 .await
                 .map_err(text)?;
             if info.engine == Engine::Redis {
+                if info.adopted && !info.storage_is_data_root {
+                    return Err(
+                        "Restore requires a mount directly at the Redis data directory.".into(),
+                    );
+                }
                 driver
                     .stop_container(&container, 30)
                     .await
                     .map_err(|error| error.to_string())?;
                 log.line("redis stopped; replacing dump.rdb and appendonlydir");
-                let written = driver
-                    .archive_write(
-                        &ArchiveSource::Volume {
-                            name: info.volume.clone(),
-                        },
-                        stream,
-                    )
-                    .await;
+                let written = driver.archive_write(&info.storage, stream).await;
                 let started = driver.start_container(&container).await;
                 written.map_err(|error| error.to_string())?;
                 started.map_err(|error| error.to_string())?;
                 log.line("redis started");
                 return Ok(());
             }
-            let command = restore_command(&info.credentials(), source.meta.dump_all)
-                .map_err(|error| error.to_string())?;
+            let command = info.configure_client(
+                restore_command(&info.credentials(), source.meta.dump_all)
+                    .map_err(|error| error.to_string())?,
+            );
             log.line(format!("running {}", command.argv.join(" ")));
             let output = driver
                 .exec_write(&container, exec(command), stream)

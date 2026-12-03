@@ -361,21 +361,29 @@ pub fn dump_command(
             argv = mongo_password_wrapper(argv);
         }
         Engine::Redis => {
-            argv.extend([
-                "tar".into(),
-                "-C".into(),
-                "/data".into(),
-                "-cf".into(),
-                "-".into(),
-                "--ignore-failed-read".into(),
-                "dump.rdb".into(),
-                "appendonlydir".into(),
-            ]);
-            return Ok(ToolCommand { argv, env });
+            return Ok(redis_archive_command("/data"));
         }
     }
     argv.extend(options.extra_args.iter().cloned());
     Ok(ToolCommand { argv, env })
+}
+
+pub fn redis_archive_command(directory: &str) -> ToolCommand {
+    ToolCommand {
+        argv: [
+            "tar",
+            "-C",
+            directory,
+            "-cf",
+            "-",
+            "--ignore-failed-read",
+            "dump.rdb",
+            "appendonlydir",
+        ]
+        .map(str::to_owned)
+        .into(),
+        env: Vec::new(),
+    }
 }
 
 /// mongodump has no password environment variable. `sh -c` with a constant

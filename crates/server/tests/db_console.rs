@@ -7,6 +7,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
+use dymini_panel_core::NodeDriver;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1042,7 +1043,7 @@ services:
   database:
     image: postgres:16
     environment:
-      POSTGRES_PASSWORD: compose-test-password
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-compose-test-password}
       POSTGRES_DB: console_app
       POSTGRES_USER: console_owner
     command: ["postgres", "-p", "5440"]
@@ -1050,7 +1051,9 @@ services:
       - postgres-data:/var/lib/postgresql/data
   cache:
     image: redis:7.4
-    command: ["redis-server", "--port", "6380"]
+    environment:
+      REDIS_PASSWORD: ${CACHE_PASSWORD:-compose-test-cache}
+    command: ["sh", "-c", 'exec redis-server --port 6380 --requirepass "$$REDIS_PASSWORD"']
   worker:
     image: example.invalid/team/worker:latest
     profiles: ["worker"]
@@ -1059,6 +1062,10 @@ volumes:
 "#;
 
 async fn create_database_stack(client: &Client, kind: &str) -> String {
+    create_stack_with_databases(client, kind, COMPOSE_DATABASES).await
+}
+
+async fn create_stack_with_databases(client: &Client, kind: &str, compose: &str) -> String {
     let (server, environment) = client.environment(kind).await;
     client
         .ok(
@@ -1066,7 +1073,7 @@ async fn create_database_stack(client: &Client, kind: &str) -> String {
             &format!("/api/v1/environments/{environment}/stacks"),
             Some(json!({
                 "name": "website", "server_id": server, "source": "inline",
-                "compose_yaml": COMPOSE_DATABASES
+                "compose_yaml": compose
             })),
         )
         .await["service"]["id"]
@@ -1109,6 +1116,11 @@ async fn compose_database_registration_and_access(pool: PgPool) {
     assert!(saved.get("password").is_none());
     assert_eq!(saved["port"], 5440);
     let id = saved["id"].as_str().unwrap();
+    let inventory_rows = client.ok("GET", "/api/v1/databases", None).await;
+    assert_eq!(inventory_rows[0]["id"], id);
+    assert_eq!(inventory_rows[0]["source"], "compose");
+    assert_eq!(inventory_rows[0]["sampled_at"], Value::Null);
+    assert!(inventory_rows[0].get("password").is_none());
     let db = format!("/api/v1/services/{id}/db");
     let settings = format!("{db}/settings");
     assert_eq!(
@@ -1256,6 +1268,29 @@ async fn compose_action(client: &Client, stack: &str, action: &str) {
     }
 }
 
+async fn connect_using_environment(
+    client: &Client,
+    stack: &str,
+    component: &str,
+    request: Value,
+) -> Value {
+    let path = format!("/api/v1/services/{stack}/stack/databases/{component}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let response = client.call("PUT", &path, Some(request.clone())).await;
+        if response.status.is_success() {
+            assert!(response.body.get("password").is_none());
+            return response.body;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{component} did not accept container credentials: {}",
+            response.body
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn compose_databases_run_read_only_and_survive_redeploy(pool: PgPool) {
     if std::env::var("DYMINI_PANEL_DOCKER_TESTS").as_deref() != Ok("1") {
@@ -1266,28 +1301,33 @@ async fn compose_databases_run_read_only_and_survive_redeploy(pool: PgPool) {
     let client = Client::owner(dymini_panel_server::router(state.clone())).await;
     let stack = create_database_stack(&client, "local").await;
     let run = std::panic::AssertUnwindSafe(async {
-        let pg = client
-            .ok(
-                "PUT",
-                &format!("/api/v1/services/{stack}/stack/databases/database"),
-                Some(json!({
-                    "engine": "postgres", "database": "postgres", "username": "console_owner",
-                    "port": 5440, "password": "compose-test-password"
-                })),
-            )
-            .await;
-        let redis = client
-            .ok(
-                "PUT",
-                &format!("/api/v1/services/{stack}/stack/databases/cache"),
-                Some(json!({
-                    "engine": "redis", "port": 6380
-                })),
-            )
-            .await;
+        for (key, value) in [
+            ("DB_PASSWORD", "postgres-password with spaces"),
+            ("CACHE_PASSWORD", "redis-password with spaces"),
+        ] {
+            client
+                .ok(
+                    "PUT",
+                    &format!("/api/v1/services/{stack}/env"),
+                    Some(json!({"key":key,"value":value,"is_build_secret":false})),
+                )
+                .await;
+        }
+        compose_action(&client, &stack, "up").await;
+        let pg = connect_using_environment(
+            &client, &stack, "database",
+            json!({"engine":"postgres","database":"postgres","port":5440,"use_runtime_credentials":true}),
+        ).await;
+        assert_eq!(pg["username"], "console_owner");
+        let redis = connect_using_environment(
+            &client,
+            &stack,
+            "cache",
+            json!({"engine":"redis","port":6380,"use_runtime_credentials":true}),
+        )
+        .await;
         let pg = pg["id"].as_str().unwrap();
         let redis = redis["id"].as_str().unwrap();
-        compose_action(&client, &stack, "up").await;
         assert_eq!(wait_ready(&client, pg).await["engine"], "postgres");
         assert_eq!(wait_ready(&client, redis).await["engine"], "redis");
         dymini_panel_server::start_monitoring(&state);
@@ -1410,4 +1450,399 @@ async fn compose_databases_run_read_only_and_survive_redeploy(pool: PgPool) {
         std::panic::resume_unwind(panic);
     }
     assert!(cleanup.status.is_success(), "{}", cleanup.body);
+}
+
+const EXTRACTION_STACK: &str = r#"
+services:
+  app:
+    image: redis:7.4
+    command: ["sleep", "infinity"]
+    depends_on: [database, cache]
+    environment:
+      REDISCLI_AUTH: ${CACHE_PASSWORD:-isolated-redis-password}
+  database:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: isolated-postgres-password
+      POSTGRES_DB: app
+      POSTGRES_USER: app
+    command: ["postgres", "-p", "5440"]
+    volumes:
+      - db-data:/var/lib/postgresql/data
+  cache:
+    image: redis:7.4
+    command: ["redis-server", "--port", "6380", "--appendonly", "yes", "--requirepass", "${CACHE_PASSWORD:-isolated-redis-password}"]
+    volumes:
+      - cache-data:/data
+volumes:
+  db-data:
+  cache-data:
+"#;
+
+#[sqlx::test(migrations = "./migrations")]
+async fn compose_database_extraction_preserves_live_data_and_stack_networks(pool: PgPool) {
+    if std::env::var("DYMINI_PANEL_DOCKER_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    let state = state(pool);
+    let client = Client::owner(dymini_panel_server::router(state.clone())).await;
+    let stack = create_stack_with_databases(&client, "local", EXTRACTION_STACK).await;
+    let stack_path = format!("/api/v1/services/{stack}/stack");
+    client
+        .ok(
+            "PUT",
+            &format!("/api/v1/services/{stack}/env"),
+            Some(json!({"key":"COMPOSE_REMOVE_ORPHANS","value":"true","is_build_secret":false})),
+        )
+        .await;
+    compose_action(&client, &stack, "up").await;
+    let spec = client.ok("GET", &stack_path, None).await;
+    let project = spec["project"].as_str().unwrap();
+    let app_container = format!("{project}-app-1");
+    let run = std::panic::AssertUnwindSafe(async {
+        let pg = connect_using_environment(
+            &client,
+            &stack,
+            "database",
+            json!({"engine":"postgres","port":5440,"use_runtime_credentials":true}),
+        )
+        .await;
+        let redis = connect_using_environment(
+            &client,
+            &stack,
+            "cache",
+            json!({"engine":"redis","port":6380,"use_runtime_credentials":true}),
+        )
+        .await;
+        let cache_seed = state
+            .local_driver
+            .exec(
+                &app_container,
+                [
+                    "redis-cli",
+                    "-h",
+                    "cache",
+                    "-p",
+                    "6380",
+                    "SET",
+                    "migration-check",
+                    "retained",
+                ]
+                .map(str::to_owned)
+                .into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cache_seed.output.trim(), "OK");
+        let full = client.agent("full").await;
+        let mut plans = Vec::new();
+        for (component, connected) in [("database", &pg), ("cache", &redis)] {
+            let route = format!("{stack_path}/databases/{component}/extraction");
+            let plan = client.ok("GET", &route, None).await;
+            assert_eq!(plan["database_id"], connected["id"]);
+            assert_eq!(plan["storage_kind"], "volume");
+            assert!(plan["network_names"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|name| name == &format!("{project}_default")));
+            let current = plan["container_id"].as_str().unwrap();
+            let database = connected["id"].as_str().unwrap();
+            assert!(state.local_driver.container_running(current).await.unwrap());
+            let stale = client.call("POST", &route,
+                Some(json!({"name": format!("standalone-{component}"), "expected_container_id": "stale"}))).await;
+            assert_eq!(code(&stale), "database_container_changed");
+            let request = json!({"name": format!("standalone-{component}"), "expected_container_id": current});
+            let extracted =
+                if component == "cache" {
+                    let result = as_agent(
+                    &client.app, &full, "POST", "/mcp", Some(json!({
+                        "jsonrpc":"2.0", "id":1, "method":"tools/call",
+                        "params":{
+                            "name":"post_v1_services__id__stack_databases__component__extraction",
+                            "arguments":{"path":{"id":stack,"component":component},"body":request}
+                        }
+                    })),
+                ).await;
+                    let content = result.body["result"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap();
+                    assert!(
+                        content.starts_with("HTTP 200") && content.contains(database),
+                        "{content}"
+                    );
+                    client
+                        .ok("GET", &format!("/api/v1/services/{database}"), None)
+                        .await
+                } else {
+                    client.ok("POST", &route, Some(request.clone())).await
+                };
+            assert_eq!(extracted["id"], connected["id"]);
+            let recorded: String =
+                sqlx::query_scalar("SELECT current_container_id FROM services WHERE id = $1")
+                    .bind(uuid::Uuid::parse_str(database).unwrap())
+                    .fetch_one(&state.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(recorded, current);
+            assert_eq!(extracted["kind"], "database");
+            let retried = client.ok("POST", &route, Some(request)).await;
+            assert_eq!(retried["id"], extracted["id"]);
+            let settings = client
+                .ok(
+                    "GET",
+                    &format!("/api/v1/services/{database}/db/settings"),
+                    None,
+                )
+                .await;
+            assert_eq!(settings["agent_access"], "off");
+            plans.push(plan);
+        }
+        let pg_id = pg["id"].as_str().unwrap();
+        let redis_id = redis["id"].as_str().unwrap();
+        let inventory = client.ok("GET", "/api/v1/databases", None).await;
+        assert_eq!(inventory.as_array().unwrap().len(), 2);
+        assert!(inventory
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["source"] == "extracted"));
+        let source = client.ok("GET", &stack_path, None).await;
+        assert_eq!(source["services"].as_array().unwrap().len(), 1);
+        assert!(!source["compose_yaml"]
+            .as_str()
+            .unwrap()
+            .contains("depends_on:"));
+        compose_action(&client, &stack, "up").await;
+        let after_deploy = state
+            .local_driver
+            .exec(
+                &app_container,
+                [
+                    "redis-cli",
+                    "-h",
+                    "cache",
+                    "-p",
+                    "6380",
+                    "GET",
+                    "migration-check",
+                ]
+                .map(str::to_owned)
+                .into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(after_deploy.output.trim(), "retained");
+        let ready = client
+            .ok(
+                "GET",
+                &format!("/api/v1/services/{pg_id}/db/overview"),
+                None,
+            )
+            .await;
+        assert_eq!(ready["engine"], "postgres");
+        client.ok("POST", &format!("/api/v1/services/{pg_id}/db/execute"),
+            Some(json!({"sql":"CREATE TABLE extraction_check (value text); INSERT INTO extraction_check VALUES ('retained')"}))).await;
+        client
+            .ok("DELETE", &format!("{stack_path}?volumes=true"), None)
+            .await;
+        for plan in &plans {
+            assert!(state
+                .local_driver
+                .container_running(plan["container_id"].as_str().unwrap())
+                .await
+                .unwrap());
+        }
+        let pg_data = client
+            .ok(
+                "POST",
+                &format!("/api/v1/services/{pg_id}/db/query"),
+                Some(json!({"sql":"SELECT value FROM extraction_check"})),
+            )
+            .await;
+        assert_eq!(pg_data["result"]["rows"], json!([["retained"]]));
+        let redis_data = client
+            .ok(
+                "POST",
+                &format!("/api/v1/services/{redis_id}/db/redis/query"),
+                Some(json!({"command":"GET migration-check"})),
+            )
+            .await;
+        assert_eq!(redis_data["reply"], "retained");
+        for id in [pg_id, redis_id] {
+            client
+                .ok("DELETE", &format!("/api/v1/services/{id}/database"), None)
+                .await;
+        }
+    });
+    let outcome = futures_util::FutureExt::catch_unwind(run).await;
+    // Compose resources are intentionally left by a successful extraction.
+    // Clean up only this test's randomly named resources.
+    for component in ["app", "cache", "database"] {
+        let _ = state
+            .local_driver
+            .remove_container(&format!("{project}-{component}-1"), true)
+            .await;
+    }
+    for volume in ["db-data", "cache-data"] {
+        let _ = state
+            .local_driver
+            .remove_volume(&format!("{project}_{volume}"))
+            .await;
+    }
+    let _ = tokio::process::Command::new("docker")
+        .args(["network", "rm", &format!("{project}_default")])
+        .output()
+        .await;
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+const OTHER_DATABASE_ENGINES: &str = r#"
+services:
+  app:
+    image: redis:7.4
+    command: ["sleep", "infinity"]
+  mysql:
+    image: mysql:8.4
+    command: ["mysqld", "--port=4406"]
+    environment:
+      MYSQL_DATABASE: app
+      MYSQL_USER: app
+      MYSQL_PASSWORD: isolated-mysql-app-password
+      MYSQL_ROOT_PASSWORD: isolated-mysql-root-password
+    volumes:
+      - mysql-data:/var/lib/mysql
+  mariadb:
+    image: mariadb:11.4
+    command: ["mariadbd", "--port=4407"]
+    environment:
+      MARIADB_DATABASE: app
+      MARIADB_USER: app
+      MARIADB_PASSWORD: isolated-mariadb-app-password
+      MARIADB_ROOT_PASSWORD: isolated-mariadb-root-password
+    volumes:
+      - mariadb-data:/var/lib/mysql
+  mongo:
+    image: mongo:8
+    command: ["mongod", "--port", "47017"]
+    environment:
+      MONGO_INITDB_DATABASE: app
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: isolated-mongo-root-password
+    volumes:
+      - mongo-data:/data/db
+volumes:
+  mysql-data:
+  mariadb-data:
+  mongo-data:
+"#;
+
+#[sqlx::test(migrations = "./migrations")]
+async fn compose_database_extraction_for_mysql_mariadb_and_mongo(pool: PgPool) {
+    if std::env::var("DYMINI_PANEL_DOCKER_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    let state = state(pool);
+    let client = Client::owner(dymini_panel_server::router(state.clone())).await;
+    let stack = create_stack_with_databases(&client, "local", OTHER_DATABASE_ENGINES).await;
+    let stack_path = format!("/api/v1/services/{stack}/stack");
+    compose_action(&client, &stack, "up").await;
+    let spec = client.ok("GET", &stack_path, None).await;
+    let project = spec["project"].as_str().unwrap();
+    let run = std::panic::AssertUnwindSafe(async {
+        for (engine, port) in [("mysql", 4406), ("mariadb", 4407), ("mongo", 47017)] {
+            let saved = connect_using_environment(
+                &client,
+                &stack,
+                engine,
+                json!({"engine":engine,"port":port,"use_runtime_credentials":true}),
+            )
+            .await;
+            let id = saved["id"].as_str().unwrap();
+            assert_eq!(saved["database"], "app");
+            assert_eq!(
+                saved["username"],
+                if engine == "mongo" { "admin" } else { "app" }
+            );
+            let before = wait_ready(&client, id).await;
+            assert_eq!(before["engine"], engine);
+            assert!(
+                before["stats"]
+                    .as_array()
+                    .is_some_and(|stats| !stats.is_empty()),
+                "{before}"
+            );
+            let route = format!("{stack_path}/databases/{engine}/extraction");
+            let plan = client.ok("GET", &route, None).await;
+            let container = plan["container_id"].as_str().unwrap();
+            let extracted = client
+                .ok(
+                    "POST",
+                    &route,
+                    Some(json!({
+                        "expected_container_id": container, "name": format!("managed-{engine}")
+                    })),
+                )
+                .await;
+            assert_eq!(extracted["id"], saved["id"]);
+            assert_eq!(extracted["spec"]["port"], port);
+            assert!(state
+                .local_driver
+                .container_running(container)
+                .await
+                .unwrap());
+            let overview = client
+                .ok("GET", &format!("/api/v1/services/{id}/db/overview"), None)
+                .await;
+            assert_eq!(overview["server_version"], before["server_version"]);
+            if engine != "mongo" {
+                let response = client
+                    .ok(
+                        "POST",
+                        &format!("/api/v1/services/{id}/db/query"),
+                        Some(json!({"sql":"SELECT DATABASE() AS database_name"})),
+                    )
+                    .await;
+                assert_eq!(response["result"]["rows"], json!([["app"]]));
+            }
+        }
+        client
+            .ok("DELETE", &format!("{stack_path}?volumes=true"), None)
+            .await;
+        let rows = client.ok("GET", "/api/v1/databases", None).await;
+        assert_eq!(rows.as_array().unwrap().len(), 3);
+        for row in rows.as_array().unwrap() {
+            let id = row["id"].as_str().unwrap();
+            assert_eq!(row["source"], "extracted");
+            let ready = client
+                .ok("GET", &format!("/api/v1/services/{id}/db/overview"), None)
+                .await;
+            assert_eq!(ready["engine"], row["engine"]);
+            client
+                .ok("DELETE", &format!("/api/v1/services/{id}/database"), None)
+                .await;
+        }
+    });
+    let outcome = futures_util::FutureExt::catch_unwind(run).await;
+    for component in ["app", "mysql", "mariadb", "mongo"] {
+        let _ = state
+            .local_driver
+            .remove_container(&format!("{project}-{component}-1"), true)
+            .await;
+    }
+    for volume in ["mysql-data", "mariadb-data", "mongo-data"] {
+        let _ = state
+            .local_driver
+            .remove_volume(&format!("{project}_{volume}"))
+            .await;
+    }
+    let _ = tokio::process::Command::new("docker")
+        .args(["network", "rm", &format!("{project}_default")])
+        .output()
+        .await;
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
 }

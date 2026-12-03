@@ -15,9 +15,10 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use dymini_panel_core::{
     ArchiveSource, ByteStream, CachePurge, CachePurgeResult, CacheStats, ComposeAction,
-    ComposeOptions, ContainerInfo, ContainerSpec, ContainerStats, DockerInfo, Error, ExecOutput,
-    ExecSpec, HealthState, HostStats, LogLine, LogLineStream, LogSink, NodeDriver, RegistryAuth,
-    ReplaceContainer, ReplaceReport, TerminalInput, TerminalInputStream,
+    ComposeDatabaseRuntime, ComposeOptions, ContainerInfo, ContainerSpec, ContainerStats,
+    DockerInfo, Error, ExecOutput, ExecSpec, HealthState, HostStats, LogLine, LogLineStream,
+    LogSink, NodeDriver, RegistryAuth, ReplaceContainer, ReplaceReport, TerminalInput,
+    TerminalInputStream,
 };
 use dymini_panel_node::ops::{self, Request};
 use dymini_panel_proto::agent::{server_message, Command, CommandResult, Frame, ServerMessage};
@@ -406,6 +407,29 @@ impl NodeDriver for RemoteHandle {
     async fn container_running(&self, id: &str) -> Result<bool, Error> {
         self.0
             .call(Request::ContainerRunning { id: id.into() })
+            .await
+    }
+
+    async fn compose_database_runtime(
+        &self,
+        id: &str,
+        project: &str,
+        component: &str,
+        port: u16,
+    ) -> Result<ComposeDatabaseRuntime, Error> {
+        self.0
+            .call(Request::ComposeDatabaseRuntime {
+                id: id.into(),
+                project: project.into(),
+                component: component.into(),
+                port,
+            })
+            .await
+    }
+
+    async fn redis_startup_password(&self, id: &str) -> Result<Option<String>, Error> {
+        self.0
+            .call(Request::RedisStartupPassword { id: id.into() })
             .await
     }
 

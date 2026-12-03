@@ -61,6 +61,9 @@ const StatisticsPage = lazy(() =>
 const ProjectsPage = lazy(() =>
   import("./pages/ProjectsPage").then((m) => ({ default: m.ProjectsPage })),
 );
+const DatabaseInventoryPage = lazy(() =>
+  import("./pages/DatabaseInventoryPage").then((m) => ({ default: m.DatabaseInventoryPage })),
+);
 const RegistriesPage = lazy(() =>
   import("./pages/RegistriesPage").then((m) => ({ default: m.RegistriesPage })),
 );
@@ -164,6 +167,7 @@ function AppRoutes() {
 
         {/* Projects */}
         <Route path="projects" element={<ProjectsPage />} />
+        <Route path="projects/databases" element={<DatabaseInventoryPage />} />
         <Route path="projects/templates" element={<TemplatesPage />} />
         <Route path="projects/plugins" element={<PluginsPage />} />
         <Route path="services/:id" element={<ServicePage />} />

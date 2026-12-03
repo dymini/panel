@@ -36,17 +36,20 @@ export function ComposeDatabaseLink({
 }) {
   const t = useT();
   const { user } = useAuth();
-  if (!component.database && user?.role !== "admin") return null;
+  if (!component.database && !component.detached_service_id && user?.role !== "admin") return null;
+  const connected = Boolean(component.database || component.detached_service_id);
   return (
     <Link
-      to={composeDatabasePath(stackId, component.name)}
+      to={component.detached_service_id
+        ? `/services/${component.detached_service_id}?tab=db_health`
+        : composeDatabasePath(stackId, component.name)}
       className={buttonClass({ variant: "secondary", size: "sm" })}
       aria-label={t(
-        component.database ? "Open database for {name}" : "Connect database for {name}",
+        connected ? "Open database for {name}" : "Connect database for {name}",
         { name: component.name },
       )}
     >
-      {component.database
+      {connected
         ? t("Open Database")
         : component.suggested_engine
           ? t("Connect database")
@@ -94,7 +97,12 @@ export function ProjectComposeComponents({ stackId }: { stackId: string }) {
                       {component.database || component.suggested_engine ? (
                         <Badge value={component.database?.engine ?? component.suggested_engine ?? ""} tone="outline" />
                       ) : null}
-                      {!component.present && <Badge value={t("Removed from Compose")} tone="warning" />}
+                      {!component.present && (
+                        <Badge
+                          value={component.detached_service_id ? t("Standalone database") : t("Removed from Compose")}
+                          tone={component.detached_service_id ? "outline" : "warning"}
+                        />
+                      )}
                     </div>
                     {component.image && <p className="break-all font-mono text-xs text-muted">{component.image}</p>}
                   </div>

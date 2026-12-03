@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "../api";
 import { useAuth } from "../auth";
@@ -11,11 +11,13 @@ import {
 } from "../components/compose-databases";
 import { DatabaseConsole, type DatabaseView } from "../components/database-console";
 import {
-  Alert, Button, Card, Dialog, Empty, Field, PageHeader, Segmented, Select, Skeleton, TextInput,
+  Alert, Button, Card, DefinitionList, Dialog, Empty, Field, PageHeader, Segmented, Select, Skeleton, TextInput,
 } from "../components/ui";
 import { errorMessage } from "../format";
 import { useT } from "../i18n";
 import type { Schemas } from "../types";
+
+const ENGINE_PORTS: Record<string, number> = { postgres: 5432, mysql: 3306, mariadb: 3306, mongo: 27017, redis: 6379 };
 
 export function ComposeDatabasePage() {
   const { id = "" } = useParams();
@@ -32,6 +34,7 @@ export function ComposeDatabasePage() {
   const database = selected?.database;
   const [editing, setEditing] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [extracting, setExtracting] = useState(false);
   const canConfigure = user?.role === "admin";
   const present = selected?.present;
   const views: [DatabaseView, string][] = [
@@ -43,6 +46,7 @@ export function ComposeDatabasePage() {
     ["db_access", t("Agent access")],
   ];
   const view = views.find(([key]) => key === params.get("tab"))?.[0] ?? "db_health";
+  const availableViews = database?.engine === "mongo" ? views.filter(([key]) => key === "db_health") : views;
   const stackName = stack.data?.name ?? t("Compose stack");
   return (
     <div className="grid gap-5">
@@ -51,10 +55,15 @@ export function ComposeDatabasePage() {
       </Link>
       <PageHeader
         title={component}
-        description={database ? t("Read-only database console") : selected?.image}
+        description={database?.engine === "mongo" ? t("Database connection") : database ? t("Read-only database console") : selected?.image}
         actions={
           database && canConfigure && (
             <>
+              {present && (
+                <Button variant="secondary" onClick={() => setExtracting(true)}>
+                  {t("Extract as a service")}
+                </Button>
+              )}
               <Button variant="secondary" disabled={present === false} onClick={() => setEditing(true)}>
                 {t("Edit connection")}
               </Button>
@@ -71,10 +80,16 @@ export function ComposeDatabasePage() {
         <Alert tone="error">{errorMessage(inventory.error, t("Could not load Compose services"))}</Alert>
       ) : !selected ? (
         <Empty title={t("Compose service not found")} />
+      ) : selected.detached_service_id ? (
+        <Card title={t("Database moved to its own service")}>
+          <Link className="text-sm font-medium text-pine hover:underline" to={`/services/${selected.detached_service_id}?tab=${view}`}>
+            {t("Open Database")}
+          </Link>
+        </Card>
       ) : database ? (
         <>
           {present === false && <Alert tone="warning">{t("This service is missing from the Compose file.")}</Alert>}
-          <div className="max-w-full overflow-x-auto">
+          {availableViews.length > 1 && <div className="max-w-full overflow-x-auto">
             <Segmented
               label={t("Database")}
               value={view}
@@ -83,13 +98,13 @@ export function ComposeDatabasePage() {
                 next.set("tab", value);
                 return next;
               })}
-              options={views}
+              options={availableViews}
             />
-          </div>
+          </div>}
           <DatabaseConsole
             key={database.id}
             service={{ id: database.id, spec: { engine: database.engine, database: database.database }, readOnly: true }}
-            view={view}
+            view={availableViews.length === 1 ? "db_health" : view}
           />
         </>
       ) : canConfigure ? (
@@ -107,7 +122,72 @@ export function ComposeDatabasePage() {
       {disconnecting && selected && database && (
         <DisconnectDialog stackId={id} component={selected} onClose={() => setDisconnecting(false)} />
       )}
+      {extracting && selected && database && (
+        <ExtractionDialog stackId={id} component={selected} onClose={() => setExtracting(false)} />
+      )}
     </div>
+  );
+}
+
+function ExtractionDialog({
+  stackId, component, onClose,
+}: {
+  stackId: string;
+  component: ComposeComponent;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const path = `${connectionPath(stackId, component.name)}/extraction`;
+  const [name, setName] = useState(component.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 63));
+  const preview = useQuery({
+    queryKey: ["compose-database-extraction", stackId, component.name],
+    queryFn: () => api<Schemas["ComposeDatabaseExtraction"]>(path),
+    retry: false,
+    staleTime: 0,
+  });
+  const extraction = useMutation({
+    mutationFn: (containerId: string) => api<Schemas["ServiceView"]>(path, {
+      method: "POST",
+      body: JSON.stringify({ name, expected_container_id: containerId }),
+    }),
+    onSuccess: (service) => {
+      for (const queryKey of [composeComponentsKey(stackId), ["service", stackId], ["stack", stackId], ["services"], ["database-inventory"], ["db-settings", service.id]]) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
+      toast.success(t("Database moved to its own service"));
+      navigate(`/services/${service.id}?tab=db_health`);
+    },
+  });
+  return (
+    <Dialog open onClose={() => { if (!extraction.isPending) onClose(); }} title={t("Extract as a service")}>
+      <p className="mb-4 text-sm text-muted">
+        {t("The existing database keeps running on the same storage and networks. Future stack actions only manage the remaining Compose services.")}
+      </p>
+      {preview.isPending && <Skeleton className="h-24 w-full" />}
+      {preview.error && <Alert tone="error">{errorMessage(preview.error, t("Could not verify the extraction plan"))}</Alert>}
+      {preview.data && (
+        <form className="grid gap-4" onSubmit={(event) => {
+          event.preventDefault();
+          if (preview.data) extraction.mutate(preview.data.container_id);
+        }}>
+          <DefinitionList items={[
+            { label: t("Container"), value: preview.data.container_name, mono: true },
+            { label: t("Storage"), value: preview.data.storage_name, mono: true },
+            { label: t("Networks"), value: preview.data.network_names.join(", ") || "—", mono: true },
+          ]} />
+          <Field label={t("Service name")}>
+            <TextInput required value={name} maxLength={63} onChange={(event) => setName(event.target.value)} />
+          </Field>
+          {extraction.error && <Alert tone="error">{errorMessage(extraction.error, t("Could not extract the database"))}</Alert>}
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" disabled={preview.isFetching || extraction.isPending}>{t("Extract as a service")}</Button>
+            <Button variant="secondary" type="button" disabled={extraction.isPending} onClick={onClose}>{t("Cancel")}</Button>
+          </div>
+        </form>
+      )}
+    </Dialog>
   );
 }
 
@@ -126,21 +206,24 @@ function ConnectionForm({
   const queryClient = useQueryClient();
   const saved = component.database;
   const [engine, setEngine] = useState(saved?.engine ?? component.suggested_engine ?? "postgres");
-  const postgresUser = component.suggested_username ?? "postgres";
-  const [name, setName] = useState(saved?.database ?? component.suggested_database ?? postgresUser);
-  const [username, setUsername] = useState(saved?.username ?? (engine === "postgres" ? postgresUser : ""));
+  const defaultUser = engine === "postgres" ? component.suggested_username ?? "postgres" : engine === "redis" ? "" : "root";
+  const defaultDatabase = engine === "postgres" ? component.suggested_database ?? defaultUser : engine === "mongo" ? "admin" : "mysql";
+  const [name, setName] = useState(saved?.database ?? "");
+  const [username, setUsername] = useState(saved?.username ?? "");
   const [port, setPort] = useState(saved ? String(saved.port) : "");
+  const [useRuntimeCredentials, setUseRuntimeCredentials] = useState(!saved);
   const [password, setPassword] = useState("");
   const [clearPassword, setClearPassword] = useState(false);
-  const defaultPort = engine === "postgres" ? 5432 : 6379;
+  const defaultPort = ENGINE_PORTS[engine] ?? 5432;
   const save = useMutation({
     mutationFn: () => {
       const body: Schemas["SaveComposeDatabase"] = {
         engine,
-        database: engine === "postgres" ? name : undefined,
-        username,
+        database: engine !== "redis" ? name || (useRuntimeCredentials ? undefined : defaultDatabase) : undefined,
+        username: username || (useRuntimeCredentials ? undefined : defaultUser),
         port: port ? Number(port) : defaultPort,
-        password: clearPassword ? "" : password || undefined,
+        password: useRuntimeCredentials ? undefined : clearPassword ? "" : password || undefined,
+        use_runtime_credentials: useRuntimeCredentials || undefined,
       };
       return api<Schemas["ComposeDatabaseView"]>(connectionPath(stackId, component.name), {
         method: "PUT",
@@ -172,29 +255,38 @@ function ConnectionForm({
           disabled={Boolean(saved)}
           onChange={(event) => {
             setEngine(event.target.value);
-            setUsername(event.target.value === "postgres" ? postgresUser : "");
+            setUsername("");
             setPort("");
           }}
         >
           <option value="postgres">PostgreSQL</option>
+          <option value="mysql">MySQL</option>
+          <option value="mariadb">MariaDB</option>
+          <option value="mongo">MongoDB</option>
           <option value="redis">Redis</option>
         </Select>
       </Field>
-      {engine === "postgres" && (
+      {engine !== "redis" && (
         <Field label={t("Database")}>
-          <TextInput required value={name} onChange={(event) => setName(event.target.value)} />
+          <TextInput placeholder={useRuntimeCredentials ? t("From container environment") : defaultDatabase} value={name} onChange={(event) => setName(event.target.value)} />
         </Field>
       )}
-      <Field label={t("Username")} hint={engine === "redis" ? t("Leave empty for the default Redis user.") : undefined}>
-        <TextInput required={engine === "postgres"} value={username} onChange={(event) => setUsername(event.target.value)} />
+      <Field label={t("Username")} hint={engine === "redis" && !useRuntimeCredentials ? t("Leave empty for the default Redis user.") : undefined}>
+        <TextInput placeholder={useRuntimeCredentials ? t("From container environment") : defaultUser || undefined} value={username} onChange={(event) => setUsername(event.target.value)} />
       </Field>
       <Field label={t("Port inside the container")}>
         <TextInput type="number" min={1} max={65535} placeholder={String(defaultPort)} value={port} onChange={(event) => setPort(event.target.value)} />
       </Field>
-      <Field label={t("Password")} hint={saved ? t("Leave empty to keep the saved password.") : undefined}>
-        <TextInput type="password" autoComplete="new-password" disabled={clearPassword} value={password} onChange={(event) => setPassword(event.target.value)} />
-      </Field>
-      {saved && (
+      <label className="flex items-center gap-2 text-sm text-ink">
+        <input type="checkbox" checked={useRuntimeCredentials} onChange={(event) => setUseRuntimeCredentials(event.target.checked)} />
+        {t("Use credentials from the running container")}
+      </label>
+      {!useRuntimeCredentials && (
+        <Field label={t("Password")} hint={saved ? t("Leave empty to keep the saved password.") : undefined}>
+          <TextInput type="password" autoComplete="new-password" disabled={clearPassword} value={password} onChange={(event) => setPassword(event.target.value)} />
+        </Field>
+      )}
+      {saved && !useRuntimeCredentials && (
         <label className="flex items-center gap-2 text-sm text-ink">
           <input type="checkbox" checked={clearPassword} onChange={(event) => setClearPassword(event.target.checked)} />
           {t("Clear saved password")}

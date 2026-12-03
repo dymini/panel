@@ -47,6 +47,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
         matchPrefixes: ["/projects", "/services/"],
         children: [
           { to: "/projects", label: msg("Projects"), icon: "folder", end: true },
+          { to: "/projects/databases", label: msg("Databases"), icon: "database" },
           { to: "/projects/templates", label: msg("Templates"), icon: "layers" },
           { to: "/projects/plugins", label: msg("Plugins"), icon: "box" },
         ],

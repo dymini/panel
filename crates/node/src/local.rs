@@ -1,6 +1,6 @@
 //! Docker Engine on the panel host, via the Unix socket and `docker compose`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -19,9 +19,10 @@ use bollard::query_parameters::{
 use bollard::Docker;
 use dymini_panel_core::{
     compose_args, docker_config_with_logins, validate_env_key, validate_image_ref, validate_name,
-    ArchiveSource, ByteStream, ComposeAction, ComposeOptions, ContainerSpec, DockerInfo, Error,
-    ExecOutput, ExecSpec, HealthState, LogSink, NodeDriver, RegistryAuth, VolumeMount,
-    CACHE_TOKEN_FILE, PROXY_NETWORK,
+    ArchiveSource, ByteStream, ComposeAction, ComposeDatabaseMount, ComposeDatabaseRuntime,
+    ComposeOptions, ContainerSpec, DetachedComposeDatabase, DockerInfo, Error, ExecOutput,
+    ExecSpec, HealthState, LogSink, NodeDriver, RegistryAuth, VolumeMount, CACHE_TOKEN_FILE,
+    PROXY_NETWORK,
 };
 use dymini_panel_core::{
     ContainerInfo, LogLine, LogLineStream, LogStreamKind, TerminalInput, TerminalInputStream,
@@ -344,6 +345,149 @@ impl NodeDriver for LocalDriver {
             .unwrap_or(false))
     }
 
+    async fn compose_database_runtime(
+        &self,
+        id: &str,
+        project: &str,
+        component: &str,
+        port: u16,
+    ) -> Result<ComposeDatabaseRuntime, Error> {
+        let docker = self.docker()?;
+        let info = docker
+            .inspect_container(id, None)
+            .await
+            .map_err(Self::node)?;
+        let config = info.config.unwrap_or_default();
+        let labels = config.labels.unwrap_or_default();
+        let label = |key: &str| labels.get(key).map(String::as_str);
+        if !info.state.is_some_and(|state| state.running == Some(true))
+            || label("com.docker.compose.project") != Some(project)
+            || label("com.docker.compose.service") != Some(component)
+            || !label("com.docker.compose.oneoff").is_some_and(|v| v.eq_ignore_ascii_case("false"))
+        {
+            return Err(Error::Validation(
+                "The Compose database instance changed.".into(),
+            ));
+        }
+        if info.host_config.as_ref().is_some_and(|host| {
+            [
+                host.network_mode.as_deref(),
+                host.ipc_mode.as_deref(),
+                host.pid_mode.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|mode| mode.starts_with("container:"))
+                || host
+                    .volumes_from
+                    .as_ref()
+                    .is_some_and(|mounts| !mounts.is_empty())
+        }) {
+            return Err(Error::Validation(
+                "The database shares runtime settings with another container.".into(),
+            ));
+        }
+        let mut networks = BTreeMap::new();
+        let mut network_names = Vec::new();
+        let networking = info.network_settings.unwrap_or_default();
+        let port_key = format!("{port}/tcp");
+        let public_port = networking
+            .ports
+            .as_ref()
+            .and_then(|ports| ports.get(&port_key))
+            .and_then(Option::as_ref)
+            .into_iter()
+            .flatten()
+            .find(|binding| binding.host_ip.as_deref() == Some("0.0.0.0"))
+            .and_then(|binding| binding.host_port.as_deref()?.parse().ok());
+        for (name, endpoint) in networking.networks.unwrap_or_default() {
+            let network = docker
+                .inspect_network(endpoint.network_id.as_deref().unwrap_or(&name), None)
+                .await
+                .map_err(Self::node)?;
+            if let Some(labels) = network.labels {
+                if labels
+                    .get("com.docker.compose.project")
+                    .is_some_and(|v| v == project)
+                {
+                    if let Some(key) = labels.get("com.docker.compose.network") {
+                        networks.insert(key.clone(), name.clone());
+                    }
+                }
+            }
+            network_names.push(name);
+        }
+        network_names.sort();
+        let mut volumes = BTreeMap::new();
+        let mut mounts = Vec::new();
+        for mount in info.mounts.unwrap_or_default() {
+            let (Some(target), Some(kind)) = (mount.destination, mount.typ) else {
+                continue;
+            };
+            let source = match (kind.as_str(), mount.name, mount.source) {
+                ("volume", Some(name), _) => {
+                    let volume = docker.inspect_volume(&name).await.map_err(Self::node)?;
+                    if volume
+                        .labels
+                        .get("com.docker.compose.project")
+                        .is_some_and(|v| v == project)
+                    {
+                        if let Some(key) = volume.labels.get("com.docker.compose.volume") {
+                            volumes.insert(key.clone(), name.clone());
+                        }
+                    }
+                    Some(ArchiveSource::Volume { name })
+                }
+                ("bind", _, Some(path)) => Some(ArchiveSource::HostPath { path }),
+                _ => None,
+            };
+            mounts.push(ComposeDatabaseMount {
+                source,
+                target,
+                writable: mount.rw.unwrap_or(false),
+            });
+        }
+        Ok(ComposeDatabaseRuntime {
+            name: info
+                .name
+                .unwrap_or_default()
+                .trim_start_matches('/')
+                .to_owned(),
+            image: config.image.unwrap_or_default(),
+            mounts,
+            network_names,
+            resources: DetachedComposeDatabase {
+                component: component.to_owned(),
+                networks,
+                volumes,
+            },
+            public_port,
+        })
+    }
+
+    async fn redis_startup_password(&self, id: &str) -> Result<Option<String>, Error> {
+        let info = self
+            .docker()?
+            .inspect_container(id, None)
+            .await
+            .map_err(Self::node)?;
+        let args = info
+            .config
+            .and_then(|config| config.cmd)
+            .unwrap_or_default();
+        if !args
+            .first()
+            .is_some_and(|cmd| cmd.rsplit('/').next() == Some("redis-server"))
+        {
+            return Ok(None);
+        }
+        Ok(args
+            .windows(2)
+            .rev()
+            .find(|pair| pair[0] == "--requirepass")
+            .map(|pair| pair[1].clone()))
+    }
+
     async fn container_logs(&self, id: &str, tail: u32) -> Result<String, Error> {
         let options = LogsOptionsBuilder::default()
             .stdout(true)
@@ -488,6 +632,13 @@ impl NodeDriver for LocalDriver {
         }
         if let Some(config) = &config {
             command.env("DOCKER_CONFIG", config.path());
+        }
+        if action.keeps_orphans() {
+            // A stack's .env file may set COMPOSE_REMOVE_ORPHANS on its own.
+            // The process environment must take precedence for adopted databases.
+            command
+                .env("COMPOSE_REMOVE_ORPHANS", "false")
+                .env("COMPOSE_IGNORE_ORPHANS", "true");
         }
         // Not a terminal: ask for line-per-event progress instead of redrawn bars.
         command

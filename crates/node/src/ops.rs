@@ -123,6 +123,15 @@ pub enum Request {
     ContainerRunning {
         id: String,
     },
+    ComposeDatabaseRuntime {
+        id: String,
+        project: String,
+        component: String,
+        port: u16,
+    },
+    RedisStartupPassword {
+        id: String,
+    },
     ContainerLogs {
         id: String,
         tail: u32,
@@ -255,6 +264,8 @@ impl Request {
             Self::RestartContainer { .. } => "restart_container",
             Self::RemoveContainer { .. } => "remove_container",
             Self::ContainerRunning { .. } => "container_running",
+            Self::ComposeDatabaseRuntime { .. } => "compose_database_runtime",
+            Self::RedisStartupPassword { .. } => "redis_startup_password",
             Self::ContainerLogs { .. } => "container_logs",
             Self::Exec { .. } => "exec",
             Self::WriteFile { .. } => "write_file",
@@ -342,7 +353,18 @@ pub async fn call(driver: &dyn NodeDriver, request: Request) -> Result<Value, Er
         Request::RestartContainer { id } => json(driver.restart_container(&id).await?),
         Request::RemoveContainer { id, force } => json(driver.remove_container(&id, force).await?),
         Request::ContainerRunning { id } => json(driver.container_running(&id).await?),
+        Request::ComposeDatabaseRuntime {
+            id,
+            project,
+            component,
+            port,
+        } => json(
+            driver
+                .compose_database_runtime(&id, &project, &component, port)
+                .await?,
+        ),
         Request::ContainerLogs { id, tail } => json(driver.container_logs(&id, tail).await?),
+        Request::RedisStartupPassword { id } => json(driver.redis_startup_password(&id).await?),
         Request::Exec { id, command } => json(driver.exec(&id, command).await?),
         Request::WriteFile { path, data } => json(driver.write_file(&path, &data).await?),
         Request::ReadFile { path } => json(hex::encode(driver.read_file(&path).await?)),

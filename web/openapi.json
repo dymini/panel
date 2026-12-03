@@ -7,7 +7,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "0.21.1"
+    "version": "0.22.0"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -2488,6 +2488,30 @@
                   "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/DatabaseEngineView"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/databases": {
+      "get": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "List standalone and connected Compose databases with recent health samples",
+        "operationId": "get_v1_databases",
+        "responses": {
+          "200": {
+            "description": "List standalone and connected Compose databases with recent health samples",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DatabaseInventoryEntry"
                   }
                 }
               }
@@ -6902,7 +6926,7 @@
         "tags": [
           "databases"
         ],
-        "summary": "Connect or edit a Compose Postgres or Redis instance in the read-only database console (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections",
+        "summary": "Connect or edit a Compose database instance (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections",
         "operationId": "put_v1_services__id__stack_databases__component_",
         "requestBody": {
           "content": {
@@ -6915,7 +6939,7 @@
         },
         "responses": {
           "200": {
-            "description": "Connect or edit a Compose Postgres or Redis instance in the read-only database console (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections",
+            "description": "Connect or edit a Compose database instance (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections",
             "content": {
               "application/json": {
                 "schema": {
@@ -6935,6 +6959,55 @@
         "responses": {
           "204": {
             "description": "Disconnect a Compose database from the console (admin). The Compose service, container and data are left alone"
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/stack/databases/{component}/extraction": {
+      "get": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Preview adopting a running Compose database into an independent database service (admin)",
+        "operationId": "get_v1_services__id__stack_databases__component__extraction",
+        "responses": {
+          "200": {
+            "description": "Preview adopting a running Compose database into an independent database service (admin)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComposeDatabaseExtraction"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Adopt the previewed database, keeping its running container, storage and console ID (admin)",
+        "operationId": "post_v1_services__id__stack_databases__component__extraction",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtractComposeDatabase"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Adopt the previewed database, keeping its running container, storage and console ID (admin)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceView"
+                }
+              }
+            }
           }
         }
       }
@@ -10221,6 +10294,14 @@
               }
             ]
           },
+          "detached_service_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Independent database service created by extracting the component."
+          },
           "image": {
             "type": [
               "string",
@@ -10254,6 +10335,59 @@
               "null"
             ],
             "description": "Suggested PostgreSQL username from the Compose service's environment."
+          }
+        }
+      },
+      "ComposeDatabaseExtraction": {
+        "type": "object",
+        "required": [
+          "database_id",
+          "container_id",
+          "container_name",
+          "image",
+          "engine",
+          "port",
+          "network_names",
+          "storage_kind",
+          "storage_name",
+          "data_directory"
+        ],
+        "properties": {
+          "container_id": {
+            "type": "string"
+          },
+          "container_name": {
+            "type": "string"
+          },
+          "data_directory": {
+            "type": "string"
+          },
+          "database_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "network_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "storage_kind": {
+            "type": "string"
+          },
+          "storage_name": {
+            "type": "string"
           }
         }
       },
@@ -10936,6 +11070,105 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "DatabaseInventoryEntry": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "engine",
+          "source",
+          "status",
+          "project",
+          "environment",
+          "server"
+        ],
+        "properties": {
+          "cache_hit_ratio": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "connections": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Console and metric history ID, for both standalone and attached databases."
+          },
+          "memory_bytes": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "operations_per_second": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "project": {
+            "type": "string"
+          },
+          "sampled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Latest database sample within the last two minutes."
+          },
+          "server": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "source": {
+            "type": "string",
+            "description": "standalone, compose, or extracted."
+          },
+          "stack": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stack_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The source stack for a database still managed by Compose."
+          },
+          "status": {
+            "type": "string"
           }
         }
       },
@@ -12751,6 +12984,23 @@
           },
           "title": {
             "type": "string"
+          }
+        }
+      },
+      "ExtractComposeDatabase": {
+        "type": "object",
+        "required": [
+          "name",
+          "expected_container_id"
+        ],
+        "properties": {
+          "expected_container_id": {
+            "type": "string",
+            "description": "The running container ID returned by the preview."
+          },
+          "name": {
+            "type": "string",
+            "description": "New service name in the stack's environment."
           }
         }
       },
@@ -16972,11 +17222,11 @@
               "string",
               "null"
             ],
-            "description": "Required for Postgres. Redis uses the database index in console requests."
+            "description": "Default database for SQL and MongoDB. Omit to use runtime discovery."
           },
           "engine": {
             "type": "string",
-            "description": "postgres or redis. To change the engine, disconnect first."
+            "description": "postgres, mysql, mariadb, mongo, or redis. To change the engine, disconnect first."
           },
           "password": {
             "type": [
@@ -16991,15 +17241,22 @@
               "null"
             ],
             "format": "int32",
-            "description": "TCP port inside the container. Defaults to 5432 or 6379.",
+            "description": "TCP port inside the container. Defaults to the engine's standard port.",
             "minimum": 0
+          },
+          "use_runtime_credentials": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Discover and test credentials from the running container's environment.\nExplicit database and username fields override the environment defaults."
           },
           "username": {
             "type": [
               "string",
               "null"
             ],
-            "description": "PostgreSQL login or Redis ACL user. Redis defaults to the default user."
+            "description": "Database login. Redis defaults to the default ACL user."
           }
         }
       },

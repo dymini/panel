@@ -70,6 +70,10 @@ const DATABASE_SECTION: NavGroup<Tab> = {
     { key: "db_access", label: msg("Agent access"), icon: "shield" },
   ],
 };
+const MONGO_SECTION: NavGroup<Tab> = {
+  ...DATABASE_SECTION,
+  items: DATABASE_SECTION.items.filter(({ key }) => key === "db_health"),
+};
 
 const SECTIONS: readonly NavGroup<Tab>[] = [
   {
@@ -279,7 +283,11 @@ export function ServicePage() {
 
       <div className="grid items-start gap-x-8 gap-y-5 lg:grid-cols-[188px_minmax(0,1fr)]">
         <SectionNav
-          groups={current?.kind === "database" ? [...SECTIONS.slice(0, 1), DATABASE_SECTION, ...SECTIONS.slice(1)] : SECTIONS}
+          groups={current?.kind === "database" ? [
+            ...SECTIONS.slice(0, 1),
+            (current.spec as { engine?: string } | null)?.engine === "mongo" ? MONGO_SECTION : DATABASE_SECTION,
+            ...SECTIONS.slice(1),
+          ] : SECTIONS}
           active={tab}
           onChange={openTab}
           label={t("Service sections")}

@@ -58,9 +58,13 @@ use crate::routes::cloudflare::{
     SaveCredentials, SetEnforcement, SetReplicas, SetZone, SetupAccess, SetupSsh, SshScript,
     SshSetup, TeardownReport,
 };
+use crate::routes::compose_database_extraction::{
+    ComposeDatabaseExtraction, ExtractComposeDatabase,
+};
 use crate::routes::compose_databases::{
     ComposeComponent, ComposeDatabaseView, SaveComposeDatabase,
 };
+use crate::routes::database_inventory::DatabaseInventoryEntry;
 use crate::routes::databases::{
     ConnectionView, CreateDatabase, DatabaseEngineView, LifecycleView, LogsView, UpdateDatabase,
 };
@@ -293,6 +297,9 @@ use crate::routes::mfa::{
         DeletedObject,
         SaveDbConsoleSettings,
         ComposeComponent,
+        ComposeDatabaseExtraction,
+        DatabaseInventoryEntry,
+        ExtractComposeDatabase,
         ComposeDatabaseView,
         SaveComposeDatabase,
         DbOverview,
@@ -1754,6 +1761,15 @@ pub(crate) const ROUTES: &[Route] = &[
         status: 201,
     },
     Route {
+        path: "/api/v1/databases",
+        method: HttpMethod::Get,
+        tag: "databases",
+        summary: "List standalone and connected Compose databases with recent health samples",
+        request: None,
+        response: Some("[DatabaseInventoryEntry]"),
+        status: 200,
+    },
+    Route {
         path: "/api/v1/services/{id}/stack/components",
         method: HttpMethod::Get,
         tag: "databases",
@@ -1766,7 +1782,7 @@ pub(crate) const ROUTES: &[Route] = &[
         path: "/api/v1/services/{id}/stack/databases/{component}",
         method: HttpMethod::Put,
         tag: "databases",
-        summary: "Connect or edit a Compose Postgres or Redis instance in the read-only database console (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections",
+        summary: "Connect or edit a Compose database instance (admin). The component is the service key in Compose YAML. Updating the same engine preserves console settings and the password when omitted. Agent data access starts off for new connections",
         request: Some("SaveComposeDatabase"),
         response: Some("ComposeDatabaseView"),
         status: 200,
@@ -1779,6 +1795,24 @@ pub(crate) const ROUTES: &[Route] = &[
         request: None,
         response: None,
         status: 204,
+    },
+    Route {
+        path: "/api/v1/services/{id}/stack/databases/{component}/extraction",
+        method: HttpMethod::Get,
+        tag: "databases",
+        summary: "Preview adopting a running Compose database into an independent database service (admin)",
+        request: None,
+        response: Some("ComposeDatabaseExtraction"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/services/{id}/stack/databases/{component}/extraction",
+        method: HttpMethod::Post,
+        tag: "databases",
+        summary: "Adopt the previewed database, keeping its running container, storage and console ID (admin)",
+        request: Some("ExtractComposeDatabase"),
+        response: Some("ServiceView"),
+        status: 200,
     },
     Route {
         path: "/api/v1/services/{id}/stack",

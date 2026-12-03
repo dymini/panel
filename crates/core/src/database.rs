@@ -188,9 +188,51 @@ pub fn connection_string(
         Engine::Mongo => {
             format!("mongodb://{username}:{password}@{host}:{port}/{database}?authSource=admin")
         }
-        Engine::Redis => format!("redis://:{password}@{host}:{port}/0"),
+        Engine::Redis if username.is_empty() && password.is_empty() => {
+            format!("redis://{host}:{port}/0")
+        }
+        Engine::Redis => format!("redis://{username}:{password}@{host}:{port}/0"),
     };
     Ok(value)
+}
+
+/// Target the running database inside its own container at its configured port.
+pub fn configure_database_loopback(
+    command: &mut crate::ToolCommand,
+    engine: Engine,
+    port: u16,
+    username: &str,
+) {
+    match engine {
+        Engine::Postgres => command.env.extend([
+            ("PGHOST".into(), "127.0.0.1".into()),
+            ("PGHOSTADDR".into(), "127.0.0.1".into()),
+            ("PGPORT".into(), port.to_string()),
+        ]),
+        Engine::Mysql | Engine::Mariadb => {
+            command.argv.splice(
+                1..1,
+                [
+                    "--protocol=TCP".into(),
+                    "--host=127.0.0.1".into(),
+                    format!("--port={port}"),
+                ],
+            );
+        }
+        Engine::Redis if command.argv.first().is_some_and(|tool| tool == "redis-cli") => {
+            let mut flags = vec!["-p".into(), port.to_string()];
+            if !username.is_empty() {
+                flags.extend(["--user".into(), username.to_owned()]);
+            }
+            command.argv.splice(1..1, flags);
+        }
+        Engine::Mongo if command.argv.first().is_some_and(|tool| tool == "sh") => {
+            command
+                .argv
+                .extend(["--host=127.0.0.1".into(), format!("--port={port}")]);
+        }
+        _ => {}
+    }
 }
 
 fn validate_ident(value: &str, label: &str) -> Result<(), Error> {
@@ -302,15 +344,14 @@ mod tests {
         let encoded =
             connection_string(Engine::Postgres, "db", 5432, "app", "app", "p@ss/word").unwrap();
         assert_eq!(encoded, "postgres://app:p%40ss%2Fword@db:5432/app");
-        let redis = connection_string(
-            Engine::Redis,
-            "db",
-            6379,
-            "ignored",
-            "ignored",
-            "secret-value-ok!!",
-        )
-        .unwrap();
-        assert!(redis.starts_with("redis://:secret-value-ok%21%21@db:6379/0"));
+        let redis = |username, password| {
+            connection_string(Engine::Redis, "db", 6379, "", username, password).unwrap()
+        };
+        assert_eq!(
+            redis("", "secret-value-ok!!"),
+            "redis://:secret-value-ok%21%21@db:6379/0"
+        );
+        assert_eq!(redis("app", "p@ss"), "redis://app:p%40ss@db:6379/0");
+        assert_eq!(redis("", ""), "redis://db:6379/0");
     }
 }
