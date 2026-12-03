@@ -344,15 +344,14 @@ mod tests {
         let encoded =
             connection_string(Engine::Postgres, "db", 5432, "app", "app", "p@ss/word").unwrap();
         assert_eq!(encoded, "postgres://app:p%40ss%2Fword@db:5432/app");
-        let redis = connection_string(
-            Engine::Redis,
-            "db",
-            6379,
-            "ignored",
-            "ignored",
-            "secret-value-ok!!",
-        )
-        .unwrap();
-        assert!(redis.starts_with("redis://:secret-value-ok%21%21@db:6379/0"));
+        let redis = |username, password| {
+            connection_string(Engine::Redis, "db", 6379, "", username, password).unwrap()
+        };
+        assert_eq!(
+            redis("", "secret-value-ok!!"),
+            "redis://:secret-value-ok%21%21@db:6379/0"
+        );
+        assert_eq!(redis("app", "p@ss"), "redis://app:p%40ss@db:6379/0");
+        assert_eq!(redis("", ""), "redis://db:6379/0");
     }
 }
