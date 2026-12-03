@@ -8,6 +8,9 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Changed
+- **Updated the WebSocket tunnel library.** The agent-to-panel tunnel and the log/terminal streaming use tokio-tungstenite 0.30. No behavior change is expected; connections work as before.
+
 ## [0.21.0] - 2026-12-02
 
 ### Added
