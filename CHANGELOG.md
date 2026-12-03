@@ -8,6 +8,12 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-03
+
+### Security
+- **Archive extraction libraries were patched.** The `zip` crate that unpacks the bundled API documentation during the panel build is now 9.9.0, closing a critical parser-differential advisory ("Zip Cloaking") that can bypass extraction safeguards and overwrite arbitrary files, plus advisories for arbitrary file writes outside the extraction directory, memory exhaustion through unbounded symlink targets, a legacy-decoder denial of service, and an AES integrity-check bypass (CVE-2026-115905, CVE-2026-115906, CVE-2026-115907, CVE-2026-115908, CVE-2026-115909).
+- **Front-end routing libraries were patched.** The web console now uses React Router 7.18.7, closing high-severity advisories for an unauthenticated denial of service during server-side rendering and prototype pollution in the turbo-stream deserializer (CVE-2026-139995, CVE-2026-139996).
+
 ### Changed
 - **Updated the WebSocket tunnel library.** The agent-to-panel tunnel and the log/terminal streaming use tokio-tungstenite 0.30. No behavior change is expected; connections work as before.
 
