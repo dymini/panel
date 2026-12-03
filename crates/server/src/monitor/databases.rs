@@ -243,6 +243,7 @@ mod tests {
         let first = [
             stat("connections", 4.0),
             stat("commits", 100.0),
+            stat("rollbacks", 10.0),
             stat("rows_inserted", 10.0),
             stat("rows_updated", 5.0),
         ];
@@ -252,6 +253,7 @@ mod tests {
         let later = [
             stat("connections", 6.0),
             stat("commits", 400.0),
+            stat("rollbacks", 40.0),
             stat("rows_inserted", 40.0),
             stat("rows_updated", 35.0),
         ];
@@ -263,7 +265,7 @@ mod tests {
             Some(&previous),
         );
         let rate = |name: &str| samples.iter().find(|s| s.metric == name).map(|s| s.value);
-        assert_eq!(rate("db_ops_per_sec"), Some(10.0));
+        assert_eq!(rate("db_ops_per_sec"), Some(11.0));
         assert_eq!(rate("db_writes_per_sec"), Some(2.0));
         assert!(samples
             .iter()
@@ -284,7 +286,16 @@ mod tests {
         let redis = metrics_for(dymini_panel_core::Engine::Redis);
         assert!(redis.contains(&"db_memory_bytes") && !redis.contains(&"db_size_bytes"));
         assert!(metrics_for(dymini_panel_core::Engine::Postgres).contains(&"db_waiting_locks"));
-        assert!(metrics_for(dymini_panel_core::Engine::Mongo).is_empty());
+        assert_eq!(
+            metrics_for(dymini_panel_core::Engine::Mongo),
+            [
+                "db_connections",
+                "db_active_connections",
+                "db_size_bytes",
+                "db_memory_bytes",
+                "db_ops_per_sec",
+            ]
+        );
     }
 
     #[test]
