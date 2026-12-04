@@ -10,7 +10,7 @@ use rsa::{BoxedUint, PublicKey as RsaPublicKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::{ContainerSpec, Error, PROXY_NETWORK, TRAEFIK_CONTAINER};
+use crate::{ContainerSpec, Error, PROXY_NETWORK};
 
 /// Prefix of the `cloudflared` containers Dymini Panel runs. Replica `n` is `dymini-panel-cloudflared-n`.
 pub const CLOUDFLARED_CONTAINER_PREFIX: &str = "dymini-panel-cloudflared";
@@ -179,17 +179,16 @@ pub fn cloudflared_spec(token: &str, image: &str, index: u8) -> Result<Container
     })
 }
 
-/// Where `cloudflared` sends requests: Traefik over HTTPS on the proxy network.
-pub fn tunnel_origin() -> String {
-    format!("https://{TRAEFIK_CONTAINER}:443")
+/// The panel's unpublished HTTP origin on the Docker proxy network.
+pub const TUNNEL_ORIGIN_PORT: u16 = 8081;
+
+pub fn tunnel_origin(panel_container: &str) -> String {
+    format!("http://{panel_container}:{TUNNEL_ORIGIN_PORT}")
 }
 
 /// A tunnel configuration body: one rule per hostname, then a catch-all 404.
-///
-/// Certificate verification is off because Traefik presents its own default
-/// certificate on a network no one else can join; the hostname is passed as the
-/// TLS server name so Traefik picks the right router.
-pub fn tunnel_config(hosts: &[String]) -> Result<Value, Error> {
+pub fn tunnel_config(hosts: &[String], panel_container: &str) -> Result<Value, Error> {
+    crate::validate_name(panel_container)?;
     let mut names: Vec<String> = Vec::new();
     for host in hosts {
         let host = host.trim().to_ascii_lowercase();
@@ -199,14 +198,14 @@ pub fn tunnel_config(hosts: &[String]) -> Result<Value, Error> {
         }
     }
     names.sort();
-    let origin = tunnel_origin();
+    let origin = tunnel_origin(panel_container);
     let mut ingress: Vec<Value> = names
         .iter()
         .map(|host| {
             json!({
                 "hostname": host,
                 "service": origin,
-                "originRequest": { "noTLSVerify": true, "originServerName": host },
+                "originRequest": { "httpHostHeader": host },
             })
         })
         .collect();
@@ -733,26 +732,28 @@ mod tests {
 
     #[test]
     fn the_tunnel_config_lists_each_host_once_and_ends_with_a_404() {
-        let config = tunnel_config(&[
-            "b.example.com".into(),
-            "A.example.com".into(),
-            "b.example.com".into(),
-        ])
+        let config = tunnel_config(
+            &[
+                "b.example.com".into(),
+                "A.example.com".into(),
+                "b.example.com".into(),
+            ],
+            "dymini-panel",
+        )
         .unwrap();
         let ingress = config["config"]["ingress"].as_array().unwrap();
         assert_eq!(ingress.len(), 3);
         assert_eq!(ingress[0]["hostname"], "a.example.com");
-        assert_eq!(ingress[0]["service"], "https://dymini-panel-traefik:443");
-        assert_eq!(ingress[0]["originRequest"]["noTLSVerify"], true);
+        assert_eq!(ingress[0]["service"], "http://dymini-panel:8081");
         assert_eq!(
-            ingress[0]["originRequest"]["originServerName"],
+            ingress[0]["originRequest"]["httpHostHeader"],
             "a.example.com"
         );
         assert_eq!(ingress[1]["hostname"], "b.example.com");
         assert_eq!(ingress[2], json!({ "service": "http_status:404" }));
-        assert!(tunnel_config(&["not a host".into()]).is_err());
-        assert!(tunnel_config(&["*.example.com".into()]).is_err());
-        let empty = tunnel_config(&[]).unwrap();
+        assert!(tunnel_config(&["not a host".into()], "dymini-panel").is_err());
+        assert!(tunnel_config(&["*.example.com".into()], "dymini-panel").is_err());
+        let empty = tunnel_config(&[], "dymini-panel").unwrap();
         assert_eq!(empty["config"]["ingress"].as_array().unwrap().len(), 1);
     }
 

@@ -42,6 +42,7 @@ mod state;
 pub mod telemetry;
 mod templates;
 mod tunnel;
+mod tunnel_proxy;
 mod tunnel_update;
 mod update;
 
@@ -98,6 +99,26 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     cloudflare::refresh_mode(&state).await;
     logs::layer::install(state.logs.sender());
     start_log_pipeline(&state);
+    let mut tunnel_addr = addr;
+    tunnel_addr.set_port(dymini_panel_core::TUNNEL_ORIGIN_PORT);
+    let tunnel_listener = TcpListener::bind(tunnel_addr)
+        .await
+        .with_context(|| format!("bind Cloudflare Tunnel origin {tunnel_addr}"))?;
+    if let Err(error) = publish::restore_tunnel_routes(&state).await {
+        tracing::warn!(message = %error.public_message(), "could not restore local tunnel routes");
+    }
+    let tunnel_app = tunnel_proxy::router(state.clone());
+    tokio::spawn(async move {
+        if let Err(error) = axum::serve(
+            tunnel_listener,
+            tunnel_app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        {
+            tracing::error!(%error, "Cloudflare Tunnel origin stopped");
+        }
+    });
     let retention_pool = state.pool.clone();
     tokio::spawn(async move {
         loop {

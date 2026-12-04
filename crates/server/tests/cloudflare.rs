@@ -1832,7 +1832,11 @@ async fn the_whole_mode_can_be_set_up_and_removed(pool: PgPool) {
     let ingress = config["config"]["ingress"].as_array().unwrap();
     assert_eq!(ingress.len(), 3);
     assert_eq!(ingress[0]["hostname"], "app.example.com");
-    assert_eq!(ingress[0]["service"], "https://dymini-panel-traefik:443");
+    assert_eq!(ingress[0]["service"], "http://dymini-panel:8081");
+    assert_eq!(
+        ingress[0]["originRequest"]["httpHostHeader"],
+        "app.example.com"
+    );
     assert_eq!(ingress[2]["service"], "http_status:404");
     let tunnelled = std::fs::read_to_string(&routes_path).unwrap();
     assert_eq!(tunnelled.matches("certResolver").count(), 1, "{tunnelled}");

@@ -8,6 +8,12 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-04
+
+### Changed
+
+- **Cloudflare Tunnel traffic skips Traefik.** Published domains use the panel's Rust proxy over the private Docker network, with connection reuse and streaming for upstream requests. Existing tunnels switch automatically on startup, and Direct domains continue to use Traefik. Restarting the panel briefly interrupts tunnel traffic.
+
 ## [0.22.1] - 2026-12-04
 
 ### Fixed

@@ -74,7 +74,7 @@ pub use cloudflare::{
     validate_replicas, validate_ssh_ca_public_key, validate_unix_user, verify_access_jwt,
     AccessClaims, DnsAction, DnsRecord, PreflightCheck, PreflightInput,
     CLOUDFLARED_CONTAINER_PREFIX, CLOUDFLARED_LABEL, CLOUDFLARED_METRICS_PORT,
-    DEFAULT_CLOUDFLARED_IMAGE, MAX_TUNNEL_REPLICAS,
+    DEFAULT_CLOUDFLARED_IMAGE, MAX_TUNNEL_REPLICAS, TUNNEL_ORIGIN_PORT,
 };
 pub use compose::{
     compose_args, docker_config_with_logins, ComposeAction, ComposeOptions, LogSink,

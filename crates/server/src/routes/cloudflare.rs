@@ -491,6 +491,7 @@ async fn remove_tunnel(
     .await
     .map_err(ApiError::database)?;
     cf::refresh_mode(&state).await;
+    state.tunnel_proxy.retain_hosts(&[]);
     if let Err(error) = crate::publish::publish_local_routes(&state).await {
         report.warnings.push(error.public_message());
     }

@@ -111,6 +111,10 @@ async fn refresh_hosts(state: &AppState) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+pub(crate) fn proxy_owner(host: &str) -> Option<(Uuid, Uuid)> {
+    HOSTS.read().ok()?.get(host).copied()
+}
+
 /// Which source and service a container's lines belong to. `None` means skip it.
 pub(crate) async fn resolve(
     state: &AppState,
@@ -324,9 +328,7 @@ pub(crate) fn to_entry(
     if target.source == "proxy" {
         if let Some(host) = fields.get("RequestHost").and_then(|v| v.as_str()) {
             let host = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
-            if let Some((service, project)) =
-                HOSTS.read().ok().and_then(|map| map.get(&host).copied())
-            {
+            if let Some((service, project)) = proxy_owner(&host) {
                 service_id = Some(service);
                 project_id = Some(project);
             }

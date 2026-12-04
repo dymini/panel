@@ -1,4 +1,4 @@
-//! Write Traefik's dynamic file and the certificate PEMs it reads.
+//! Publish the local tunnel route table, Traefik configuration and cache rules.
 
 use std::fmt::Write as _;
 
@@ -82,13 +82,14 @@ async fn publish_server_with_dns_inner(
     if kind == "local" && crate::cloudflare::tunnel_published(&state.pool).await {
         crate::cloudflare::sync_hostnames(state, overwrite_dns, overwrite_host).await?;
     }
-    publish_server_routes(state, server_id, &kind).await
+    publish_server_routes(state, server_id, &kind, None).await
 }
 
 async fn publish_server_routes(
     state: &AppState,
     server_id: Uuid,
     kind: &str,
+    origin_hosts: Option<&[String]>,
 ) -> Result<bool, ApiError> {
     let driver: std::sync::Arc<dyn NodeDriver> = if kind == "local" {
         state.local_driver.clone()
@@ -107,7 +108,6 @@ async fn publish_server_routes(
         &secret,
     )
     .await?;
-    let yaml = (routes, note);
     let budget_cap = crate::cache::memory_cap(&state.pool, &state.config.host_proc).await?;
     let cache_document = crate::cache::render_document(&state.pool, sites, budget_cap).await?;
     crate::cache::ensure_token(driver.as_ref()).await?;
@@ -118,6 +118,13 @@ async fn publish_server_routes(
         )
         .await
         .map_err(core_error)?;
+    if let Some(hosts) = origin_hosts {
+        state
+            .tunnel_proxy
+            .publish(server_id, &routes, gate.as_ref(), hosts)
+            .map_err(core_error)?;
+        return Ok(true);
+    }
     let materials = write_certificates(state, driver.as_ref()).await?;
     let tunnel_hosts = if kind == "local" && crate::cloudflare::tunnel_published(&state.pool).await
     {
@@ -135,11 +142,10 @@ async fn publish_server_routes(
     } else {
         Vec::new()
     };
-    let document = render_dynamic_config_mixed(&yaml.0, &materials, gate.as_ref(), &tunnel_hosts)
+    let mut body = render_dynamic_config_mixed(&routes, &materials, gate.as_ref(), &tunnel_hosts)
         .map_err(core_error)?;
-    let mut body = document;
-    if !yaml.1.is_empty() {
-        let _ = write!(body, "\n# panel certificate {}\n", yaml.1);
+    if !note.is_empty() {
+        let _ = write!(body, "\n# panel certificate {note}\n");
     }
     driver
         .write_file("traefik/dynamic/routes.yml", body.as_bytes())
@@ -156,10 +162,34 @@ pub async fn publish_local(state: &AppState) -> Result<(), ApiError> {
 }
 
 pub(crate) async fn publish_local_routes(state: &AppState) -> Result<(), ApiError> {
+    publish_local_routes_with_hosts(state, None).await
+}
+
+pub(crate) async fn stage_tunnel_routes(
+    state: &AppState,
+    hosts: &[String],
+) -> Result<(), ApiError> {
+    publish_local_routes_with_hosts(state, Some(hosts)).await
+}
+
+pub(crate) async fn restore_tunnel_routes(state: &AppState) -> Result<(), ApiError> {
+    if crate::cloudflare::tunnel_published(&state.pool).await {
+        let hosts = crate::cloudflare::load(&state.pool).await?.published_hosts;
+        // Bootstrap from the persisted publication even if the Cloudflare API
+        // or zone discovery is unavailable during the restart.
+        stage_tunnel_routes(state, &hosts).await?;
+    }
+    Ok(())
+}
+
+async fn publish_local_routes_with_hosts(
+    state: &AppState,
+    origin_hosts: Option<&[String]>,
+) -> Result<(), ApiError> {
     if let Some(id) = local_server_id(&state.pool).await? {
         let result = async {
             crate::routes::plugins::reconcile_access(state, id).await?;
-            publish_server_routes(state, id, "local").await
+            publish_server_routes(state, id, "local", origin_hosts).await
         }
         .await;
         crate::routes::plugins::access_publish_result(state, id, &result).await?;
@@ -319,7 +349,7 @@ async fn render_for_server(
                 name: "panel".into(),
                 host: host.clone(),
                 path_prefix: "/".into(),
-                container: "dymini-panel".into(),
+                container: panel_container.into(),
                 port: panel_port,
                 https_redirect: panel.panel_ssl_mode != "none",
                 tls: tls_mode(&panel.panel_ssl_mode)?,

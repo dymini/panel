@@ -46,6 +46,7 @@ pub struct AppState {
     pub edge: Arc<crate::gate::EdgeMemory>,
     /// Cached Cloudflare Access settings and signing keys.
     pub cloudflare: Arc<crate::cloudflare::Runtime>,
+    pub(crate) tunnel_proxy: Arc<crate::tunnel_proxy::TunnelProxy>,
     /// Recently verified sessions and tokens, which skip the anonymous slots.
     pub credentials: Arc<crate::shed::Known>,
 }
@@ -80,6 +81,7 @@ impl AppState {
             guard: Arc::default(),
             edge: crate::gate::memory(),
             cloudflare: Arc::default(),
+            tunnel_proxy: Arc::default(),
             credentials: Arc::default(),
         }
     }
