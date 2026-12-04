@@ -2,16 +2,35 @@
 
 An optional, advanced mode in **Security → Cloudflare**. It puts the panel and opted-in app domains behind Cloudflare, so the server can stop listening on ports 80, 443, and 3000 and SSH can go through Cloudflare too. Direct domains still need public ports. Nothing in it is required: an install that never opens the tab behaves exactly as before, and each step can be undone. See [Domains](domains.md) for per-domain routing, proxied DNS without a tunnel, and the global inventory.
 
-The decision record is [0025](decisions/0025-cloudflare-zero-trust.md).
+The decision records cover [Cloudflare Zero Trust](decisions/0025-cloudflare-zero-trust.md)
+and the [Rust tunnel origin](decisions/0034-rust-tunnel-origin.md).
 
 ## Dymini Panel Access through the tunnel
 
-Published service and plugin hostnames go to Traefik over HTTPS on the proxy
-network, not directly to their containers. Access-protected routes keep the
-forward-auth middleware and the `/_dymini_panel` session handoff route. Declared plugin
-agent API bypasses still require the application's bearer token. Panel-host
-Access login redirects use HTTPS when that hostname is tunnel-published, even
-when direct-origin TLS is disabled.
+For a published hostname, Cloudflare serves the public TLS certificate and
+`cloudflared` forwards the request to the panel's Rust reverse proxy over HTTP
+on the private Docker proxy network. The proxy listens on port `8081` inside
+the container, uses the same host and path rules, and streams bodies over
+reused upstream connections. Keep this port unpublished on the host. Custom
+Docker installs must let their connectors reach the panel container on this port.
+The origin normalizes request paths before routing. It preserves encoded slashes
+in the upstream request when decoding them would leave a valid path without dot
+segments or duplicate separators. The origin rejects encoded backslashes,
+percent signs, semicolons, question marks, hashes and control characters in the
+path. Query strings pass through unchanged.
+
+The proxy uses the panel's Access and rate-limit gate directly, and routes
+`/_dymini_panel` session handoffs to the panel. Cache rules, Basic Auth and
+WebSocket traffic (including agent connections) also work through the tunnel.
+Declared plugin agent API bypasses still require the application's bearer token.
+Panel-host Access login redirects use HTTPS when that hostname is
+tunnel-published, even when direct-origin TLS is disabled.
+
+The panel republishes existing managed tunnels on startup. **Publish again**
+retries if Cloudflare was unavailable. Traefik serves Direct domains and
+continues to accept the previous tunnel origin while connectors pick up the
+new origin. The Rust origin runs inside the panel process, so restarting the
+panel briefly interrupts traffic through that origin.
 
 The Access portal must also be reachable. It can be in **any enabled zone in the
 connected account**. For example, apps in `dymini.com` can use

@@ -5,7 +5,7 @@ Dymini Panel stores logs from every source in the panel's Postgres database, so 
 | Source | Where it comes from |
 | --- | --- |
 | `app` | stdout and stderr of containers labelled `dymini-panel.managed=true`: applications, databases, and compose stack services. |
-| `proxy` | The JSON access log of the `dymini-panel-traefik` container. The request host is matched against your domains, so proxy lines appear on the service they belong to. |
+| `proxy` | Access logs from Traefik and the Cloudflare Tunnel origin. The request host is matched against your domains, so proxy lines appear on the service they belong to. |
 | `cache` | Output of the `dymini-panel-cache` container. |
 | `panel` | The control plane's own events at INFO and above. |
 | `agent` | Lines shipped by remote agents. |

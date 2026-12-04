@@ -1127,8 +1127,7 @@ async fn publish_host(
     Ok((action, detail))
 }
 
-/// Push the hostnames to the tunnel, point their DNS at it, and switch Traefik
-/// to the tunnel variant.
+/// Stage the local origin before pointing Cloudflare and DNS at it.
 pub async fn sync(state: &AppState, overwrite_dns: bool) -> Result<SyncReport, ApiError> {
     let report = sync_hostnames(state, overwrite_dns, None).await?;
     crate::publish::publish_local_routes(state).await?;
@@ -1150,10 +1149,11 @@ pub(crate) async fn sync_hostnames(
     serving.extend(hosts.iter().map(|h| h.host.clone()));
     serving.sort();
     serving.dedup();
+    crate::publish::stage_tunnel_routes(state, &serving).await?;
     cf.put_tunnel_config(
         &settings.account_id,
         &tunnel_id,
-        &tunnel_config(&serving).map_err(core_error)?,
+        &tunnel_config(&serving, &state.config.self_container).map_err(core_error)?,
     )
     .await?;
     let mut dns =
@@ -1251,7 +1251,8 @@ pub(crate) async fn sync_hostnames(
     ingress_hosts.sort();
     ingress_hosts.dedup();
     if ingress_hosts != serving {
-        let config = tunnel_config(&ingress_hosts).map_err(core_error)?;
+        let config =
+            tunnel_config(&ingress_hosts, &state.config.self_container).map_err(core_error)?;
         cf.put_tunnel_config(&settings.account_id, &tunnel_id, &config)
             .await?;
     }
@@ -1274,6 +1275,7 @@ pub(crate) async fn sync_hostnames(
     .await
     .map_err(ApiError::database)?;
     tx.commit().await.map_err(ApiError::database)?;
+    state.tunnel_proxy.retain_hosts(&ingress_hosts);
     let pending = dns
         .iter()
         .filter(|d| matches!(d.action.as_str(), "conflict" | "error"))
@@ -1614,7 +1616,7 @@ pub async fn refresh_mode(state: &AppState) {
     state.cloudflare.invalidate().await;
 }
 
-/// Whether the local server should render Traefik for the tunnel.
+/// Whether Cloudflare ingress has been published.
 pub async fn tunnel_published(pool: &PgPool) -> bool {
     sqlx::query_scalar("SELECT tunnel_published FROM cloudflare_settings WHERE id = TRUE")
         .fetch_one(pool)

@@ -1674,22 +1674,31 @@ async fn edge_gate(
     if !auth::tokens_eq(&auth::sha256_hex(provided), &auth::sha256_hex(&secret)) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let host = forwarded(&headers, "x-forwarded-host").unwrap_or_default();
+    apply_edge_gate(&state, &headers, None).await
+}
+
+pub(crate) async fn apply_edge_gate(
+    state: &AppState,
+    headers: &HeaderMap,
+    routing_path: Option<&str>,
+) -> Response {
+    let host = forwarded(headers, "x-forwarded-host").unwrap_or_default();
     let host = host
         .split(',')
         .next()
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    let uri = forwarded(&headers, "x-forwarded-uri").unwrap_or_else(|| "/".into());
+    let uri = forwarded(headers, "x-forwarded-uri").unwrap_or_else(|| "/".into());
     let path = uri.split('?').next().unwrap_or("/");
-    let method = forwarded(&headers, "x-forwarded-method").unwrap_or_else(|| "GET".into());
-    let ip = forwarded(&headers, "x-forwarded-for")
+    let routing_path = routing_path.unwrap_or(path);
+    let method = forwarded(headers, "x-forwarded-method").unwrap_or_else(|| "GET".into());
+    let ip = forwarded(headers, "x-forwarded-for")
         .and_then(|value| value.split(',').next().map(|item| item.trim().to_owned()))
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "unknown".into());
-    let ip = auth::tunnel_client_ip(&headers, &ip).unwrap_or(ip);
-    if forwarded(&headers, "x-forwarded-proto").as_deref() == Some("http") {
+    let ip = auth::tunnel_client_ip(headers, &ip).unwrap_or(ip);
+    if forwarded(headers, "x-forwarded-proto").as_deref() == Some("http") {
         state
             .edge
             .http_requests
@@ -1709,7 +1718,7 @@ async fn edge_gate(
     }
     let decision = match state
         .edge
-        .decide(&state, &host, path, &method, &ip, &header_map)
+        .decide(state, &host, routing_path, &method, &ip, &header_map)
         .await
     {
         Ok(decision) => decision,
@@ -1744,7 +1753,7 @@ async fn edge_gate(
         );
         return response;
     }
-    let protected = match protected_service(&state, &host).await {
+    let protected = match protected_service(state, &host).await {
         Ok(value) => value,
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
@@ -1756,35 +1765,35 @@ async fn edge_gate(
     match paths {
         Ok(paths)
             if !paths.is_empty()
-                && paths
-                    .iter()
-                    .all(|prefixes| dymini_panel_core::access_path_bypasses(path, prefixes)) =>
+                && paths.iter().all(|prefixes| {
+                    dymini_panel_core::access_path_bypasses(path, prefixes)
+                        && (path == routing_path
+                            || dymini_panel_core::access_path_bypasses(routing_path, prefixes))
+                }) =>
         {
             return StatusCode::OK.into_response()
         }
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         _ => {}
     }
-    let Some(token) = cookie_value(&headers, ACCESS_COOKIE) else {
-        return redirect_to_login(&state, &host, path).await;
+    let Some(token) = cookie_value(headers, ACCESS_COOKIE) else {
+        return redirect_to_login(state, &host, path).await;
     };
-    let session = match load_session(&state, &token).await {
+    let session = match load_session(state, &token).await {
         Ok(session)
             if session.host.eq_ignore_ascii_case(&strip_port(&host))
                 && session.status == "active" =>
         {
             session
         }
-        _ => return redirect_to_login(&state, &host, path).await,
+        _ => return redirect_to_login(state, &host, path).await,
     };
-    match person_allowed(&state, session.identity_id, &session.email, service_id).await {
+    match person_allowed(state, session.identity_id, &session.email, service_id).await {
         Ok(true) => {}
-        Ok(false) => return redirect_denied(&state).await,
+        Ok(false) => return redirect_denied(state).await,
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
-    let grants = grants(&state, session.identity_id)
-        .await
-        .unwrap_or_default();
+    let grants = grants(state, session.identity_id).await.unwrap_or_default();
     let departments = grants
         .iter()
         .map(|item| item.slug.clone())

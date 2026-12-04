@@ -24,6 +24,8 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 axum = { version = "0.8.9", features = ["ws"] }
+hyper = "1"
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 tower = { version = "0.5.3", features = ["util"] }
 base64 = "0.23.1"
 uuid = { workspace = true, features = ["v4", "serde"] }
