@@ -194,27 +194,36 @@ pub(super) fn limit(
         .map_err(|_| limited())
 }
 async fn origin(state: &AppState) -> Result<String, ApiError> {
+    if let Some(raw) = &state.config.public_url {
+        let url = Url::parse(raw).map_err(|_| bad("The panel public URL is invalid"))?;
+        if url.scheme() == "https"
+            || (url.scheme() == "http" && url.host_str() == Some("localhost"))
+        {
+            return Ok(url.origin().ascii_serialization());
+        }
+    }
+
     let (domain, mode): (Option<String>, String) =
         sqlx::query_as("SELECT panel_domain,panel_ssl_mode FROM panel_settings WHERE id=TRUE")
             .fetch_one(&state.pool)
             .await
             .map_err(ApiError::database)?;
-    let raw = if let Some(url) = &state.config.public_url {
-        url.clone()
-    } else if let Some(domain) = domain.filter(|d| !d.is_empty()) {
-        format!(
-            "{}://{domain}",
-            if mode == "none" { "http" } else { "https" }
-        )
-    } else {
+    let Some(domain) = domain.filter(|d| !d.is_empty()) else {
+        if state.config.public_url.is_some() {
+            return Err(bad("Passkeys require HTTPS, except on localhost"));
+        }
         return Err(bad(
             "Configure the panel domain or DYMINI_PANEL_PUBLIC_URL before using passkeys",
         ));
     };
+    // Panel SSL mode controls the local proxy. HTTPS may terminate upstream.
+    let scheme = if domain.eq_ignore_ascii_case("localhost") && mode == "none" {
+        "http"
+    } else {
+        "https"
+    };
+    let raw = format!("{scheme}://{domain}");
     let url = Url::parse(&raw).map_err(|_| bad("The panel public URL is invalid"))?;
-    if url.scheme() != "https" && !(url.scheme() == "http" && url.host_str() == Some("localhost")) {
-        return Err(bad("Passkeys require HTTPS, except on localhost"));
-    }
     Ok(url.origin().ascii_serialization())
 }
 async fn webauthn(state: &AppState) -> Result<(Webauthn, String), ApiError> {

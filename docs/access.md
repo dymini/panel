@@ -36,12 +36,12 @@ per account. Every method removal, including the last passkey or last MFA method
 requires the password plus a current enabled factor. Passkey verification proofs
 are valid for five minutes and for one security action or password sign-in only.
 
-WebAuthn uses `DYMINI_PANEL_PUBLIC_URL` when set, otherwise the saved panel domain (HTTPS
-unless SSL is disabled). It never derives its RP ID or allowed origin from
-request Host/forwarding headers. HTTPS is required except for `http://localhost`.
-Use the configured origin in your browser. When HTTPS terminates at a tunnel or
-external proxy while panel SSL is disabled, set `DYMINI_PANEL_PUBLIC_URL` to the external
-HTTPS URL. Moving the panel to another hostname
+WebAuthn uses `DYMINI_PANEL_PUBLIC_URL` if it is an HTTPS URL or an HTTP localhost
+URL. Otherwise, it uses HTTPS on the saved panel domain, including when a
+tunnel or reverse proxy handles HTTPS and panel SSL is disabled. A saved
+`localhost` domain with panel SSL disabled can still use HTTP. WebAuthn never
+derives its RP ID or allowed origin from request Host or forwarding headers.
+Open the configured origin in your browser. Moving the panel to another hostname
 changes the RP ID: keep TOTP or email available and register new keys at the new
 origin before retiring old ones.
 
