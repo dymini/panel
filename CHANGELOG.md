@@ -8,6 +8,9 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Fixed
+- **Passkeys work on HTTPS panel domains behind a proxy or tunnel.** You can register and use passkeys on your configured domain even when the panel's own SSL is off or the installer left an HTTP URL in the environment.
+
 ## [0.22.0] - 2026-12-04
 
 ### Added

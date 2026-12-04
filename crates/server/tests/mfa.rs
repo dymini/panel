@@ -104,7 +104,11 @@ impl Fixture {
     }
 }
 async fn fixture(pool: &PgPool) -> Fixture {
-    let mut state = AppState::new(pool.clone(), config());
+    fixture_with_config(pool, config()).await
+}
+
+async fn fixture_with_config(pool: &PgPool, config: dymini_panel_server::Config) -> Fixture {
+    let mut state = AppState::new(pool.clone(), config);
     state.login_limiter = std::sync::Arc::new(RateLimiter::keyed(Quota::per_minute(
         NonZeroU32::new(1000).unwrap(),
     )));
@@ -203,8 +207,44 @@ async fn proof(f: &Fixture, client: &mut WebauthnAuthenticator<SoftPasskey>) -> 
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn passkey_origin_uses_https_for_the_saved_domain(pool: PgPool) {
+    let mut config = config();
+    config.public_url = None;
+    let f = fixture_with_config(&pool, config).await;
+    assert!(f.call("GET", "/api/v1/me/mfa", None).await.body["passkey_origin"].is_null());
+
+    sqlx::query("UPDATE panel_settings SET panel_domain='panel.example.test', panel_ssl_mode='none' WHERE id=TRUE")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let methods = f.call("GET", "/api/v1/me/mfa", None).await;
+    assert_eq!(methods.body["passkey_origin"], ORIGIN);
+    let mut client = WebauthnAuthenticator::new(SoftPasskey::new(true));
+    register(&f, &mut client, None).await;
+    proof(&f, &mut client).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn registration_second_factor_management_and_replay(pool: PgPool) {
-    let f = fixture(&pool).await;
+    let mut config = config();
+    config.public_url = Some("http://192.0.2.10:3000".into());
+    let f = fixture_with_config(&pool, config).await;
+    let start = f
+        .call(
+            "POST",
+            "/api/v1/me/passkeys/register/start",
+            Some(json!({"password":PASSWORD,"name":"My device"})),
+        )
+        .await;
+    assert_eq!(start.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        start.body["error"]["message"],
+        "Passkeys require HTTPS, except on localhost"
+    );
+    sqlx::query("UPDATE panel_settings SET panel_domain='panel.example.test', panel_ssl_mode='none' WHERE id=TRUE")
+        .execute(&pool)
+        .await
+        .unwrap();
     let missing = format!("/api/v1/me/passkeys/{}", Uuid::new_v4());
     assert_eq!(
         f.call("DELETE", &missing, Some(json!({"password":PASSWORD})))
