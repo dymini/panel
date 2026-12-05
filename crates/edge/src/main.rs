@@ -44,6 +44,8 @@ struct Options {
     require_certificates: bool,
     #[arg(long)]
     check_upstreams: bool,
+    #[arg(long)]
+    require_upstream: Vec<String>,
     #[arg(long, default_value = "0.0.0.0:8080")]
     http: SocketAddr,
     #[arg(long, default_value = "0.0.0.0:8443")]
@@ -95,7 +97,7 @@ async fn main() -> Result<()> {
         );
     }
     if options.check_upstreams {
-        check_upstreams(&snapshot).await?;
+        check_upstreams(&snapshot, &options.require_upstream).await?;
     }
     if options.check {
         return Ok(());
@@ -156,23 +158,37 @@ async fn main() -> Result<()> {
     listeners
 }
 
-async fn check_upstreams(snapshot: &Snapshot) -> Result<()> {
+async fn check_upstreams(snapshot: &Snapshot, required: &[String]) -> Result<()> {
     let mut upstreams = std::collections::HashSet::new();
-    for host in snapshot.hosts.values() {
-        upstreams.extend(
-            host.paths
-                .iter()
-                .chain(&host.handoff)
-                .map(|route| &route.upstream),
-        );
+    if required.is_empty() {
+        for host in snapshot.hosts.values() {
+            upstreams.extend(
+                host.paths
+                    .iter()
+                    .chain(&host.handoff)
+                    .map(|route| route.upstream.clone()),
+            );
+        }
+    } else {
+        for item in required {
+            let authority: axum::http::uri::Authority = item
+                .parse()
+                .with_context(|| format!("invalid required upstream {item}"))?;
+            upstreams.insert(authority);
+        }
+        for host in snapshot.hosts.values() {
+            if let Some(handoff) = &host.handoff {
+                upstreams.insert(handoff.upstream.clone());
+            }
+        }
     }
     if let Some(authority) = snapshot.gate.as_ref().and_then(|uri| uri.authority()) {
-        upstreams.insert(authority);
+        upstreams.insert(authority.clone());
     }
     stream::iter(upstreams.into_iter().map(|upstream| {
         Ok(async move {
             let address = (
-                upstream.host(),
+                upstream.host().to_owned(),
                 upstream.port_u16().context("missing upstream port")?,
             );
             tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(address))
