@@ -7,7 +7,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "0.24.2"
+    "version": "0.25.0"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -18942,6 +18942,7 @@
           "top_network",
           "top_requests",
           "top_5xx",
+          "top_latency",
           "top_cpu",
           "top_memory",
           "container_restarts",
@@ -18972,6 +18973,12 @@
             }
           },
           "top_cpu": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TopService"
+            }
+          },
+          "top_latency": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/TopService"
@@ -19139,6 +19146,27 @@
             "type": "number",
             "format": "double"
           },
+          "latency_p50_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "latency_p95_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "latency_p99_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
           "memory_avg": {
             "type": [
               "number",
@@ -19147,6 +19175,34 @@
             "format": "double"
           },
           "memory_peak": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "proxy_cpu_avg": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "proxy_cpu_peak": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "proxy_memory_bytes": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "proxy_memory_bytes_peak": {
             "type": [
               "number",
               "null"
@@ -19579,6 +19635,13 @@
             ],
             "format": "double"
           },
+          "latency_p95_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
           "memory_bytes": {
             "type": [
               "number",
@@ -19696,6 +19759,27 @@
             "type": "number",
             "format": "double"
           },
+          "latency_p50_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "latency_p95_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "latency_p99_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
           "memory_avg": {
             "type": [
               "number",
@@ -19704,6 +19788,34 @@
             "format": "double"
           },
           "memory_peak": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "proxy_cpu_avg": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "proxy_cpu_peak": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "proxy_memory_bytes_avg": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "proxy_memory_bytes_peak": {
             "type": [
               "number",
               "null"

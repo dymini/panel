@@ -103,9 +103,12 @@ async fn empty_ranges_validation_and_monitoring_scope(pool: PgPool) {
         assert_eq!(body["operations"]["counts"]["services"], 0);
         assert_eq!(body["metrics"]["totals"]["requests"].as_f64(), Some(0.0));
         assert!(body["metrics"]["totals"]["cpu_avg"].is_null());
+        assert!(body["metrics"]["totals"]["latency_p50_ms"].is_null());
+        assert!(body["metrics"]["totals"]["proxy_cpu_avg"].is_null());
         assert!(body["operations"]["deploy_success_rate"].is_null());
         assert!(body["metrics"]["series"].as_array().unwrap().len() <= 722);
         assert_eq!(body["metrics"]["top_cpu"], json!([]));
+        assert_eq!(body["metrics"]["top_latency"], json!([]));
     }
     assert_eq!(get(&app, &token, "bad").await.0, StatusCode::BAD_REQUEST);
     assert_eq!(get(&app, "invalid", "1h").await.0, StatusCode::UNAUTHORIZED);
@@ -339,4 +342,137 @@ async fn long_ranges_use_retained_hourly_metrics(pool: PgPool) {
     );
     let (_, short) = get(&app, &token, "7d").await;
     assert_eq!(short["metrics"]["totals"]["requests"].as_f64(), Some(0.0));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn proxy_latency_percentiles_and_container_resources(pool: PgPool) {
+    let (app, token, _) = fixture(&pool).await;
+    let srv = server(&pool, "edge-host").await;
+    let project: Uuid =
+        sqlx::query_scalar("INSERT INTO projects(name) VALUES ('edge-stats') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let env: Uuid = sqlx::query_scalar(
+        "INSERT INTO environments(project_id,name) VALUES ($1,'prod') RETURNING id",
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let fast_svc: Uuid = sqlx::query_scalar(
+        "INSERT INTO services(environment_id,server_id,name,kind) VALUES ($1,$2,'fast','application') RETURNING id",
+    )
+    .bind(env)
+    .bind(srv)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let slow_svc: Uuid = sqlx::query_scalar(
+        "INSERT INTO services(environment_id,server_id,name,kind) VALUES ($1,$2,'slow','application') RETURNING id",
+    )
+    .bind(env)
+    .bind(srv)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let bucket_a: DateTime<Utc> =
+        sqlx::query_scalar("SELECT date_trunc('minute',now())-interval '20 minutes'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let bucket_b = bucket_a + Duration::minutes(5);
+    sqlx::query("INSERT INTO metrics_watermarks(resolution,done_until) VALUES ('1m',$1)")
+        .bind(bucket_a + Duration::minutes(1))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Rolled-up proxy container CPU & memory + raw tail sample.
+    rollup(&pool, bucket_a, "1m", srv, None, "proxy_cpu_percent", 12.0).await;
+    rollup(
+        &pool,
+        bucket_a,
+        "1m",
+        srv,
+        None,
+        "proxy_memory_bytes",
+        10_000_000.0,
+    )
+    .await;
+    raw(&pool, bucket_b, srv, None, "proxy_cpu_percent", 24.0).await;
+    raw(
+        &pool,
+        bucket_b,
+        srv,
+        None,
+        "proxy_memory_bytes",
+        20_000_000.0,
+    )
+    .await;
+
+    // Access logs with nanosecond Duration (10ms, 20ms, 100ms) + non-numeric / missing Duration.
+    for (at, svc, fields) in [
+        (
+            bucket_a + Duration::seconds(10),
+            Some(fast_svc),
+            json!({"Duration": 10_000_000}),
+        ),
+        (
+            bucket_b + Duration::seconds(10),
+            Some(fast_svc),
+            json!({"Duration": 20_000_000}),
+        ),
+        (
+            bucket_b + Duration::seconds(20),
+            Some(slow_svc),
+            json!({"Duration": 100_000_000}),
+        ),
+        (
+            bucket_b + Duration::seconds(30),
+            Some(slow_svc),
+            json!({"Duration": "invalid"}),
+        ),
+        (bucket_b + Duration::seconds(40), None, json!({})),
+    ] {
+        sqlx::query(
+            "INSERT INTO log_entries(logged_at,server_id,service_id,source,level,message,http_status,fields) VALUES ($1,$2,$3,'proxy','info','req',200,$4)",
+        )
+        .bind(at)
+        .bind(srv)
+        .bind(svc)
+        .bind(fields)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let (status, body) = get(&app, &token, "1h").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let totals = &body["metrics"]["totals"];
+    // Median of [10, 20, 100] = 20 ms; p95 = 92 ms; p99 = 98.4 ms.
+    assert!((totals["latency_p50_ms"].as_f64().unwrap() - 20.0).abs() < 1e-6);
+    assert!((totals["latency_p95_ms"].as_f64().unwrap() - 92.0).abs() < 1e-6);
+    assert!((totals["latency_p99_ms"].as_f64().unwrap() - 98.4).abs() < 1e-6);
+    assert!((totals["proxy_cpu_peak"].as_f64().unwrap() - 24.0).abs() < 1e-6);
+    assert!((totals["proxy_memory_bytes_peak"].as_f64().unwrap() - 20_000_000.0).abs() < 1e-6);
+    assert!(totals["proxy_cpu_avg"].as_f64().unwrap() > 12.0);
+    assert!(totals["proxy_memory_bytes_avg"].as_f64().unwrap() > 10_000_000.0);
+
+    let series = body["metrics"]["series"].as_array().unwrap();
+    assert!(series
+        .iter()
+        .any(|p| p["latency_p50_ms"].as_f64() == Some(10.0)));
+    assert!(series
+        .iter()
+        .any(|p| p["proxy_cpu_avg"].as_f64() == Some(24.0)
+            && p["proxy_memory_bytes"].as_f64() == Some(20_000_000.0)));
+
+    let top_latency = body["metrics"]["top_latency"].as_array().unwrap();
+    assert_eq!(top_latency.len(), 2);
+    assert_eq!(top_latency[0]["service_id"], slow_svc.to_string());
+    assert!((top_latency[0]["latency_p95_ms"].as_f64().unwrap() - 100.0).abs() < 1e-6);
+    assert_eq!(top_latency[1]["service_id"], fast_svc.to_string());
+    assert!((top_latency[1]["latency_p95_ms"].as_f64().unwrap() - 19.5).abs() < 1e-6);
 }

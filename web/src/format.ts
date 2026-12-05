@@ -28,6 +28,22 @@ export function formatDuration(ms: number | null | undefined): string {
   return `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`;
 }
 
+export function formatLatencyMs(ms: number | null | undefined): string {
+  if (ms == null || Number.isNaN(ms)) {
+    return "—";
+  }
+  if (ms < 1) {
+    return `${ms.toFixed(2)} ms`;
+  }
+  if (ms < 100) {
+    return `${ms.toFixed(1)} ms`;
+  }
+  if (ms < 1000) {
+    return `${Math.round(ms)} ms`;
+  }
+  return `${(ms / 1000).toFixed(2)} s`;
+}
+
 export function formatTime(value: string | null | undefined): string {
   return value ? new Date(value).toLocaleString(currentLocale()) : "—";
 }

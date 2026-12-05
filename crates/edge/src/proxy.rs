@@ -98,7 +98,6 @@ impl Proxy {
             ClientHost = %peer.address,
             DownstreamStatus = response.status().as_u16(),
             Duration = started.elapsed().as_nanos() as u64,
-            "request"
         );
         response
     }

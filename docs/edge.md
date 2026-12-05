@@ -12,6 +12,8 @@ A failed handover restores the previous proxy on the server. Choose **Switch bac
 
 The switch covers Panel-managed HTTP and HTTPS routes, including Compose apps, cache, Basic Auth, and Panel Access. Managed Cloudflare Tunnel hostnames continue to use the private Rust origin. Custom Traefik listeners, TCP/UDP routers, and HTTP/3 are outside the Beta. Existing port bindings are preserved. Switch to Traefik before using installer options that change public port bindings.
 
+Proxy latency percentiles (`p50`, `p95`, and `p99`) and dedicated proxy container CPU and memory usage are shown on **Statistics** and **Overview**.
+
 Agents can read status with `get_v1_servers__id__edge_proxy` and request a switch with `put_v1_servers__id__edge_proxy`. See the [MCP guide](mcp.md#switching-the-edge-proxy) for scopes and polling.
 
 ## Standalone runtime
