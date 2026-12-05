@@ -17,7 +17,7 @@ import { AXIS_LINE, COLORS, TICK, TOOLTIP_STYLES } from "../components/metrics";
 import { LiveControlBar, MetricCell, MetricStrip, SectionHeading } from "../components/ops-ui";
 import { PanelBackupStatus } from "../components/panel-backups";
 import { Badge, Button, Card, Empty, Skeleton } from "../components/ui";
-import { formatBytes, formatDuration, formatTime } from "../format";
+import { formatBytes, formatDuration, formatLatencyMs, formatTime } from "../format";
 import { useT } from "../i18n";
 import type { Schemas } from "../types";
 
@@ -27,6 +27,7 @@ type Metric =
   | "network_bytes"
   | "requests"
   | "http_5xx"
+  | "latency_p95_ms"
   | "cpu_percent"
   | "memory_bytes";
 
@@ -101,7 +102,7 @@ function StatsChartCard({
             <Tooltip
               {...TOOLTIP_STYLES}
               labelFormatter={(value) => new Date(String(value)).toLocaleString()}
-              formatter={(value, name) => [format(Number(value)), name]}
+              formatter={(value, name) => [value == null ? "—" : format(Number(value)), name]}
             />
             <Legend wrapperStyle={{ fontSize: 12, color: "var(--ink-soft)" }} />
             {lines.map(([key, name], i) => (
@@ -284,6 +285,54 @@ export function StatisticsPage() {
             </MetricStrip>
           </section>
 
+          {/* Group 1b: Edge Proxy Performance */}
+          <section className="space-y-2.5">
+            <SectionHeading title={t("Edge proxy performance")} />
+            <MetricStrip columns={5}>
+              <MetricCell label={t("Latency p50")} value={formatLatencyMs(totals.latency_p50_ms)} />
+              <MetricCell
+                label={t("Latency p95")}
+                value={formatLatencyMs(totals.latency_p95_ms)}
+                tone={
+                  (totals.latency_p95_ms ?? 0) >= 2000
+                    ? "danger"
+                    : (totals.latency_p95_ms ?? 0) >= 500
+                      ? "warning"
+                      : "default"
+                }
+              />
+              <MetricCell
+                label={t("Latency p99")}
+                value={formatLatencyMs(totals.latency_p99_ms)}
+                tone={
+                  (totals.latency_p99_ms ?? 0) >= 3000
+                    ? "danger"
+                    : (totals.latency_p99_ms ?? 0) >= 1000
+                      ? "warning"
+                      : "default"
+                }
+              />
+              <MetricCell
+                label={t("Proxy CPU")}
+                value={percent(totals.proxy_cpu_avg)}
+                caption={
+                  totals.proxy_cpu_peak != null
+                    ? t("Peak {peak}", { peak: percent(totals.proxy_cpu_peak) })
+                    : undefined
+                }
+              />
+              <MetricCell
+                label={t("Proxy memory")}
+                value={formatBytes(totals.proxy_memory_bytes_avg)}
+                caption={
+                  totals.proxy_memory_bytes_peak != null
+                    ? t("Peak {peak}", { peak: formatBytes(totals.proxy_memory_bytes_peak) })
+                    : undefined
+                }
+              />
+            </MetricStrip>
+          </section>
+
           {/* Group 2: Compute Fleet */}
           <section className="space-y-2.5">
             <SectionHeading title={t("Compute fleet")} />
@@ -425,6 +474,39 @@ export function StatisticsPage() {
                 format={rate}
                 colors={["var(--chart-4)"]}
               />
+              <StatsChartCard
+                title={t("Proxy latency over time")}
+                series={metrics.series}
+                range={range}
+                lines={[
+                  ["latency_p50_ms", t("p50 latency")],
+                  ["latency_p95_ms", t("p95 latency")],
+                  ["latency_p99_ms", t("p99 latency")],
+                ]}
+                format={formatLatencyMs}
+                colors={["var(--chart-1)", "var(--chart-2)", "var(--chart-4)"]}
+              />
+              <StatsChartCard
+                title={t("Proxy CPU over time")}
+                series={metrics.series}
+                range={range}
+                lines={[
+                  ["proxy_cpu_avg", t("Average proxy CPU")],
+                  ["proxy_cpu_peak", t("Peak proxy CPU")],
+                ]}
+                format={percent}
+              />
+              <StatsChartCard
+                title={t("Proxy memory over time")}
+                series={metrics.series}
+                range={range}
+                lines={[
+                  ["proxy_memory_bytes", t("Average proxy memory")],
+                  ["proxy_memory_bytes_peak", t("Peak proxy memory")],
+                ]}
+                format={formatBytes}
+                colors={["var(--chart-1)", "var(--chart-3)"]}
+              />
             </div>
           </section>
 
@@ -444,6 +526,12 @@ export function StatisticsPage() {
                 metric="http_5xx"
                 format={number}
                 tone="danger"
+              />
+              <TopServicesCard
+                title={t("Top services by p95 latency")}
+                rows={metrics.top_latency}
+                metric="latency_p95_ms"
+                format={formatLatencyMs}
               />
               <TopServicesCard
                 title={t("Top services by network volume")}

@@ -19,7 +19,7 @@ import { ImageStatusCard } from "../components/image-status";
 import { holdText, PanelLoadCard, reasonText, useLoad, useLoadActions } from "../components/load";
 import { LiveControlBar, MetricCell, MetricStrip, Sparkline } from "../components/ops-ui";
 import { buttonClass, Meter } from "../components/ui";
-import { formatRelative } from "../format";
+import { formatBytes, formatLatencyMs, formatRelative } from "../format";
 import { isIssue } from "../health";
 import { useT } from "../i18n";
 import type { Schemas } from "../types";
@@ -241,6 +241,19 @@ export function DashboardPage() {
   const totals = stats.data?.metrics?.totals;
   const http5xx = totals?.http_5xx ?? 0;
   const http5xxRate = totals?.http_5xx_rate;
+  const latencyP95 = totals?.latency_p95_ms;
+  const proxyMemory = totals?.proxy_memory_bytes_avg;
+  const proxyDetails =
+    latencyP95 != null && proxyMemory != null
+      ? t("p95 {latency} · Proxy {memory}", {
+          latency: formatLatencyMs(latencyP95),
+          memory: formatBytes(proxyMemory),
+        })
+      : latencyP95 != null
+        ? t("p95 {latency}", { latency: formatLatencyMs(latencyP95) })
+        : proxyMemory != null
+          ? t("Proxy {memory}", { memory: formatBytes(proxyMemory) })
+          : null;
   const activeBuilds = view ? view.builds.running + view.builds.stack_builds : 0;
   const buildHold = view ? holdText(t, view.builds.hold) : null;
   const allHealthy = !loading && issues.length === 0 && !services.error && !servers.error;
@@ -390,15 +403,22 @@ export function DashboardPage() {
           }
           caption={
             http5xx > 0
-              ? t("{count} 5xx ({rate}%)", {
-                  count: Math.round(http5xx),
-                  rate: http5xxRate != null ? (http5xxRate * 100).toFixed(2) : "0.00",
-                })
-              : stats.data?.operations.deploy_success_rate != null
-                ? t("No 5xx · Deploy success {rate}%", {
-                    rate: (stats.data.operations.deploy_success_rate * 100).toFixed(0),
+              ? proxyDetails
+                ? `${t("{count} 5xx ({rate}%)", {
+                    count: Math.round(http5xx),
+                    rate: http5xxRate != null ? (http5xxRate * 100).toFixed(2) : "0.00",
+                  })} · ${proxyDetails}`
+                : t("{count} 5xx ({rate}%)", {
+                    count: Math.round(http5xx),
+                    rate: http5xxRate != null ? (http5xxRate * 100).toFixed(2) : "0.00",
                   })
-                : t("Zero 5xx errors")
+              : proxyDetails
+                ? proxyDetails
+                : stats.data?.operations.deploy_success_rate != null
+                  ? t("No 5xx · Deploy success {rate}%", {
+                      rate: (stats.data.operations.deploy_success_rate * 100).toFixed(0),
+                    })
+                  : t("Zero 5xx errors")
           }
         />
 

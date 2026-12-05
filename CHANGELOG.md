@@ -8,6 +8,14 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Added
+
+- **Proxy latency and container metrics.** **Statistics**, **Overview**, and the stats API/MCP tool now track p50, p95, and p99 proxy request latency, rank services by p95 latency, and report dedicated CPU and memory usage for the active proxy container (`dymini-edge` or Traefik).
+
+### Fixed
+
+- **Dymini Edge direct access log summaries.** **Logs** now formats direct requests handled by Dymini Edge as `METHOD host/path → status (duration ms)` instead of displaying `request`.
+
 ## [0.24.2] - 2026-12-05
 
 ### Fixed

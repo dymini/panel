@@ -8018,6 +8018,7 @@ export interface components {
             series: components["schemas"]["StatsPoint"][];
             top_5xx: components["schemas"]["TopService"][];
             top_cpu: components["schemas"]["TopService"][];
+            top_latency: components["schemas"]["TopService"][];
             top_memory: components["schemas"]["TopService"][];
             top_network: components["schemas"]["TopService"][];
             top_requests: components["schemas"]["TopService"][];
@@ -8068,9 +8069,23 @@ export interface components {
             /** Format: double */
             http_5xx_rate: number;
             /** Format: double */
+            latency_p50_ms?: number | null;
+            /** Format: double */
+            latency_p95_ms?: number | null;
+            /** Format: double */
+            latency_p99_ms?: number | null;
+            /** Format: double */
             memory_avg?: number | null;
             /** Format: double */
             memory_peak?: number | null;
+            /** Format: double */
+            proxy_cpu_avg?: number | null;
+            /** Format: double */
+            proxy_cpu_peak?: number | null;
+            /** Format: double */
+            proxy_memory_bytes?: number | null;
+            /** Format: double */
+            proxy_memory_bytes_peak?: number | null;
             /** Format: double */
             requests: number;
             /** Format: double */
@@ -8180,6 +8195,8 @@ export interface components {
             /** Format: double */
             http_5xx?: number | null;
             /** Format: double */
+            latency_p95_ms?: number | null;
+            /** Format: double */
             memory_bytes?: number | null;
             name: string;
             /** Format: double */
@@ -8214,9 +8231,23 @@ export interface components {
             /** Format: double */
             http_5xx_rate: number;
             /** Format: double */
+            latency_p50_ms?: number | null;
+            /** Format: double */
+            latency_p95_ms?: number | null;
+            /** Format: double */
+            latency_p99_ms?: number | null;
+            /** Format: double */
             memory_avg?: number | null;
             /** Format: double */
             memory_peak?: number | null;
+            /** Format: double */
+            proxy_cpu_avg?: number | null;
+            /** Format: double */
+            proxy_cpu_peak?: number | null;
+            /** Format: double */
+            proxy_memory_bytes_avg?: number | null;
+            /** Format: double */
+            proxy_memory_bytes_peak?: number | null;
             /** Format: double */
             requests: number;
             /** Format: double */

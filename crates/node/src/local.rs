@@ -1054,6 +1054,13 @@ impl NodeDriver for LocalDriver {
             .await
             .map_err(Self::node)?;
         let reads = summaries.into_iter().filter_map(|summary| {
+            let id = summary.id?;
+            let name = summary
+                .names
+                .as_ref()
+                .and_then(|names| names.first())
+                .map(|name| name.trim_start_matches('/').to_owned())
+                .unwrap_or_default();
             let labels: Vec<(String, String)> = summary
                 .labels
                 .clone()
@@ -1063,16 +1070,13 @@ impl NodeDriver for LocalDriver {
             let managed = labels.iter().any(|(key, value)| {
                 value == "true" && (key == "dymini-panel.managed" || key == "rudder.managed")
             });
-            if !managed {
+            let proxy = matches!(
+                name.as_str(),
+                dymini_panel_core::TRAEFIK_CONTAINER | dymini_panel_core::EDGE_CONTAINER
+            );
+            if !managed && !proxy {
                 return None;
             }
-            let id = summary.id?;
-            let name = summary
-                .names
-                .as_ref()
-                .and_then(|names| names.first())
-                .map(|name| name.trim_start_matches('/').to_owned())
-                .unwrap_or_default();
             Some(async move {
                 let options = bollard::query_parameters::StatsOptionsBuilder::new()
                     .stream(false)

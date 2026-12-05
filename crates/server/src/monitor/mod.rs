@@ -10,7 +10,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use dymini_panel_core::{
     percent, rate, step_alert, AlertState, AlertTransition, ContainerStats, HostStats, NodeDriver,
-    SAMPLE_INTERVAL_SECS,
+    EDGE_CONTAINER, SAMPLE_INTERVAL_SECS, TRAEFIK_CONTAINER,
 };
 use serde_json::json;
 use sqlx::PgPool;
@@ -170,9 +170,18 @@ fn build_samples(
     }
     let mut per_service: HashMap<Uuid, Totals> = HashMap::new();
     let mut seen = HashMap::new();
+    let mut proxy_cpu = 0.0;
+    let mut proxy_memory: u64 = 0;
+    let mut proxy_count: u32 = 0;
     for stats in containers {
         let previous = counters.containers.get(&stats.id).copied();
         seen.insert(stats.id.clone(), (stats.net_rx_bytes, stats.net_tx_bytes));
+        if matches!(stats.name.as_str(), TRAEFIK_CONTAINER | EDGE_CONTAINER) {
+            proxy_cpu += stats.cpu_percent;
+            proxy_memory += stats.memory_bytes;
+            proxy_count += 1;
+            continue;
+        }
         let Some(service_id) = container_service(index, stats) else {
             continue;
         };
@@ -188,6 +197,22 @@ fn build_samples(
         }
     }
     counters.containers = seen;
+    if proxy_count > 0 {
+        out.push(Sample {
+            server_id,
+            service_id: None,
+            source: "server",
+            metric: "proxy_cpu_percent",
+            value: proxy_cpu,
+        });
+        out.push(Sample {
+            server_id,
+            service_id: None,
+            source: "server",
+            metric: "proxy_memory_bytes",
+            value: proxy_memory as f64,
+        });
+    }
     for (service_id, totals) in per_service {
         let mut push = |metric: &'static str, value: f64| {
             out.push(Sample {
@@ -619,5 +644,64 @@ mod tests {
             14
         );
         assert_eq!(counters.containers.len(), 4);
+    }
+
+    #[test]
+    fn records_proxy_container_cpu_and_memory() {
+        let server = Uuid::new_v4();
+        let index = ServiceIndex {
+            ids: HashSet::new(),
+            projects: HashMap::new(),
+        };
+        let host = HostStats {
+            cpu_percent: 10.0,
+            cpu_count: 2,
+            memory_total_bytes: 1_000_000,
+            memory_used_bytes: 100_000,
+            disk_total_bytes: 1_000,
+            disk_used_bytes: 100,
+            load1: 0.2,
+            net_rx_bytes: 0,
+            net_tx_bytes: 0,
+        };
+        let containers = vec![
+            ContainerStats {
+                id: "edge-1".into(),
+                name: EDGE_CONTAINER.into(),
+                cpu_percent: 4.5,
+                memory_bytes: 8_388_608,
+                memory_limit_bytes: 0,
+                net_rx_bytes: 0,
+                net_tx_bytes: 0,
+                block_read_bytes: 0,
+                block_write_bytes: 0,
+                restart_count: 0,
+                labels: Vec::new(),
+            },
+            ContainerStats {
+                id: "traefik-1".into(),
+                name: TRAEFIK_CONTAINER.into(),
+                cpu_percent: 1.5,
+                memory_bytes: 1_048_576,
+                memory_limit_bytes: 0,
+                net_rx_bytes: 0,
+                net_tx_bytes: 0,
+                block_read_bytes: 0,
+                block_write_bytes: 0,
+                restart_count: 0,
+                labels: Vec::new(),
+            },
+        ];
+        let mut counters = Counters::default();
+        let samples = build_samples(server, &host, &containers, &index, &mut counters, 10.0);
+        let find = |metric: &str| {
+            samples
+                .iter()
+                .find(|s| s.service_id.is_none() && s.source == "server" && s.metric == metric)
+                .map(|s| s.value)
+        };
+        assert_eq!(find("proxy_cpu_percent"), Some(6.0));
+        assert_eq!(find("proxy_memory_bytes"), Some(9_437_184.0));
+        assert_eq!(samples.iter().filter(|s| s.service_id.is_some()).count(), 0);
     }
 }

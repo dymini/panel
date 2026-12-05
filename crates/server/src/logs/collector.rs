@@ -335,8 +335,13 @@ pub(crate) fn to_entry(
         }
     }
     let mut message = parsed.message;
-    if target.source == "proxy" && message.is_empty() {
-        message = proxy_summary(&fields);
+    if target.source == "proxy"
+        && (message.is_empty() || message == "request" || fields.contains_key("RequestMethod"))
+    {
+        let summary = proxy_summary(&fields);
+        if !summary.is_empty() {
+            message = summary;
+        }
     }
     Some(NewLog {
         logged_at,
@@ -353,6 +358,14 @@ pub(crate) fn to_entry(
 
 #[cfg(test)]
 mod proxy_tests {
+    use std::collections::BTreeMap;
+
+    use chrono::Utc;
+    use dymini_panel_core::{ContainerInfo, LogStreamKind, EDGE_CONTAINER};
+    use uuid::Uuid;
+
+    use super::{to_entry, Target};
+
     #[test]
     fn summarizes_traefik_access_lines() {
         let fields = serde_json::json!({
@@ -365,5 +378,93 @@ mod proxy_tests {
         let summary = super::proxy_summary(fields.as_object().unwrap());
         assert_eq!(summary, "GET app.example.com/health → 200 (3 ms)");
         assert_eq!(super::proxy_summary(&serde_json::Map::new()), "");
+    }
+
+    #[test]
+    fn summarizes_dymini_edge_access_lines() {
+        let container = ContainerInfo {
+            id: "edge-container".into(),
+            name: EDGE_CONTAINER.into(),
+            image: "ghcr.io/dymini/panel:edge-0.24.2".into(),
+            labels: BTreeMap::new(),
+        };
+        let target = Target {
+            source: "proxy",
+            service_id: None,
+            project_id: None,
+            compose_service: None,
+            secrets: Vec::new(),
+        };
+        let server_id = Uuid::new_v4();
+        let now = Utc::now();
+
+        let legacy_edge_line = serde_json::json!({
+            "timestamp": "2026-12-05T10:00:00Z",
+            "level": "INFO",
+            "target": "edge_access",
+            "message": "request",
+            "RequestMethod": "GET",
+            "RequestHost": "app.example.com",
+            "RequestPath": "/health",
+            "ClientHost": "127.0.0.1:42000",
+            "DownstreamStatus": 200,
+            "Duration": 3_400_000_u64
+        })
+        .to_string();
+        let entry = to_entry(
+            server_id,
+            &container,
+            &target,
+            LogStreamKind::Stdout,
+            now,
+            legacy_edge_line,
+        )
+        .unwrap();
+        assert_eq!(entry.message, "GET app.example.com/health → 200 (3 ms)");
+        assert_eq!(entry.http_status, Some(200));
+
+        let structured_edge_line = serde_json::json!({
+            "timestamp": "2026-12-05T10:00:01Z",
+            "level": "INFO",
+            "target": "edge_access",
+            "RequestMethod": "POST",
+            "RequestHost": "app.example.com",
+            "RequestPath": "/submit",
+            "ClientHost": "127.0.0.1:42001",
+            "DownstreamStatus": 201,
+            "Duration": 12_200_000_u64
+        })
+        .to_string();
+        let structured_entry = to_entry(
+            server_id,
+            &container,
+            &target,
+            LogStreamKind::Stdout,
+            now,
+            structured_edge_line,
+        )
+        .unwrap();
+        assert_eq!(
+            structured_entry.message,
+            "POST app.example.com/submit → 201 (12 ms)"
+        );
+        assert_eq!(structured_entry.http_status, Some(201));
+
+        let non_access_line = serde_json::json!({
+            "timestamp": "2026-12-05T10:00:02Z",
+            "level": "INFO",
+            "message": "request"
+        })
+        .to_string();
+        let kept = to_entry(
+            server_id,
+            &container,
+            &target,
+            LogStreamKind::Stdout,
+            now,
+            non_access_line,
+        )
+        .unwrap();
+        assert_eq!(kept.message, "request");
     }
 }
