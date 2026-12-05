@@ -6,6 +6,8 @@
 
 Dymini Panel is a lightweight, self-hosted deployment platform, an alternative to Dokploy or Coolify for people who want one VPS to run everything. One server runs the control panel. Extra servers run a small agent that dials out to the panel and are managed from the same dashboard. There is no cluster scheduler: each server is independent.
 
+**[Official documentation](https://developers.dymini.com/panel)**
+
 What you get:
 
 - **Apps** from container images (including private registries such as GHCR) or from Git with Dockerfile, Nixpacks, or static builds, push webhooks (one-click GitHub App setup), health-checked deploys, and rollback.
