@@ -410,6 +410,20 @@ async fn agent_enrolls_connects_runs_commands_and_ships_telemetry(pool: PgPool) 
         matches!(docker, dymini_panel_core::Error::Node(_)),
         "{docker:?}"
     );
+    assert!(matches!(
+        driver.edge_status().await,
+        Err(dymini_panel_core::Error::Node(_))
+    ));
+    let switch = dymini_panel_core::EdgeSwitch {
+        engine: dymini_panel_core::EdgeEngine::DyminiEdge,
+        image: "ghcr.io/dymini/panel-edge:mutable-tag".into(),
+    };
+    let error = driver.edge_switch(&switch).await.unwrap_err();
+    assert!(
+        matches!(error, dymini_panel_core::Error::Validation(_)),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("pinned by digest"));
     // Streaming calls fail cleanly when the agent cannot reach Docker.
     let archive = driver
         .archive_read(&ArchiveSource::Volume {

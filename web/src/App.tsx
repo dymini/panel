@@ -97,6 +97,9 @@ const SecuritySslPage = lazy(() =>
 const SecurityChecksPage = lazy(() =>
   import("./pages/SecurityChecksPage").then((m) => ({ default: m.SecurityChecksPage })),
 );
+const EdgeProxyPage = lazy(() =>
+  import("./pages/EdgeProxyPage").then((m) => ({ default: m.EdgeProxyPage })),
+);
 const SystemPage = lazy(() =>
   import("./pages/SystemPage").then((m) => ({ default: m.SystemPage })),
 );
@@ -221,6 +224,7 @@ function AppRoutes() {
         <Route path="system" element={<SystemPage />} />
         <Route path="system/backups" element={<SystemBackupsPage />} />
         <Route path="system/health" element={<SystemHealthPage />} />
+        <Route path="system/edge-proxy" element={<EdgeProxyPage />} />
 
         {/* Account */}
         <Route path="account" element={<AccountPage />} />

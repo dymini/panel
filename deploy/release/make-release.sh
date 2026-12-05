@@ -1,29 +1,31 @@
 #!/bin/sh
 # Write release.json and SHA256SUMS for a Dymini Panel release.
 #
-#   deploy/release/make-release.sh VERSION DIR PANEL_IMAGE CACHE_IMAGE
+#   deploy/release/make-release.sh VERSION DIR PANEL_IMAGE CACHE_IMAGE [EDGE_IMAGE]
 #
 # DIR holds the release files (binaries, install scripts) and an agents/
-# directory with dymini-panel-agent-<target>. Both images must be pinned by digest
+# directory with dymini-panel-agent-<target>. Images must be pinned by digest
 # (name@sha256:...). Sign the result with:
 #
 #   minisign -S -s dymini-panel.key -m DIR/SHA256SUMS -t "dymini-panel VERSION"
 set -eu
 
-if [ "$#" -ne 4 ]; then
-    echo "usage: $0 VERSION DIR PANEL_IMAGE CACHE_IMAGE" >&2
+if [ "$#" -lt 4 ] || [ "$#" -gt 5 ]; then
+    echo "usage: $0 VERSION DIR PANEL_IMAGE CACHE_IMAGE [EDGE_IMAGE]" >&2
     exit 2
 fi
 version=$1
 dir=$2
 panel=$3
 cache=$4
+edge=${5:-}
 
 if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
     echo "version must look like 1.2.3 or 1.2.3-rc.1, got '$version'" >&2
     exit 2
 fi
-for image in "$panel" "$cache"; do
+shift 2
+for image do
     if ! printf '%s' "$image" | grep -Eq '^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}$'; then
         echo "image must be pinned by digest (name@sha256:...), got '$image'" >&2
         exit 2
@@ -46,13 +48,19 @@ if [ -z "$agents" ]; then
     exit 1
 fi
 
+edge_json=""
+if [ -n "$edge" ]; then
+    edge_json=",
+    \"edge\": \"$edge\""
+fi
+
 cat > "$dir/release.json" <<EOF
 {
   "format": "dymini-panel-release",
   "version": "$version",
   "images": {
     "panel": "$panel",
-    "cache": "$cache"
+    "cache": "$cache"$edge_json
   },
   "agents": {$agents
   }

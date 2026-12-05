@@ -8,12 +8,14 @@ Version 0.3.0 was published without installation assets after its release build 
 
 | Asset | Purpose |
 | --- | --- |
-| `release.json` | Version, panel and cache images pinned by `@sha256` digest, sha256 of each agent build |
+| `release.json` | Version, panel, cache and Edge images pinned by `@sha256` digest, SHA-256 of each agent build |
 | `dymini-panel-agent-<target>` | Agent binaries for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` |
 | `dymini-panel-server-<target>`, `dymini-panel-cache-<target>`, `dymini-panel-<target>` | Static panel and cache binaries and the `dymini-panel` CLI |
 | `install.sh`, `install-agent.sh` | Installers for this version |
 | `SHA256SUMS` | Checksums of every other asset |
 | `SHA256SUMS.minisig` | [minisign](https://jedisct1.github.io/minisign/) signature of `SHA256SUMS` |
+
+Dymini Edge uses the public `ghcr.io/dymini/panel:edge-<version>` image. The release manifest pins its digest separately from the Panel image.
 
 The panel trusts one minisign public key. Release builds compile it in. You can override it with `DYMINI_PANEL_UPDATE_PUBKEY`, either as the base64 key or as the whole `.pub` file. Without a key the panel still shows new releases, but it refuses to apply them.
 

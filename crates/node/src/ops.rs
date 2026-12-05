@@ -185,6 +185,10 @@ pub enum Request {
     ContainerImage {
         name: String,
     },
+    EdgeStatus,
+    EdgeSwitch {
+        request: dymini_panel_core::EdgeSwitch,
+    },
     ReplaceContainer {
         request: ReplaceContainer,
     },
@@ -283,6 +287,8 @@ impl Request {
             Self::ListContainers => "list_containers",
             Self::HostStats => "host_stats",
             Self::ContainerImage { .. } => "container_image",
+            Self::EdgeStatus => "edge_status",
+            Self::EdgeSwitch { .. } => "edge_switch",
             Self::ReplaceContainer { .. } => "replace_container",
             Self::AgentInfo => "agent_info",
             Self::UpdateAgent { .. } => "update_agent",
@@ -322,6 +328,7 @@ impl Request {
             // Builds are slow; the panel enforces its own limit per stack action.
             Self::Compose { .. } => 4 * 3600,
             Self::StopContainer { timeout_secs, .. } => (*timeout_secs).max(0) as u64 + 60,
+            Self::EdgeSwitch { .. } => 300,
             Self::ReplaceContainer { request } => request.timeout_secs.min(1800) + 120,
             Self::UpdateAgent { .. } => 600,
             Self::Exec { .. } => 600,
@@ -393,6 +400,8 @@ pub async fn call(driver: &dyn NodeDriver, request: Request) -> Result<Value, Er
         Request::ListContainers => json(driver.list_containers().await?),
         Request::HostStats => json(driver.host_stats().await?),
         Request::ContainerImage { name } => json(driver.container_image(&name).await?),
+        Request::EdgeStatus => json(driver.edge_status().await?),
+        Request::EdgeSwitch { request } => json(driver.edge_switch(&request).await?),
         Request::ReplaceContainer { request } => json(driver.replace_container(&request).await?),
         Request::AgentInfo => Err(Error::Node("agent_info is answered by the agent".into())),
         streaming => Err(Error::Node(format!(

@@ -171,6 +171,8 @@ pub struct ReleaseManifest {
 pub struct ReleaseImages {
     pub panel: String,
     pub cache: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<String>,
 }
 
 impl ReleaseManifest {
@@ -183,6 +185,9 @@ impl ReleaseManifest {
         parse_version(&self.version)?;
         for image in [&self.images.panel, &self.images.cache] {
             validate_pinned_image(image)?;
+        }
+        if let Some(edge) = &self.images.edge {
+            validate_pinned_image(edge)?;
         }
         for (target, hash) in &self.agents {
             if !AGENT_TARGETS.contains(&target.as_str()) {
@@ -397,6 +402,7 @@ mod tests {
             images: ReleaseImages {
                 panel: format!("ghcr.io/dymini/panel:{version}@sha256:{digest}"),
                 cache: format!("ghcr.io/dymini/panel-cache@sha256:{digest}"),
+                edge: None,
             },
             agents: BTreeMap::from([("x86_64-unknown-linux-musl".into(), "c".repeat(64))]),
         }

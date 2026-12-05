@@ -101,13 +101,13 @@ jobs:
         run: |
           export DYMINI_PANEL_BUILD_VERSION="${GITHUB_REF_NAME#v}"
           cargo zigbuild --release --target ${{ matrix.target }} \
-            -p dymini-panel-server -p dymini-panel-cache -p dymini-panel-agent -p dymini-panel-cli
+            -p dymini-panel-server -p dymini-panel-cache -p dymini-panel-edge -p dymini-panel-agent -p dymini-panel-cli
 
       - name: Stage
         run: |
           out=out/${{ matrix.arch }}
           mkdir -p "$out"
-          for bin in dymini-panel-server dymini-panel-cache dymini-panel-agent dymini-panel; do
+          for bin in dymini-panel-server dymini-panel-cache dymini-edge dymini-panel-agent dymini-panel; do
             cp "target/${{ matrix.target }}/release/$bin" "$out/$bin-${{ matrix.target }}"
           done
           "$out/dymini-panel-agent-${{ matrix.target }}" --version || true
@@ -126,6 +126,7 @@ jobs:
     outputs:
       panel: ${{ steps.panel.outputs.digest }}
       cache: ${{ steps.cache.outputs.digest }}
+      edge: ${{ steps.edge.outputs.digest }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -146,6 +147,7 @@ jobs:
             target=${pair#*:}
             install -m 0755 "bin/dymini-panel-server-$target" "dist/dymini-panel-server-$arch"
             install -m 0755 "bin/dymini-panel-cache-$target" "dist/dymini-panel-cache-$arch"
+            install -m 0755 "bin/dymini-edge-$target" "dist/dymini-edge-$arch"
             install -m 0755 "bin/dymini-panel-agent-$target" "dist/agents/dymini-panel-agent-$target"
             (cd dist/agents && sha256sum "dymini-panel-agent-$target" > "dymini-panel-agent-$target.sha256")
           done
@@ -191,6 +193,18 @@ jobs:
           tags: |
             ${{ steps.names.outputs.cache }}:${{ steps.names.outputs.version }}
             ${{ steps.names.outputs.latest == 'true' && format('{0}:latest', steps.names.outputs.cache) || '' }}
+
+      - name: Edge image
+        id: edge
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: deploy/docker/edge.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.names.outputs.panel }}:edge-${{ steps.names.outputs.version }}
+            ${{ steps.names.outputs.latest == 'true' && format('{0}:edge-latest', steps.names.outputs.panel) || '' }}
 
   cli-binaries:
     name: cli-binaries (${{ matrix.target }})
@@ -260,6 +274,7 @@ jobs:
         env:
           PANEL_DIGEST: ${{ needs.images.outputs.panel }}
           CACHE_DIGEST: ${{ needs.images.outputs.cache }}
+          EDGE_DIGEST: ${{ needs.images.outputs.edge }}
           DYMINI_PANEL_UPDATE_PUBKEY: ${{ vars.DYMINI_PANEL_UPDATE_PUBKEY }}
         run: |
           owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
@@ -282,7 +297,8 @@ jobs:
           PY
           sh deploy/release/make-release.sh "$version" dist \
             "ghcr.io/$owner/panel:$version@$PANEL_DIGEST" \
-            "ghcr.io/$owner/panel-cache:$version@$CACHE_DIGEST"
+            "ghcr.io/$owner/panel-cache:$version@$CACHE_DIGEST" \
+            "ghcr.io/$owner/panel:edge-$version@$EDGE_DIGEST"
           rm -rf dist/agents
           cat dist/release.json
 

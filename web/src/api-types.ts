@@ -3111,6 +3111,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/servers/{id}/edge-proxy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a server’s active edge proxy and its latest switch status (admin) */
+        get: operations["get_v1_servers__id__edge-proxy"];
+        /** Switch a server between Traefik and Dymini Edge Beta with preflight and rollback (admin) */
+        put: operations["put_v1_servers__id__edge-proxy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/servers/{id}/health": {
         parameters: {
             query?: never;
@@ -6138,12 +6156,30 @@ export interface components {
             size_bytes: number;
             tag: string;
         };
+        /** @enum {string} */
+        EdgeEngine: "traefik" | "dymini_edge";
+        /** @enum {string} */
+        EdgePhase: "validating" | "switching" | "complete" | "rolled_back" | "failed";
+        EdgeProxyView: {
+            available: boolean;
+            status: components["schemas"]["EdgeStatus"];
+        };
+        EdgeReport: {
+            message: string;
+            phase: components["schemas"]["EdgePhase"];
+            requested: components["schemas"]["EdgeEngine"];
+        };
         EdgeStats: {
             /** Format: int64 */
             http_requests: number;
             /** Format: int64 */
             ip_requests: number;
             recent_blocks: components["schemas"]["BlockView"][];
+        };
+        EdgeStatus: {
+            engine?: components["schemas"]["EdgeEngine"] | null;
+            report?: components["schemas"]["EdgeReport"] | null;
+            switching: boolean;
         };
         EmailMfaEnable: {
             code: string;
@@ -8041,6 +8077,9 @@ export interface components {
             rx_bytes?: number | null;
             /** Format: double */
             tx_bytes?: number | null;
+        };
+        SwitchEdgeProxy: {
+            engine: components["schemas"]["EdgeEngine"];
         };
         SyncReport: {
             dns: components["schemas"]["DnsOutcome"][];
@@ -13309,6 +13348,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DiskUsageView"];
+                };
+            };
+        };
+    };
+    "get_v1_servers__id__edge-proxy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read a server’s active edge proxy and its latest switch status (admin) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EdgeProxyView"];
+                };
+            };
+        };
+    };
+    "put_v1_servers__id__edge-proxy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SwitchEdgeProxy"];
+            };
+        };
+        responses: {
+            /** @description Switch a server between Traefik and Dymini Edge Beta with preflight and rollback (admin) */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EdgeProxyView"];
                 };
             };
         };

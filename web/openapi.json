@@ -7,7 +7,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "0.23.0"
+    "version": "0.24.0"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -5277,6 +5277,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DiskUsageView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/servers/{id}/edge-proxy": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Read a server’s active edge proxy and its latest switch status (admin)",
+        "operationId": "get_v1_servers__id__edge-proxy",
+        "responses": {
+          "200": {
+            "description": "Read a server’s active edge proxy and its latest switch status (admin)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EdgeProxyView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Switch a server between Traefik and Dymini Edge Beta with preflight and rollback (admin)",
+        "operationId": "put_v1_servers__id__edge-proxy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SwitchEdgeProxy"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Switch a server between Traefik and Dymini Edge Beta with preflight and rollback (admin)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EdgeProxyView"
                 }
               }
             }
@@ -12773,6 +12822,57 @@
           }
         }
       },
+      "EdgeEngine": {
+        "type": "string",
+        "enum": [
+          "traefik",
+          "dymini_edge"
+        ]
+      },
+      "EdgePhase": {
+        "type": "string",
+        "enum": [
+          "validating",
+          "switching",
+          "complete",
+          "rolled_back",
+          "failed"
+        ]
+      },
+      "EdgeProxyView": {
+        "type": "object",
+        "required": [
+          "status",
+          "available"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/EdgeStatus"
+          }
+        }
+      },
+      "EdgeReport": {
+        "type": "object",
+        "required": [
+          "requested",
+          "phase",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/EdgePhase"
+          },
+          "requested": {
+            "$ref": "#/components/schemas/EdgeEngine"
+          }
+        }
+      },
       "EdgeStats": {
         "type": "object",
         "required": [
@@ -12794,6 +12894,37 @@
             "items": {
               "$ref": "#/components/schemas/BlockView"
             }
+          }
+        }
+      },
+      "EdgeStatus": {
+        "type": "object",
+        "required": [
+          "switching"
+        ],
+        "properties": {
+          "engine": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EdgeEngine"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "report": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EdgeReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "switching": {
+            "type": "boolean"
           }
         }
       },
@@ -19039,6 +19170,17 @@
               "null"
             ],
             "format": "double"
+          }
+        }
+      },
+      "SwitchEdgeProxy": {
+        "type": "object",
+        "required": [
+          "engine"
+        ],
+        "properties": {
+          "engine": {
+            "$ref": "#/components/schemas/EdgeEngine"
           }
         }
       },

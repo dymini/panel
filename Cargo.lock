@@ -153,6 +153,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "arc-swap"
+version = "1.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "380962b3d93b99642e50b9febf72c071e97e8b32d86eae9cf4ef582bb960ae6e"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "argon2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1269,7 +1278,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dymini-panel-agent"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1299,7 +1308,7 @@ dependencies = [
 
 [[package]]
 name = "dymini-panel-cache"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1323,7 +1332,7 @@ dependencies = [
 
 [[package]]
 name = "dymini-panel-cli"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1343,7 +1352,7 @@ dependencies = [
 
 [[package]]
 name = "dymini-panel-core"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1376,10 +1385,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "dymini-panel-edge"
+version = "0.24.0"
+dependencies = [
+ "anyhow",
+ "arc-swap",
+ "axum",
+ "base64 0.22.1",
+ "bcrypt",
+ "clap",
+ "dymini-panel-core",
+ "dymini-panel-node",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "instant-acme",
+ "rcgen",
+ "rustls",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "tracing-subscriber",
+ "x509-parser 0.18.1",
+]
+
+[[package]]
 name = "dymini-panel-node"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "bollard",
  "bytes",
  "dymini-panel-core",
@@ -1390,13 +1429,14 @@ dependencies = [
  "serde",
  "serde_json",
  "tar",
+ "tempfile",
  "tokio",
  "tracing",
 ]
 
 [[package]]
 name = "dymini-panel-proto"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "prost",
  "protoc-bin-vendored",
@@ -1408,7 +1448,7 @@ dependencies = [
 
 [[package]]
 name = "dymini-panel-server"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1425,6 +1465,7 @@ dependencies = [
  "dymini-panel-agent",
  "dymini-panel-cli",
  "dymini-panel-core",
+ "dymini-panel-edge",
  "dymini-panel-node",
  "dymini-panel-proto",
  "futures-util",
@@ -2256,6 +2297,8 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rustls",
+ "rustls-native-certs",
+ "rustls-platform-verifier",
  "tokio",
  "tokio-rustls",
  "tower-service",
@@ -2479,6 +2522,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4250ce6452e92010fdf7268ccc5d14faa80bb12fc741938534c58f16804e03c7"
 dependencies = [
  "hybrid-array",
+]
+
+[[package]]
+name = "instant-acme"
+version = "0.8.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6960de33c1f8e1e4915a6fdf070c5c31d3befda6524a8f518b6e9a478e2f76e"
+dependencies = [
+ "async-trait",
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "bytes",
+ "http",
+ "http-body",
+ "http-body-util",
+ "httpdate",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

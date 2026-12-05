@@ -713,6 +713,18 @@ impl NodeDriver for RemoteHandle {
             .await
     }
 
+    async fn edge_status(&self) -> Result<dymini_panel_core::EdgeStatus, Error> {
+        self.0.call(Request::EdgeStatus).await
+    }
+
+    async fn edge_switch(&self, request: &dymini_panel_core::EdgeSwitch) -> Result<(), Error> {
+        self.0
+            .call(Request::EdgeSwitch {
+                request: request.clone(),
+            })
+            .await
+    }
+
     async fn replace_container(&self, request: &ReplaceContainer) -> Result<ReplaceReport, Error> {
         self.0
             .call(Request::ReplaceContainer {

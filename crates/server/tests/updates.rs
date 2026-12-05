@@ -110,6 +110,7 @@ fn manifest(version: &str) -> ReleaseManifest {
         images: ReleaseImages {
             panel: format!("ghcr.io/acme/dymini-panel:{version}@sha256:{digest}"),
             cache: format!("ghcr.io/acme/dymini-panel-cache:{version}@sha256:{digest}"),
+            edge: None,
         },
         agents: Default::default(),
     }

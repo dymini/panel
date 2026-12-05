@@ -14,14 +14,15 @@ pub const TRAEFIK_CONTAINER: &str = "dymini-panel-traefik";
 /// Path inside the Traefik container. The install mounts the panel data directory here.
 pub const TRAEFIK_CERT_DIR: &str = "/etc/dymini-panel/traefik/certs";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TlsMode {
     None,
     LetsEncrypt,
     Custom,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProxyRoute {
     pub name: String,
     pub host: String,
@@ -39,14 +40,14 @@ pub struct ProxyRoute {
 }
 
 /// How Traefik reaches the panel for the shared gate.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EdgeGate {
     pub secret: String,
     pub panel_container: String,
     pub panel_port: u16,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TlsMaterial {
     pub cert_file: String,
     pub key_file: String,
@@ -59,11 +60,10 @@ pub fn validate_host(host: &str) -> Result<(), Error> {
     if host.len() > 253 || host.is_empty() || host.contains('*') {
         return Err(invalid());
     }
-    let labels: Vec<&str> = host.split('.').collect();
-    if labels.len() < 2 {
+    if !host.contains('.') {
         return Err(invalid());
     }
-    for label in labels {
+    for label in host.split('.') {
         if label.is_empty() || label.len() > 63 {
             return Err(invalid());
         }
@@ -330,7 +330,7 @@ fn write_middlewares(routers: &mut String, names: &[String]) {
     }
 }
 
-fn validate_gate(gate: &EdgeGate) -> Result<(), Error> {
+pub(crate) fn validate_gate(gate: &EdgeGate) -> Result<(), Error> {
     crate::validate_name(&gate.panel_container)?;
     if gate.panel_port == 0 {
         return Err(Error::Validation("panel port is invalid".into()));
@@ -346,7 +346,7 @@ fn validate_gate(gate: &EdgeGate) -> Result<(), Error> {
     }
 }
 
-fn validate_route(route: &ProxyRoute) -> Result<(), Error> {
+pub(crate) fn validate_route(route: &ProxyRoute) -> Result<(), Error> {
     crate::validate_name(&route.name)?;
     crate::validate_name(&route.container)?;
     validate_host(&route.host)?;
@@ -384,8 +384,10 @@ fn validate_route(route: &ProxyRoute) -> Result<(), Error> {
     Ok(())
 }
 
-fn validate_cert_path(path: &str) -> Result<(), Error> {
-    if path.starts_with(TRAEFIK_CERT_DIR)
+pub(crate) fn validate_cert_path(path: &str) -> Result<(), Error> {
+    if path
+        .strip_prefix(TRAEFIK_CERT_DIR)
+        .is_some_and(|path| path.starts_with('/'))
         && !path.contains("..")
         && path
             .bytes()

@@ -377,14 +377,29 @@ if sys.argv[2] != "latest" and manifest.get("version") != sys.argv[2]:
 images=manifest.get("images", {})
 print(images.get("panel", ""))
 print(images.get("cache", ""))
+print(images.get("edge", ""))
 PY
 )" || die "release.json is invalid or is for another version"
 manifest_panel="$(printf '%s\n' "$manifest_images" | sed -n '1p')"
 manifest_cache="$(printf '%s\n' "$manifest_images" | sed -n '2p')"
+manifest_edge="$(printf '%s\n' "$manifest_images" | sed -n '3p')"
 case "$manifest_panel" in *@sha256:[0-9a-f]*) ;; *) die "release.json does not pin the panel image by digest" ;; esac
 case "$manifest_cache" in *@sha256:[0-9a-f]*) ;; *) die "release.json does not pin the cache image by digest" ;; esac
+case "$manifest_edge" in ""|*@sha256:[0-9a-f]*) ;; *) die "release.json does not pin the Edge image by digest" ;; esac
 [ -n "$PANEL_IMAGE_OVERRIDE" ] || PANEL_IMAGE="$manifest_panel"
 [ -n "$CACHE_IMAGE_OVERRIDE" ] || CACHE_IMAGE="$manifest_cache"
+
+case "$(docker container inspect -f '{{.State.Status}}' dymini-edge-switch 2>/dev/null || true)" in
+	created|running|restarting) die "wait for the edge proxy switch to finish before running the installer" ;;
+esac
+edge_active=0
+if [ "$(docker container inspect -f '{{.State.Running}}' dymini-edge 2>/dev/null || true)" = "true" ]; then
+	edge_active=1
+	case "$ports" in
+		close) [ -f "$ETC/ports.closed" ] || die "switch back to Traefik in System -> Edge proxy before changing public ports" ;;
+		open) [ ! -f "$ETC/ports.closed" ] || die "switch back to Traefik in System -> Edge proxy before changing public ports" ;;
+	esac
+fi
 
 if [ -n "$restore" ]; then
 	[ -f "$restore" ] || die "$restore does not exist"
@@ -527,26 +542,30 @@ info "writing the Traefik configuration"
 	echo "        entryPoint: web"
 	[ -z "$email" ] || printf '      email: "%s"\n' "$email"
 } >"$DATA/traefik/traefik.yml"
-# Published ports cannot change on a running container, so Traefik is replaced
-# when it listens differently from what was asked for.
-if docker container inspect dymini-panel-traefik >/dev/null 2>&1; then
-	listening=0
-	if docker container inspect -f '{{json .HostConfig.PortBindings}}' dymini-panel-traefik | grep -q '"443/tcp"'; then
-		listening=1
+if [ "$edge_active" -eq 1 ]; then
+	info "Dymini Edge is active; preserving its listeners and the stopped Traefik rollback container"
+else
+	# Published ports cannot change on a running container, so Traefik is replaced
+	# when it listens differently from what was asked for.
+	if docker container inspect dymini-panel-traefik >/dev/null 2>&1; then
+		listening=0
+		if docker container inspect -f '{{json .HostConfig.PortBindings}}' dymini-panel-traefik | grep -q '"443/tcp"'; then
+			listening=1
+		fi
+		if [ "$listening" -eq "$ports_closed" ]; then
+			info "recreating dymini-panel-traefik to change its published ports"
+			docker rm -f dymini-panel-traefik >/dev/null
+		fi
 	fi
-	if [ "$listening" -eq "$ports_closed" ]; then
-		info "recreating dymini-panel-traefik to change its published ports"
-		docker rm -f dymini-panel-traefik >/dev/null
+	if ! docker container inspect dymini-panel-traefik >/dev/null 2>&1; then
+		info "starting dymini-panel-traefik"
+		# shellcheck disable=SC2086
+		docker run -d --name dymini-panel-traefik --restart unless-stopped \
+			--network dymini-panel-proxy $traefik_ports \
+			--oom-score-adj -900 --cpu-shares 2048 --memory-reservation 64m \
+			-v "$DATA/traefik:/etc/dymini-panel/traefik" \
+			"$TRAEFIK_IMAGE" --configFile=/etc/dymini-panel/traefik/traefik.yml >/dev/null
 	fi
-fi
-if ! docker container inspect dymini-panel-traefik >/dev/null 2>&1; then
-	info "starting dymini-panel-traefik"
-	# shellcheck disable=SC2086
-	docker run -d --name dymini-panel-traefik --restart unless-stopped \
-		--network dymini-panel-proxy $traefik_ports \
-		--oom-score-adj -900 --cpu-shares 2048 --memory-reservation 64m \
-		-v "$DATA/traefik:/etc/dymini-panel/traefik" \
-		"$TRAEFIK_IMAGE" --configFile=/etc/dymini-panel/traefik/traefik.yml >/dev/null
 fi
 # A migrated Rudder installation keeps its deployed services and pre-rebrand
 # cloudflared replicas on the old rudder-proxy network, and old Traefik dynamic
@@ -605,6 +624,7 @@ DATABASE_URL="$(database_url)" docker run -d --name "$PANEL" --restart unless-st
 	-e DYMINI_PANEL_MASTER_KEY_FILE=/etc/dymini-panel/master.key \
 	-e DYMINI_PANEL_DATA_DIR="$DATA" \
 	-e DYMINI_PANEL_HOST_PROC=/host/proc \
+	-e DYMINI_PANEL_EDGE_IMAGE="$manifest_edge" \
 	-e DYMINI_PANEL_CACHE_ADMIN_URL=http://dymini-panel-cache:9090 \
 	-e DYMINI_PANEL_PUBLIC_URL="$public_url" \
 	-e DYMINI_PANEL_AGENT_URL="$agent_url" \

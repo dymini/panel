@@ -70,6 +70,10 @@ accepts `template`, `scopes`, and `allowed_tools` under `auth:write`.
 
 With `logs:read`, `get_v1_services__id__logs` returns recent container logs of any service (`tail`, default 200). For a Compose stack it combines every compose service under `==> name <==` headers. To read one compose service, call `get_v1_services__id__stack_logs` (`stacks:read`) with `service=<name>`; omit `service` to get the combined logs, and read the stack's service names from `services`. Secret environment values are masked as `***`: values under a credential-looking key (`*_PASSWORD`, `*_TOKEN`, `*_SECRET`, `*_KEY`, `DATABASE_URL`, …), values that look generated, and passwords inside connection URLs. Masking applies to whole tokens only, and booleans, `null` and short numbers are never masked. Live tail and the container terminal are browser-only (WebSocket) and are not MCP tools.
 
+## Switching the edge proxy
+
+Use `get_v1_servers__id__edge_proxy` with `system:read` to inspect which proxy is active on a server. With `system:write`, call `put_v1_servers__id__edge_proxy` with `engine: "dymini_edge"` or `engine: "traefik"`. Poll the status tool until `switching` is false. A report of `complete` and the requested active engine confirms the handover. A report of `rolled_back` means the host restored the previous proxy. [Dymini Edge guide](edge.md)
+
 ## Databases
 
 Agents can look after managed databases with the `databases` tools: read health

@@ -15,6 +15,7 @@ mod database;
 pub mod dbconsole;
 mod driver;
 mod dymini_panel_image;
+mod edge;
 mod envelope;
 mod envfile;
 mod error;
@@ -154,6 +155,10 @@ pub use stack::{
 };
 pub use template::{ResolvedTemplate, Template, TemplateVariable, VariableKind};
 pub mod plugin;
+pub use edge::{
+    EdgeConfig, EdgeEngine, EdgePhase, EdgeReport, EdgeStatus, EdgeSwitch, EDGE_CONTAINER,
+    EDGE_ROUTES_FILE,
+};
 pub use plugin::{Plugin, PluginDescriptor};
 pub use traefik::{
     preview_hostname, render_dynamic_config, render_dynamic_config_for,

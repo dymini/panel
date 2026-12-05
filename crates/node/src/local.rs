@@ -46,8 +46,8 @@ pub const DEFAULT_CACHE_ADMIN: &str = "http://127.0.0.1:9090";
 
 pub struct LocalDriver {
     docker: Option<Docker>,
-    root: PathBuf,
-    socket: Option<PathBuf>,
+    pub(crate) root: PathBuf,
+    pub(crate) socket: Option<PathBuf>,
     cache_admin: String,
     host_proc: PathBuf,
     cpu_previous: std::sync::Mutex<Option<dymini_panel_core::CpuTimes>>,
@@ -149,6 +149,14 @@ impl LocalDriver {
 
 #[async_trait]
 impl NodeDriver for LocalDriver {
+    async fn edge_status(&self) -> Result<dymini_panel_core::EdgeStatus, Error> {
+        crate::edge::status(self).await
+    }
+
+    async fn edge_switch(&self, request: &dymini_panel_core::EdgeSwitch) -> Result<(), Error> {
+        crate::edge::launch(self, request).await
+    }
+
     async fn docker_info(&self) -> Result<DockerInfo, Error> {
         let version = self.docker()?.version().await.map_err(Self::node)?;
         let info = self.docker()?.info().await.map_err(Self::node)?;
@@ -582,23 +590,35 @@ impl NodeDriver for LocalDriver {
                 .await
                 .map_err(Self::node)?;
         }
-        tokio::fs::write(&path, bytes).await.map_err(Self::node)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            tokio::fs::set_permissions(
-                &path,
-                std::fs::Permissions::from_mode(file_mode(relative_path)),
-            )
-            .await
-            .map_err(Self::node)?;
-            if shared_with_cache(relative_path) {
-                // Root (the agent) can always set the group; the panel is a member of it.
-                // Files created in the setgid cache directory already carry it.
-                let _ = std::os::unix::fs::chown(&path, None, Some(CACHE_GID));
+        let bytes = bytes.to_vec();
+        let relative_path = relative_path.to_owned();
+        tokio::task::spawn_blocking(move || -> Result<(), Error> {
+            use std::io::Write as _;
+
+            let parent = path.parent().expect("confined file has a parent");
+            let mut file = tempfile::NamedTempFile::new_in(parent).map_err(Self::node)?;
+            file.write_all(&bytes).map_err(Self::node)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if relative_path == dymini_panel_core::EDGE_ROUTES_FILE
+                    || relative_path.starts_with("traefik/certs/")
+                {
+                    let _ = std::os::unix::fs::chown(file.path(), Some(10001), None);
+                }
+                if shared_with_cache(&relative_path) {
+                    // The agent can set the group. Panel writes inherit the cache directory's group.
+                    let _ = std::os::unix::fs::chown(file.path(), None, Some(CACHE_GID));
+                }
+                file.as_file()
+                    .set_permissions(std::fs::Permissions::from_mode(file_mode(&relative_path)))
+                    .map_err(Self::node)?;
             }
-        }
-        Ok(())
+            file.persist(path).map_err(Self::node)?;
+            Ok(())
+        })
+        .await
+        .map_err(Self::node)?
     }
 
     async fn compose(
