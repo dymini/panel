@@ -21,3 +21,14 @@ The runtime accepts a Panel route snapshot with `--config` and listens on ports 
 For migration, pass the Traefik ACME file using `--legacy-acme`. Edge can serve valid certificates from that file and ignores the Traefik account key. Use `--check --require-certificates` to verify that each direct HTTPS host has usable TLS material before switching traffic.
 
 Pass a persistent, private directory with `--acme-state-dir` to enable HTTP-01 issuance and renewal for direct Let's Encrypt domains. Edge saves its own account credentials and renewed keys in that directory. Port 80 must reach Edge for HTTP-01 validation.
+
+## Performance benchmark
+
+We compared the optimized Linux x86-64 Dymini Edge container with Traefik v3.3 on a Ryzen 5 5500U. Each proxy had a two-vCPU limit and two runtime workers. Both forwarded the same small HTTPS response from Nginx using the same certificate. Access logging, authentication, and caching were disabled in both. Each result is the median of three six-second runs with 32 concurrent clients. CPU and memory are Docker samples taken during the runs. All measured requests returned HTTP 200. [Load generator](https://github.com/hatoo/oha/releases/tag/v1.17.0)
+
+| Protocol | Proxy | Requests/s | p99 latency | CPU | Memory |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HTTP/1.1 | Traefik | 22,124 | 4.37 ms | 158.9% | 52.6 MiB |
+| HTTP/1.1 | Dymini Edge | 37,874 | 1.54 ms | 137.5% | 6.4 MiB |
+| HTTP/2 | Traefik | 14,658 | 5.79 ms | 160.8% | 52.1 MiB |
+| HTTP/2 | Dymini Edge | 28,760 | 1.83 ms | 150.1% | 7.8 MiB |

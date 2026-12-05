@@ -10,7 +10,7 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ### Added
 
-- **Try Dymini Edge Beta.** Switch a server from Traefik to the Rust proxy under **System → Edge proxy**. Dymini Edge reuses existing TLS certificates, and the server restores the previous proxy if the handover fails.
+- **Try Dymini Edge Beta.** Switch a server from Traefik to the Rust proxy under **System → Edge proxy**. Dymini Edge reuses existing TLS certificates, and the server waits for the new routes to answer before confirming the handover. If the checks fail, the server restores the previous proxy.
 
 ## [0.23.0] - 2026-12-04
 

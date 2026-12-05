@@ -369,6 +369,7 @@ async fn create_edge(
 }
 
 async fn check(driver: &LocalDriver, container: &str, published: bool) -> Result<(), Error> {
+    let mut last_problem = format!("{container} did not open its HTTP and HTTPS listeners");
     let ready = async {
         loop {
             if !running(driver, container).await? {
@@ -393,82 +394,92 @@ async fn check(driver: &LocalDriver, container: &str, published: bool) -> Result
             if driver.tcp_ready(container, HTTP).await?
                 && driver.tcp_ready(container, HTTPS).await?
             {
-                break;
+                match check_traffic(driver, container, published).await {
+                    Ok(()) => return Ok(()),
+                    Err(error) => last_problem = error.to_string(),
+                }
             }
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
-        let node = inspect(driver, container)
-            .await?
-            .expect("running container");
-        if published {
-            let published_ports = node
-                .network_settings
-                .and_then(|settings| settings.ports)
-                .unwrap_or_default();
-            for entries in published_ports.values().flatten() {
-                for entry in entries {
-                    let (Some(ip), Some(port)) =
-                        (entry.host_ip.as_deref(), entry.host_port.as_deref())
-                    else {
-                        continue;
-                    };
-                    let address = probe_ip(ip)?;
-                    tokio::net::TcpStream::connect((
-                        address,
-                        port.parse::<u16>().map_err(LocalDriver::node)?,
-                    ))
-                    .await
-                    .map_err(LocalDriver::node)?;
-                }
-            }
-        }
-        let config = load_routes(driver)?;
-        if let Some(route) = config
-            .routes
-            .into_iter()
-            .find(|route| route.name == "panel")
-        {
-            let ip = driver
-                .container_ipv4(container)
-                .await?
-                .ok_or_else(|| Error::Node("proxy has no IPv4 address".into()))?;
-            let tunnel = config.tunnel_hosts.contains(&route.host);
-            let port = if tunnel || route.tls != dymini_panel_core::TlsMode::None {
-                HTTPS
-            } else {
-                HTTP
-            };
-            let url = format!(
-                "{}://{}/api/health",
-                if port == HTTPS { "https" } else { "http" },
-                route.host
-            );
-            let response = reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .danger_accept_invalid_certs(true)
-                .resolve(
-                    &route.host,
-                    (ip.parse::<IpAddr>().map_err(LocalDriver::node)?, port).into(),
-                )
-                .build()
-                .map_err(LocalDriver::node)?
-                .get(url)
-                .send()
+    };
+    match tokio::time::timeout(Duration::from_secs(12), ready).await {
+        Ok(result) => result,
+        Err(_) => Err(Error::Node(last_problem)),
+    }
+}
+
+async fn check_traffic(
+    driver: &LocalDriver,
+    container: &str,
+    published: bool,
+) -> Result<(), Error> {
+    let node = inspect(driver, container)
+        .await?
+        .ok_or_else(|| Error::Node(format!("{container} disappeared while probing it")))?;
+    if published {
+        let published_ports = node
+            .network_settings
+            .and_then(|settings| settings.ports)
+            .unwrap_or_default();
+        for entries in published_ports.values().flatten() {
+            for entry in entries {
+                let (Some(ip), Some(port)) = (entry.host_ip.as_deref(), entry.host_port.as_deref())
+                else {
+                    continue;
+                };
+                let address = probe_ip(ip)?;
+                tokio::net::TcpStream::connect((
+                    address,
+                    port.parse::<u16>().map_err(LocalDriver::node)?,
+                ))
                 .await
                 .map_err(LocalDriver::node)?;
-            if !response.status().is_success() {
-                return Err(Error::Node(format!(
-                    "Panel health through proxy returned {}",
-                    response.status()
-                )));
             }
         }
-        Ok(())
-    };
-    tokio::time::timeout(Duration::from_secs(12), ready)
-        .await
-        .map_err(|_| Error::Node(format!("{container} did not become ready")))?
+    }
+    let config = load_routes(driver)?;
+    if let Some(route) = config
+        .routes
+        .into_iter()
+        .find(|route| route.name == "panel")
+    {
+        let ip = driver
+            .container_ipv4(container)
+            .await?
+            .ok_or_else(|| Error::Node("proxy has no IPv4 address".into()))?;
+        let tunnel = config.tunnel_hosts.contains(&route.host);
+        let port = if tunnel || route.tls != dymini_panel_core::TlsMode::None {
+            HTTPS
+        } else {
+            HTTP
+        };
+        let url = format!(
+            "{}://{}/api/health",
+            if port == HTTPS { "https" } else { "http" },
+            route.host
+        );
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .danger_accept_invalid_certs(true)
+            .resolve(
+                &route.host,
+                (ip.parse::<IpAddr>().map_err(LocalDriver::node)?, port).into(),
+            )
+            .build()
+            .map_err(LocalDriver::node)?
+            .get(url)
+            .send()
+            .await
+            .map_err(LocalDriver::node)?;
+        if !response.status().is_success() {
+            return Err(Error::Node(format!(
+                "Panel health through proxy returned {}",
+                response.status()
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn probe_ip(binding: &str) -> Result<IpAddr, Error> {
