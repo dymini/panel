@@ -11,7 +11,7 @@ Dymini Panel is a lightweight, self-hosted deployment platform, an alternative t
 What you get:
 
 - **Apps** from container images (including private registries such as GHCR) or from Git with Dockerfile, Nixpacks, or static builds, push webhooks (one-click GitHub App setup), health-checked deploys, and rollback.
-- **Domains and TLS** through Traefik v3 (Let's Encrypt or uploaded certificates), plus an optional Pingora-based HTTP cache per server.
+- **Domains and TLS** through Traefik v3 or [Dymini Edge Beta](docs/edge.md), with Let's Encrypt, uploaded certificates, and optional HTTP caching per server.
 - **Databases**: Postgres, MySQL, MariaDB, MongoDB, and Redis, with streaming encrypted backups to any S3-compatible storage.
 - **Docker Compose stacks** and 11 one-click templates (n8n, Uptime Kuma, Gitea, Vaultwarden, Ghost, WordPress, and more).
 - **Operations**: central logs with live tail, a web terminal, metrics and alerts (Telegram, Discord, Slack, webhooks, email), a load guard that keeps the panel reachable when builds or traffic overload the server, panel backup and disaster recovery, and signed self-updates with rollback.

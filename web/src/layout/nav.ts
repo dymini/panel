@@ -156,6 +156,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
           { to: "/system", label: msg("Overview & updates"), icon: "settings", end: true },
           { to: "/system/health", label: msg("Health check"), icon: "shield" },
           { to: "/system/backups", label: msg("Backups"), icon: "archive" },
+          { to: "/system/edge-proxy", label: msg("Edge proxy"), icon: "globe" },
         ],
       },
     ],

@@ -707,8 +707,8 @@ async fn restore_if_migrated(config: &Config, args: &UpdaterArgs) -> anyhow::Res
     Ok(Some(()))
 }
 
-/// Cache image the running panel version ships with, from its verified release.
-pub async fn target_cache_image(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
+/// The signed manifest for the currently running version, when available.
+async fn running_release(pool: &PgPool) -> Result<Option<ReleaseManifest>, sqlx::Error> {
     let applied = sqlx::query_scalar!(
         r#"
         SELECT manifest FROM update_history
@@ -722,18 +722,34 @@ pub async fn target_cache_image(pool: &PgPool) -> Result<Option<String>, sqlx::E
     .flatten()
     .and_then(|value| serde_json::from_value::<ReleaseManifest>(value).ok());
     if let Some(manifest) = applied {
-        return Ok(Some(manifest.images.cache));
+        return Ok(Some(manifest));
     }
     Ok(last_check(pool)
         .await?
         .and_then(|check| check.manifest)
-        .filter(|manifest| manifest.version == dymini_panel_core::VERSION)
+        .filter(|manifest| manifest.version == dymini_panel_core::VERSION))
+}
+
+/// Cache image the running panel version ships with, from its verified release.
+pub async fn target_cache_image(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
+    Ok(running_release(pool)
+        .await?
         .map(|manifest| manifest.images.cache)
-        .or_else(|| {
-            std::env::var("DYMINI_PANEL_CACHE_IMAGE")
-                .ok()
-                .filter(|v| !v.is_empty())
-        }))
+        .or_else(|| configured_image("DYMINI_PANEL_CACHE_IMAGE")))
+}
+
+pub async fn target_edge_image(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
+    Ok(running_release(pool)
+        .await?
+        .and_then(|manifest| manifest.images.edge)
+        .or_else(|| configured_image("DYMINI_PANEL_EDGE_IMAGE"))
+        .filter(|image| dymini_panel_core::validate_pinned_image(image).is_ok()))
+}
+
+fn configured_image(variable: &str) -> Option<String> {
+    std::env::var(variable)
+        .ok()
+        .filter(|value| !value.is_empty())
 }
 
 /// Agent and cache versions per server.

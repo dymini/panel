@@ -7,7 +7,8 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use dymini_panel_core::{
     matching_certificate, preview_hostname, validate_host, validate_key_and_chain, validate_name,
-    validate_path_prefix, validate_registry_url, HostMatch,
+    validate_path_prefix, validate_registry_url, EdgeEngine, EdgeStatus, EdgeSwitch, HostMatch,
+    NodeDriver,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -194,8 +195,23 @@ struct RegistryRow {
     has_password: bool,
 }
 
+#[derive(Serialize, ToSchema)]
+pub struct EdgeProxyView {
+    pub status: EdgeStatus,
+    pub available: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct SwitchEdgeProxy {
+    pub engine: EdgeEngine,
+}
+
 pub fn router() -> axum::Router<AppState> {
     axum::Router::new()
+        .route(
+            "/api/v1/servers/{id}/edge-proxy",
+            get(edge_proxy).put(switch_edge_proxy),
+        )
         .route("/api/v1/domains", get(crate::domain_routing::inventory))
         .route(
             "/api/v1/domains/routing-options",
@@ -246,6 +262,121 @@ pub fn router() -> axum::Router<AppState> {
             get(deployment_logs),
         )
         .route("/api/v1/panel", get(get_panel).patch(update_panel))
+}
+
+async fn edge_node(
+    state: &AppState,
+    id: Uuid,
+) -> Result<(String, std::sync::Arc<dyn NodeDriver>), ApiError> {
+    let kind = sqlx::query_scalar!(r#"SELECT kind FROM servers WHERE id = $1"#, id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(ApiError::database)?
+        .ok_or_else(|| not_found("server not found"))?;
+    let driver = if kind == "local" {
+        state.local_driver.clone()
+    } else {
+        state.agents.driver(id).ok_or_else(|| {
+            conflict(
+                "agent_offline",
+                "Connect the server agent to manage its proxy.",
+            )
+        })?
+    };
+    Ok((kind, driver))
+}
+
+async fn edge_proxy(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<EdgeProxyView>, ApiError> {
+    auth.require_admin()?;
+    let (_, driver) = edge_node(&state, id).await?;
+    let status = driver.edge_status().await.map_err(core_error)?;
+    let available = crate::update::target_edge_image(&state.pool)
+        .await
+        .map_err(ApiError::database)?
+        .is_some();
+    Ok(Json(EdgeProxyView { status, available }))
+}
+
+async fn switch_edge_proxy(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<SwitchEdgeProxy>,
+) -> Result<(StatusCode, Json<EdgeProxyView>), ApiError> {
+    auth.require_admin()?;
+    auth.require_write()?;
+    let (kind, driver) = edge_node(&state, id).await?;
+    let status = driver.edge_status().await.map_err(core_error)?;
+    if status.switching {
+        return Err(conflict(
+            "edge_switch_running",
+            "An edge proxy switch is already running.",
+        ));
+    }
+    let image = crate::update::target_edge_image(&state.pool)
+        .await
+        .map_err(ApiError::database)?
+        .ok_or_else(|| {
+            conflict(
+                "edge_image_unavailable",
+                "The installed release has no verified Dymini Edge image.",
+            )
+        })?;
+    if status.engine == Some(body.engine) {
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(EdgeProxyView {
+                status,
+                available: true,
+            }),
+        ));
+    }
+    if status.engine != Some(body.engine.other()) {
+        return Err(conflict(
+            "edge_proxy_unavailable",
+            "Exactly one managed proxy must be running before switching.",
+        ));
+    }
+    if body.engine == EdgeEngine::DyminiEdge
+        && !publish::publish_server_routes(&state, id, &kind, None).await?
+    {
+        return Err(conflict(
+            "agent_offline",
+            "The agent disconnected before the proxy configuration could be published.",
+        ));
+    }
+    driver
+        .edge_switch(&EdgeSwitch {
+            engine: body.engine,
+            image,
+        })
+        .await
+        .map_err(core_error)?;
+    audit::record(
+        &state.pool,
+        Some(auth.id),
+        "server.edge_switch",
+        "server",
+        Some(&id.to_string()),
+        json!({ "engine": body.engine }),
+        None,
+    )
+    .await;
+    let status = EdgeStatus {
+        switching: true,
+        ..status
+    };
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(EdgeProxyView {
+            status,
+            available: true,
+        }),
+    ))
 }
 
 async fn list_certificates(

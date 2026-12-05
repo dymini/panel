@@ -23,7 +23,7 @@ nav:
   - group: { en: Get started, vi: Bắt đầu }
     pages: [cli.md, panel-https.md, names.md]
   - group: { en: Deploy, vi: Triển khai }
-    pages: [stacks.md, github-app.md, build-hosts.md, agent.md, domains.md, cache.md]
+    pages: [stacks.md, github-app.md, build-hosts.md, agent.md, domains.md, edge.md, cache.md]
   - group: { en: Operate, vi: Vận hành }
     pages: [databases.md, health.md, logs.md, monitoring.md, load-guard.md, backups.md, disaster-recovery.md, updates.md]
   - group: { en: Access and security, vi: Truy cập và bảo mật }

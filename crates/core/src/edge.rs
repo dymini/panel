@@ -49,3 +49,60 @@ impl EdgeConfig {
         Ok(())
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum EdgeEngine {
+    Traefik,
+    DyminiEdge,
+}
+
+impl EdgeEngine {
+    pub fn container(self) -> &'static str {
+        match self {
+            Self::Traefik => crate::TRAEFIK_CONTAINER,
+            Self::DyminiEdge => EDGE_CONTAINER,
+        }
+    }
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::Traefik => Self::DyminiEdge,
+            Self::DyminiEdge => Self::Traefik,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EdgeSwitch {
+    pub engine: EdgeEngine,
+    pub image: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct EdgeStatus {
+    pub engine: Option<EdgeEngine>,
+    pub switching: bool,
+    pub report: Option<EdgeReport>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct EdgeReport {
+    pub requested: EdgeEngine,
+    pub phase: EdgePhase,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum EdgePhase {
+    Validating,
+    Switching,
+    Complete,
+    RolledBack,
+    Failed,
+}

@@ -17,7 +17,7 @@ use dymini_panel_edge::http::{
 use hyper::body::Incoming;
 use hyper_util::client::legacy::{connect::HttpConnector, Client};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::config::{Route, Snapshot};
 
@@ -25,6 +25,7 @@ pub struct Proxy {
     pub routes: ArcSwap<Snapshot>,
     pub challenge: ArcSwapOption<crate::acme::Challenge>,
     client: Client<HttpConnector, Body>,
+    grpc: Client<HttpConnector, Body>,
     auth_slots: Arc<Semaphore>,
 }
 
@@ -32,6 +33,7 @@ pub struct Proxy {
 pub struct Peer {
     pub address: IpAddr,
     pub server_name: Option<Arc<str>>,
+    pub connection_slot: Arc<OwnedSemaphorePermit>,
 }
 
 impl Proxy {
@@ -46,6 +48,11 @@ impl Proxy {
                 .pool_timer(TokioTimer::new())
                 .pool_idle_timeout(Duration::from_secs(90))
                 .pool_max_idle_per_host(64)
+                .build(connector.clone()),
+            grpc: Client::builder(TokioExecutor::new())
+                .http2_only(true)
+                .pool_timer(TokioTimer::new())
+                .pool_idle_timeout(Duration::from_secs(90))
                 .build(connector),
             auth_slots: Arc::new(Semaphore::new(
                 std::thread::available_parallelism().map_or(1, |cpus| cpus.get().clamp(1, 8)),
@@ -148,6 +155,12 @@ impl Proxy {
         host: &str,
     ) -> Response {
         let websocket = is_websocket(request.headers()).then(|| hyper::upgrade::on(&mut request));
+        let grpc = request
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("application/grpc"))
+            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(['+', ';']));
         clean_request_headers(request.headers_mut(), host, peer);
         if route.gate {
             let gate = snapshot.gate.as_ref().expect("validated gate");
@@ -179,8 +192,17 @@ impl Proxy {
             set_websocket_headers(request.headers_mut());
         }
         *request.uri_mut() = uri;
-        *request.version_mut() = Version::HTTP_11;
-        let Ok(mut response) = self.client.request(request).await else {
+        let client = if grpc {
+            request
+                .headers_mut()
+                .insert(header::TE, HeaderValue::from_static("trailers"));
+            *request.version_mut() = Version::HTTP_2;
+            &self.grpc
+        } else {
+            *request.version_mut() = Version::HTTP_11;
+            &self.client
+        };
+        let Ok(mut response) = client.request(request).await else {
             return StatusCode::BAD_GATEWAY.into_response();
         };
         let switched = response.status() == StatusCode::SWITCHING_PROTOCOLS;
@@ -192,7 +214,9 @@ impl Proxy {
                 return StatusCode::BAD_GATEWAY.into_response();
             };
             set_websocket_headers(response.headers_mut());
+            let connection_slot = peer.connection_slot.clone();
             tokio::spawn(async move {
+                let _connection_slot = connection_slot;
                 if let Ok((downstream, upstream)) = tokio::try_join!(downstream, upstream) {
                     let _ = tokio::io::copy_bidirectional(
                         &mut TokioIo::new(downstream),
@@ -215,18 +239,10 @@ impl Proxy {
         let mut call = Request::new(Body::empty());
         *call.uri_mut() = gate.clone();
         let headers = call.headers_mut();
-        for name in [
-            header::COOKIE.as_str(),
-            header::AUTHORIZATION.as_str(),
-            "x-forwarded-host",
-            "x-forwarded-for",
-            "x-forwarded-proto",
-            "x-forwarded-port",
-        ] {
-            for value in request_headers.get_all(name) {
-                headers.append(name, value.clone());
-            }
-        }
+        *headers = request_headers.clone();
+        headers.remove(header::HOST);
+        headers.remove(header::CONTENT_LENGTH);
+        headers.remove(header::EXPECT);
         headers.insert(
             "x-forwarded-uri",
             HeaderValue::from_str(upstream.path_and_query().expect("origin URI").as_str())

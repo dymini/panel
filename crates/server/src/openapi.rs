@@ -77,8 +77,9 @@ use crate::routes::db_console::{
 };
 use crate::routes::docs::{DocHit, DocPage, DocSearchResponse, DocSummary};
 use crate::routes::edge::{
-    CertificateView, CreateDomain, CreateRegistry, DeployBody, DomainView, PanelView,
-    PreviewDomain, RegistryView, RollbackBody, UpdateDomain, UpdatePanel, UploadCertificate,
+    CertificateView, CreateDomain, CreateRegistry, DeployBody, DomainView, EdgeProxyView,
+    PanelView, PreviewDomain, RegistryView, RollbackBody, SwitchEdgeProxy, UpdateDomain,
+    UpdatePanel, UploadCertificate,
 };
 use crate::routes::git::{
     BuildAccepted, BuildQueueView, CreateGitProvider, GitProviderView, ServiceBuildSettings,
@@ -231,6 +232,12 @@ use crate::routes::mfa::{
         PanelView,
         PanelSslCheck,
         UpdatePanel,
+        EdgeProxyView,
+        SwitchEdgeProxy,
+        dymini_panel_core::EdgeEngine,
+        dymini_panel_core::EdgePhase,
+        dymini_panel_core::EdgeReport,
+        dymini_panel_core::EdgeStatus,
         GitProviderView,
         GithubRepoView,
         GithubBranchesView,
@@ -1426,6 +1433,24 @@ pub(crate) const ROUTES: &[Route] = &[
         request: None,
         response: Some("SystemHealth"),
         status: 200,
+    },
+    Route {
+        path: "/api/v1/servers/{id}/edge-proxy",
+        method: HttpMethod::Get,
+        tag: "system",
+        summary: "Read a server’s active edge proxy and its latest switch status (admin)",
+        request: None,
+        response: Some("EdgeProxyView"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/servers/{id}/edge-proxy",
+        method: HttpMethod::Put,
+        tag: "system",
+        summary: "Switch a server between Traefik and Dymini Edge Beta with preflight and rollback (admin)",
+        request: Some("SwitchEdgeProxy"),
+        response: Some("EdgeProxyView"),
+        status: 202,
     },
     Route {
         path: "/api/v1/servers/{id}/health",

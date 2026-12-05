@@ -201,3 +201,136 @@ async fn serve_test(legacy: bool) {
     connection_task.abort();
     backend_task.abort();
 }
+
+#[tokio::test]
+async fn websocket_upgrades_keep_a_connection_slot_and_relay_frames() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+
+    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = document(backend.local_addr().unwrap().port());
+    let backend_task = tokio::spawn(async move {
+        let (stream, _) = backend.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let message = socket.next().await.unwrap().unwrap();
+        socket.send(message).await.unwrap();
+        assert!(socket.next().await.unwrap().unwrap().is_close());
+        socket.flush().await.unwrap();
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (_drain, receiver) = watch::channel(false);
+    let slots = Arc::new(Semaphore::new(1));
+    let edge_task = tokio::spawn(accept(
+        listener,
+        false,
+        test_proxy(config),
+        slots.clone(),
+        receiver,
+    ));
+    let mut request = format!("ws://{address}/socket")
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("host", "app.example.com".parse().unwrap());
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    socket
+        .send(Message::Text("through edge".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        socket.next().await.unwrap().unwrap().into_text().unwrap(),
+        "through edge"
+    );
+    assert_eq!(slots.available_permits(), 0);
+    socket.close(None).await.unwrap();
+    assert!(socket.next().await.unwrap().unwrap().is_close());
+    backend_task.await.unwrap();
+    edge_task.abort();
+}
+
+#[tokio::test]
+async fn grpc_uses_h2_upstream_and_preserves_response_trailers() {
+    use futures_util::stream;
+    use http_body_util::{BodyExt, StreamBody};
+    use hyper::body::Frame;
+
+    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = document(backend.local_addr().unwrap().port());
+    let backend_task = tokio::spawn(async move {
+        let (stream, _) = backend.accept().await.unwrap();
+        hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+            .serve_connection(
+                TokioIo::new(stream),
+                service_fn(
+                    |request: hyper::Request<hyper::body::Incoming>| async move {
+                        assert_eq!(request.version(), hyper::Version::HTTP_2);
+                        assert_eq!(request.headers()["te"], "trailers");
+                        let mut trailers = hyper::HeaderMap::new();
+                        trailers.insert("grpc-status", "0".parse().unwrap());
+                        let frames = [
+                            Frame::data(hyper::body::Bytes::from_static(b"message")),
+                            Frame::trailers(trailers),
+                        ];
+                        Ok::<_, Infallible>(
+                            hyper::Response::builder()
+                                .header("content-type", "application/grpc")
+                                .body(StreamBody::new(stream::iter(
+                                    frames.into_iter().map(Ok::<_, Infallible>),
+                                )))
+                                .unwrap(),
+                        )
+                    },
+                ),
+            )
+            .await
+            .unwrap();
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (_drain, receiver) = watch::channel(false);
+    let edge_task = tokio::spawn(accept(
+        listener,
+        false,
+        test_proxy(config),
+        Arc::new(Semaphore::new(1)),
+        receiver,
+    ));
+    let tcp = TcpStream::connect(address).await.unwrap();
+    let (mut client, connection) =
+        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tcp))
+            .await
+            .unwrap();
+    let connection_task = tokio::spawn(connection);
+    let response = client
+        .send_request(
+            hyper::Request::post("http://app.example.com/service/call")
+                .header("content-type", "application/grpc")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let response = response.into_body().collect().await.unwrap();
+    assert_eq!(response.trailers().unwrap()["grpc-status"], "0");
+    assert_eq!(response.to_bytes(), "message");
+    backend_task.abort();
+    edge_task.abort();
+    connection_task.abort();
+}
+
+fn test_proxy(config: EdgeConfig) -> Arc<Proxy> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tunnel_cert = config::tunnel_certificate(&provider).unwrap();
+    let sources = CertificateSources {
+        custom_dir: PathBuf::new(),
+        legacy_acme: None,
+        edge_acme: None,
+        provider,
+        tunnel_cert,
+    };
+    let snapshot = Snapshot::load(&serde_json::to_vec(&config).unwrap(), &sources).unwrap();
+    Arc::new(Proxy::new(snapshot))
+}

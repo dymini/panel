@@ -85,7 +85,7 @@ async fn publish_server_with_dns_inner(
     publish_server_routes(state, server_id, &kind, None).await
 }
 
-async fn publish_server_routes(
+pub(crate) async fn publish_server_routes(
     state: &AppState,
     server_id: Uuid,
     kind: &str,

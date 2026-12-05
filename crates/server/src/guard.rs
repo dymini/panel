@@ -18,8 +18,9 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use dymini_panel_core::{
     read_host_pressure, Assessment, CpuTimes, GuardLevel, GuardLimits, GuardReason, GuardTracker,
-    HostPressure, CONTROL_PLANE_CPU_SHARES, CONTROL_PLANE_OOM_SCORE_ADJ, DEFAULT_GUARD_CPU_PERCENT,
-    DEFAULT_MEMORY_RESERVE_PERCENT, GUARD_INTERVAL_SECS, PROXY_CPU_SHARES, TRAEFIK_CONTAINER,
+    HostPressure, NodeDriver, CONTROL_PLANE_CPU_SHARES, CONTROL_PLANE_OOM_SCORE_ADJ,
+    DEFAULT_GUARD_CPU_PERCENT, DEFAULT_MEMORY_RESERVE_PERCENT, EDGE_CONTAINER, GUARD_INTERVAL_SECS,
+    PROXY_CPU_SHARES, TRAEFIK_CONTAINER,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -485,9 +486,19 @@ pub async fn stop_builds(state: &AppState, error: &str) -> usize {
     queued.len() + state.stack_runs.stop_local_builds(error)
 }
 
-/// Raise the CPU weight of the panel, its database and Traefik, and remember how
+/// Raise the CPU weight of the panel, its database and active proxy, and remember how
 /// each one is protected.
 pub async fn protect_control_plane(state: &AppState) {
+    let proxy = if state
+        .local_driver
+        .container_running(EDGE_CONTAINER)
+        .await
+        .unwrap_or(false)
+    {
+        EDGE_CONTAINER
+    } else {
+        TRAEFIK_CONTAINER
+    };
     let targets = [
         (
             state.config.self_container.clone(),
@@ -501,12 +512,7 @@ pub async fn protect_control_plane(state: &AppState) {
             CONTROL_PLANE_CPU_SHARES,
             256 * MIB,
         ),
-        (
-            TRAEFIK_CONTAINER.to_owned(),
-            "proxy",
-            PROXY_CPU_SHARES,
-            64 * MIB,
-        ),
+        (proxy.to_owned(), "proxy", PROXY_CPU_SHARES, 64 * MIB),
     ];
     let mut views = Vec::with_capacity(targets.len());
     for (name, role, shares, reservation) in targets {

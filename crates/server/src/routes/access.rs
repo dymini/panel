@@ -1691,7 +1691,13 @@ pub(crate) async fn apply_edge_gate(
         .to_ascii_lowercase();
     let uri = forwarded(headers, "x-forwarded-uri").unwrap_or_else(|| "/".into());
     let path = uri.split('?').next().unwrap_or("/");
-    let routing_path = routing_path.unwrap_or(path);
+    let normalized = routing_path.is_none().then(|| {
+        let normalized = dymini_panel_edge::http::normalize_path(path).ok()?;
+        Some(dymini_panel_edge::http::routing_path(&normalized)?.into_owned())
+    });
+    let Some(routing_path) = routing_path.or_else(|| normalized.as_ref()?.as_deref()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     let method = forwarded(headers, "x-forwarded-method").unwrap_or_else(|| "GET".into());
     let ip = forwarded(headers, "x-forwarded-for")
         .and_then(|value| value.split(',').next().map(|item| item.trim().to_owned()))

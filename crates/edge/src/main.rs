@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use futures_util::{stream, TryStreamExt};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
@@ -25,8 +26,12 @@ use crate::proxy::{Peer, Proxy};
 #[derive(Parser)]
 #[command(version, about = "Rust ingress proxy for Dymini Panel")]
 struct Options {
-    #[arg(long)]
-    config: PathBuf,
+    #[arg(long, required_unless_present = "switch_job")]
+    config: Option<PathBuf>,
+    #[arg(long, requires = "node_data", hide = true)]
+    switch_job: Option<String>,
+    #[arg(long, hide = true)]
+    node_data: Option<PathBuf>,
     #[arg(long, default_value = dymini_panel_core::TRAEFIK_CERT_DIR)]
     certificate_dir: PathBuf,
     #[arg(long)]
@@ -37,6 +42,8 @@ struct Options {
     acme_email: Option<String>,
     #[arg(long)]
     require_certificates: bool,
+    #[arg(long)]
+    check_upstreams: bool,
     #[arg(long, default_value = "0.0.0.0:8080")]
     http: SocketAddr,
     #[arg(long, default_value = "0.0.0.0:8443")]
@@ -56,6 +63,18 @@ async fn main() -> Result<()> {
         .flatten_event(true)
         .with_ansi(false)
         .init();
+    if let Some(job) = options.switch_job {
+        let driver = dymini_panel_node::LocalDriver::connect("/var/lib/dymini-panel", None);
+        let request: dymini_panel_core::EdgeSwitch = serde_json::from_str(&job)?;
+        dymini_panel_node::edge::run(
+            &driver,
+            options.node_data.as_deref().expect("required host data"),
+            &request,
+        )
+        .await?;
+        return Ok(());
+    }
+    let config = options.config.expect("required Edge config");
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let sources = CertificateSources {
         tunnel_cert: config::tunnel_certificate(&provider)?,
@@ -64,7 +83,7 @@ async fn main() -> Result<()> {
         edge_acme: options.acme_state_dir.clone(),
         provider,
     };
-    let bytes = tokio::fs::read(&options.config)
+    let bytes = tokio::fs::read(&config)
         .await
         .context("read edge configuration")?;
     let snapshot = Snapshot::load(&bytes, &sources)?;
@@ -74,6 +93,9 @@ async fn main() -> Result<()> {
             "missing TLS certificates for {}",
             snapshot.missing_tls.join(", ")
         );
+    }
+    if options.check_upstreams {
+        check_upstreams(&snapshot).await?;
     }
     if options.check {
         return Ok(());
@@ -95,7 +117,7 @@ async fn main() -> Result<()> {
         ))
     });
     let reload = tokio::spawn(reload(
-        options.config,
+        config,
         sources,
         bytes,
         proxy.clone(),
@@ -132,6 +154,37 @@ async fn main() -> Result<()> {
     })
     .await;
     listeners
+}
+
+async fn check_upstreams(snapshot: &Snapshot) -> Result<()> {
+    let mut upstreams = std::collections::HashSet::new();
+    for host in snapshot.hosts.values() {
+        upstreams.extend(
+            host.paths
+                .iter()
+                .chain(&host.handoff)
+                .map(|route| &route.upstream),
+        );
+    }
+    if let Some(authority) = snapshot.gate.as_ref().and_then(|uri| uri.authority()) {
+        upstreams.insert(authority);
+    }
+    stream::iter(upstreams.into_iter().map(|upstream| {
+        Ok(async move {
+            let address = (
+                upstream.host(),
+                upstream.port_u16().context("missing upstream port")?,
+            );
+            tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(address))
+                .await
+                .with_context(|| format!("upstream {upstream} timed out"))?
+                .with_context(|| format!("upstream {upstream} is unavailable"))?;
+            Ok::<_, anyhow::Error>(())
+        })
+    }))
+    .try_buffer_unordered(16)
+    .try_for_each(|()| async { Ok(()) })
+    .await
 }
 
 async fn reload(
@@ -195,9 +248,12 @@ async fn accept(
                 let proxy = proxy.clone();
                 let drain = drain.clone();
                 connections.spawn(async move {
-                    let _permit = permit;
                     let _ = stream.set_nodelay(true);
-                    let peer = Peer { address: address.ip().to_canonical(), server_name: None };
+                    let peer = Peer {
+                        address: address.ip().to_canonical(),
+                        server_name: None,
+                        connection_slot: Arc::new(permit),
+                    };
                     if tls {
                         serve_tls(stream, peer, proxy, drain).await;
                     } else {

@@ -270,6 +270,12 @@ pub struct ExecOutput {
 #[async_trait]
 pub trait NodeDriver: Send + Sync {
     async fn docker_info(&self) -> Result<DockerInfo, Error>;
+    async fn edge_status(&self) -> Result<crate::EdgeStatus, Error> {
+        Err(unsupported("edge_status"))
+    }
+    async fn edge_switch(&self, _request: &crate::EdgeSwitch) -> Result<(), Error> {
+        Err(unsupported("edge_switch"))
+    }
     async fn pull_image(&self, image: &str, auth: Option<RegistryAuth>) -> Result<(), Error>;
     async fn create_container(&self, spec: &ContainerSpec) -> Result<String, Error>;
     async fn start_container(&self, id: &str) -> Result<(), Error>;
