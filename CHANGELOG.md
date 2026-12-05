@@ -8,6 +8,8 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.25.1] - 2026-12-05
+
 ### Fixed
 
 - **Login MFA form and dropdown layout on narrow screens.** Prevent the `/login` MFA code input and select dropdown menus from overflowing horizontally out of their containers or off the left edge of the screen.
