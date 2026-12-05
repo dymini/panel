@@ -334,3 +334,41 @@ fn test_proxy(config: EdgeConfig) -> Arc<Proxy> {
     let snapshot = Snapshot::load(&serde_json::to_vec(&config).unwrap(), &sources).unwrap();
     Arc::new(Proxy::new(snapshot))
 }
+
+#[tokio::test]
+async fn check_upstreams_honors_explicit_required_list_and_skips_unreachable_routes() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let live_port = listener.local_addr().unwrap().port();
+    let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_port = dead_listener.local_addr().unwrap().port();
+    drop(dead_listener);
+
+    let mut config = document(live_port);
+    config.routes.push(ProxyRoute {
+        name: "dead".into(),
+        host: "dead.example.com".into(),
+        path_prefix: "/".into(),
+        container: "localhost".into(),
+        port: dead_port,
+        https_redirect: false,
+        tls: TlsMode::None,
+        basic_auth_user: None,
+        basic_auth_hash: None,
+        gate: false,
+        access_handoff: false,
+    });
+    let proxy = test_proxy(config);
+    let snapshot = proxy.routes.load();
+
+    assert!(check_upstreams(&snapshot, &[]).await.is_err());
+    assert!(
+        check_upstreams(&snapshot, &[format!("localhost:{live_port}")])
+            .await
+            .is_ok()
+    );
+    assert!(
+        check_upstreams(&snapshot, &[format!("localhost:{dead_port}")])
+            .await
+            .is_err()
+    );
+}

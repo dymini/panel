@@ -1,7 +1,7 @@
 //! An independent Docker job owns the transition, including recovery if the
 //! panel or its agent disconnects while the public ports are being handed over.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 use std::net::IpAddr;
 use std::path::Path;
@@ -19,6 +19,7 @@ use dymini_panel_core::{
     Error, NodeDriver, EDGE_CONTAINER, EDGE_ROUTES_FILE, PROXY_CPU_SHARES, PROXY_NETWORK,
     TRAEFIK_CONTAINER,
 };
+use futures_util::{stream, StreamExt};
 
 use crate::LocalDriver;
 
@@ -240,6 +241,7 @@ async fn prepare(
     }
     remove_if_present(driver, EDGE_CONTAINER).await?;
     let email = legacy_email(driver)?;
+    let required = required_upstreams(driver, &routes, network).await?;
     let candidate = create_edge(
         driver,
         host_data,
@@ -248,9 +250,13 @@ async fn prepare(
         HashMap::new(),
         false,
         email.as_deref(),
+        &required,
     )
     .await?;
     let validation = async {
+        // Attach the preflight container to every network Traefik uses (without aliases)
+        // so it can resolve routes on legacy networks like `rudder-proxy`.
+        connect_extra_networks(driver, &candidate, network, None).await?;
         driver.start_container(&candidate).await?;
         check(driver, CANDIDATE, false).await
     }
@@ -266,17 +272,44 @@ async fn prepare(
         bindings,
         true,
         email.as_deref(),
+        &[],
     )
     .await?;
-    for network_name in network.keys().filter(|name| name.as_str() != PROXY_NETWORK) {
+    connect_extra_networks(
+        driver,
+        &edge,
+        network,
+        Some(vec![TRAEFIK_CONTAINER.into(), "rudder-traefik".into()]),
+    )
+    .await?;
+    Ok(())
+}
+
+fn extra_network_names(networks: &HashMap<String, EndpointSettings>) -> Vec<String> {
+    let mut names: Vec<String> = networks
+        .keys()
+        .filter(|name| name.as_str() != PROXY_NETWORK)
+        .cloned()
+        .collect();
+    names.sort();
+    names
+}
+
+async fn connect_extra_networks(
+    driver: &LocalDriver,
+    container: &str,
+    networks: &HashMap<String, EndpointSettings>,
+    aliases: Option<Vec<String>>,
+) -> Result<(), Error> {
+    for network_name in extra_network_names(networks) {
         driver
             .docker()?
             .connect_network(
-                network_name,
+                &network_name,
                 NetworkConnectRequest {
-                    container: edge.clone(),
+                    container: container.to_owned(),
                     endpoint_config: Some(EndpointSettings {
-                        aliases: Some(vec![TRAEFIK_CONTAINER.into(), "rudder-traefik".into()]),
+                        aliases: aliases.clone(),
                         ..Default::default()
                     }),
                 },
@@ -287,15 +320,118 @@ async fn prepare(
     Ok(())
 }
 
-async fn create_edge(
+fn container_ip_on_networks(
+    info: &ContainerInspectResponse,
+    traefik_networks: &HashMap<String, EndpointSettings>,
+) -> Option<String> {
+    let networks = info.network_settings.as_ref()?.networks.as_ref()?;
+    if traefik_networks.contains_key(PROXY_NETWORK) {
+        if let Some(ip) = networks
+            .get(PROXY_NETWORK)
+            .and_then(|endpoint| endpoint.ip_address.as_ref())
+            .filter(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())
+        {
+            return Some(ip.clone());
+        }
+    }
+    let mut keys: Vec<&String> = networks
+        .keys()
+        .filter(|name| traefik_networks.contains_key(name.as_str()))
+        .collect();
+    keys.sort();
+    for name in keys {
+        if let Some(ip) = networks
+            .get(name)
+            .and_then(|endpoint| endpoint.ip_address.as_ref())
+            .filter(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())
+        {
+            return Some(ip.clone());
+        }
+    }
+    None
+}
+
+/// Control-plane upstreams are always required; service route upstreams are
+/// checked only when their container is currently running and listening on a
+/// network shared with Traefik so stopped or unroutable services do not block
+/// switching proxies.
+async fn required_upstreams(
     driver: &LocalDriver,
-    host_data: &Path,
-    image: &str,
-    name: &str,
-    bindings: HashMap<String, Option<Vec<PortBinding>>>,
+    routes: &EdgeConfig,
+    traefik_networks: &HashMap<String, EndpointSettings>,
+) -> Result<Vec<String>, Error> {
+    let mut required = BTreeSet::new();
+    for route in &routes.routes {
+        if matches!(route.name.as_str(), "panel" | "access") {
+            required.insert(format!("{}:{}", route.container, route.port));
+        }
+    }
+    if let Some(gate) = &routes.gate {
+        required.insert(format!("{}:{}", gate.panel_container, gate.panel_port));
+    }
+    let mut candidates = BTreeSet::new();
+    for route in &routes.routes {
+        let authority = format!("{}:{}", route.container, route.port);
+        if !required.contains(&authority) {
+            candidates.insert((route.container.clone(), route.port));
+        }
+    }
+    let reachable: Vec<Option<String>> =
+        stream::iter(candidates.into_iter().map(|(container, port)| async move {
+            let Ok(Some(info)) = inspect(driver, &container).await else {
+                tracing::info!(
+                    container,
+                    port,
+                    "skipping unreachable route upstream during Edge preflight"
+                );
+                return None;
+            };
+            if info.state.as_ref().and_then(|state| state.running) != Some(true) {
+                tracing::info!(
+                    container,
+                    port,
+                    "skipping unreachable route upstream during Edge preflight"
+                );
+                return None;
+            }
+            let Some(ip) = container_ip_on_networks(&info, traefik_networks) else {
+                tracing::info!(
+                    container,
+                    port,
+                    "skipping unreachable route upstream during Edge preflight"
+                );
+                return None;
+            };
+            let connected = tokio::time::timeout(
+                Duration::from_secs(2),
+                tokio::net::TcpStream::connect((ip.as_str(), port)),
+            )
+            .await;
+            if matches!(connected, Ok(Ok(_))) {
+                Some(format!("{container}:{port}"))
+            } else {
+                tracing::info!(
+                    container,
+                    port,
+                    "skipping unreachable route upstream during Edge preflight"
+                );
+                None
+            }
+        }))
+        .buffer_unordered(16)
+        .collect()
+        .await;
+    for item in reachable.into_iter().flatten() {
+        required.insert(item);
+    }
+    Ok(required.into_iter().collect())
+}
+
+fn edge_command(
     production: bool,
     email: Option<&str>,
-) -> Result<String, Error> {
+    required_upstreams: &[String],
+) -> Vec<String> {
     let mut command = vec![
         "--config".into(),
         format!("{ROOT}/{EDGE_ROUTES_FILE}"),
@@ -314,8 +450,30 @@ async fn create_edge(
             command.extend(["--acme-email".into(), email.into()]);
         }
     } else {
-        command.extend(["--require-certificates".into(), "--check-upstreams".into()]);
+        command.push("--require-certificates".into());
+        if !required_upstreams.is_empty() {
+            command.push("--check-upstreams".into());
+            for upstream in required_upstreams {
+                command.push("--require-upstream".into());
+                command.push(upstream.clone());
+            }
+        }
     }
+    command
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn create_edge(
+    driver: &LocalDriver,
+    host_data: &Path,
+    image: &str,
+    name: &str,
+    bindings: HashMap<String, Option<Vec<PortBinding>>>,
+    production: bool,
+    email: Option<&str>,
+    required_upstreams: &[String],
+) -> Result<String, Error> {
+    let command = edge_command(production, email, required_upstreams);
     let aliases = production.then(|| vec![TRAEFIK_CONTAINER.into(), "rudder-traefik".into()]);
     create(
         driver,
@@ -699,4 +857,99 @@ async fn create(
         .await
         .map_err(LocalDriver::node)?;
     Ok(created.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use bollard::models::NetworkSettings;
+
+    use super::*;
+
+    fn endpoint(ip: &str) -> EndpointSettings {
+        EndpointSettings {
+            ip_address: Some(ip.into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn extra_network_names_excludes_primary_proxy_network() {
+        let networks = HashMap::from([
+            (PROXY_NETWORK.into(), endpoint("172.18.0.2")),
+            ("rudder-proxy".into(), endpoint("172.19.0.2")),
+            ("alpha-net".into(), endpoint("172.20.0.2")),
+        ]);
+        assert_eq!(
+            extra_network_names(&networks),
+            vec!["alpha-net".to_string(), "rudder-proxy".to_string()]
+        );
+    }
+
+    #[test]
+    fn container_ip_on_networks_prefers_proxy_network_and_falls_back_to_shared_legacy_network() {
+        let traefik_networks = HashMap::from([
+            (PROXY_NETWORK.into(), endpoint("172.18.0.2")),
+            ("rudder-proxy".into(), endpoint("172.19.0.2")),
+        ]);
+        let both = ContainerInspectResponse {
+            network_settings: Some(NetworkSettings {
+                networks: Some(HashMap::from([
+                    ("rudder-proxy".into(), endpoint("172.19.0.10")),
+                    (PROXY_NETWORK.into(), endpoint("172.18.0.10")),
+                ])),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            container_ip_on_networks(&both, &traefik_networks).as_deref(),
+            Some("172.18.0.10")
+        );
+
+        let legacy_only = ContainerInspectResponse {
+            network_settings: Some(NetworkSettings {
+                networks: Some(HashMap::from([
+                    ("rudder-proxy".into(), endpoint("172.19.0.11")),
+                    ("isolated-net".into(), endpoint("172.21.0.5")),
+                ])),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            container_ip_on_networks(&legacy_only, &traefik_networks).as_deref(),
+            Some("172.19.0.11")
+        );
+    }
+
+    #[test]
+    fn edge_command_passes_explicit_required_upstreams_for_candidate() {
+        let candidate = edge_command(
+            false,
+            None,
+            &[
+                "dymini-panel:3000".into(),
+                "dockside-d3a549-dockside-1:7420".into(),
+            ],
+        );
+        assert!(candidate.contains(&"--require-certificates".to_string()));
+        assert!(candidate.contains(&"--check-upstreams".to_string()));
+        assert!(candidate
+            .windows(2)
+            .any(|pair| pair == ["--require-upstream", "dymini-panel:3000"]));
+        assert!(candidate
+            .windows(2)
+            .any(|pair| pair == ["--require-upstream", "dockside-d3a549-dockside-1:7420"]));
+
+        let empty_candidate = edge_command(false, None, &[]);
+        assert!(empty_candidate.contains(&"--require-certificates".to_string()));
+        assert!(!empty_candidate.contains(&"--check-upstreams".to_string()));
+
+        let prod = edge_command(true, Some("ops@example.com"), &["ignored:80".into()]);
+        assert!(!prod.contains(&"--check-upstreams".to_string()));
+        assert!(!prod.contains(&"--require-upstream".to_string()));
+        assert!(prod
+            .windows(2)
+            .any(|pair| pair == ["--acme-email", "ops@example.com"]));
+    }
 }
