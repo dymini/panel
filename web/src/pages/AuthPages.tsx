@@ -5,7 +5,7 @@ import { api, ApiError } from "../api";
 import { rememberSession, useAuth } from "../auth";
 import { Icon, DyminiPanelMark } from "../components/icons";
 import { InsecureBanner } from "../components/insecure-banner";
-import { Button, Field, TextInput } from "../components/ui";
+import { Button, Field, Select, TextInput } from "../components/ui";
 import { LANGUAGES, useLanguage, useT } from "../i18n";
 import type { SessionResponse } from "../types";
 import { signInPasskey, verifyPasskey } from "../passkeys";
@@ -56,7 +56,7 @@ export function SetupPage() {
       title={t("Create the owner")}
       subtitle={t("This account administers the panel.")}
     >
-      <form className="grid gap-4" onSubmit={(event) => void onSubmit(event)}>
+      <form className="grid min-w-0 grid-cols-1 gap-4" onSubmit={(event) => void onSubmit(event)}>
         <Field
           label={t("Setup token")}
           hint={t(
@@ -226,7 +226,7 @@ export function LoginPage() {
       title={t("Sign in")}
       subtitle={t("Use your Dymini Panel account.")}
     >
-      <form className="grid gap-4" onSubmit={(event) => void onSubmit(event)}>
+      <form className="grid min-w-0 grid-cols-1 gap-4" onSubmit={(event) => void onSubmit(event)}>
         <Field label={t("Email")}>
           <TextInput
             type="email"
@@ -244,30 +244,32 @@ export function LoginPage() {
           />
         </Field>
         {needsTotp ? (
-          <div className="grid gap-3">
+          <div className="grid min-w-0 grid-cols-1 gap-3">
             <p className="text-sm text-muted">
               {t("Use a method enabled for your account.")}
             </p>
-            <select
-              aria-label={t("Verification method")}
-              className="min-h-10 rounded-control border border-line bg-surface px-3"
-              value={factor}
-              onChange={(e) => {
-                setFactor(e.target.value);
-                setTotp("");
-              }}
-            >
-              <option value="totp">
-                {t("Authenticator or recovery code")}
-              </option>
-              <option value="email">{t("Email code")}</option>
-            </select>
+            <Field label={t("Verification method")}>
+              <Select
+                aria-label={t("Verification method")}
+                value={factor}
+                onChange={(e) => {
+                  setFactor(e.target.value);
+                  setTotp("");
+                }}
+              >
+                <option value="totp">
+                  {t("Authenticator or recovery code")}
+                </option>
+                <option value="email">{t("Email code")}</option>
+              </Select>
+            </Field>
             <Field label={t("Current code")}>
               <TextInput
+                size={6}
                 inputMode="numeric"
                 autoComplete="one-time-code"
                 placeholder="000000"
-                className="h-12 text-center font-mono text-xl! tracking-[0.35em]"
+                className="h-12 min-w-0 text-center font-mono text-xl! tracking-[0.22em] sm:tracking-[0.35em]"
                 value={totp}
                 onChange={(event) => setTotp(event.target.value)}
               />
@@ -276,6 +278,7 @@ export function LoginPage() {
               <Button
                 type="button"
                 quiet
+                className="w-full min-w-0 whitespace-normal! text-center"
                 disabled={pending}
                 onClick={() => void sendEmail()}
               >
@@ -285,6 +288,7 @@ export function LoginPage() {
             <Button
               type="button"
               quiet
+              className="w-full min-w-0 whitespace-normal! text-center"
               disabled={pending || !window.PublicKeyCredential}
               onClick={() => void passkey(false)}
             >
@@ -296,7 +300,7 @@ export function LoginPage() {
           type="submit"
           size="lg"
           disabled={pending}
-          className="mt-2 w-full"
+          className="mt-2 w-full min-w-0 whitespace-normal! text-center"
         >
           {pending ? t("Signing in…") : t("Sign in")}
         </Button>
@@ -304,7 +308,7 @@ export function LoginPage() {
       <Button
         type="button"
         quiet
-        className="mt-3 w-full"
+        className="mt-3 w-full min-w-0 whitespace-normal! text-center"
         disabled={
           pending || !window.PublicKeyCredential || !window.isSecureContext
         }
@@ -328,14 +332,14 @@ function AuthFrame({
   const t = useT();
   const { language, setLanguage } = useLanguage();
   return (
-    <div className="flex min-h-screen flex-col">
+    <div className="flex min-h-screen flex-col overflow-x-clip">
       <InsecureBanner link={false} />
       <header className="flex items-center gap-2.5 px-5 py-5 sm:px-8">
         <DyminiPanelMark size={26} />
         <span className="text-[15px] font-semibold tracking-[-0.01em] text-ink">Dymini Panel</span>
       </header>
-      <main className="flex flex-1 items-center justify-center px-4 pb-16">
-        <div className="w-full max-w-[400px] animate-fade-up rounded-auth border border-line bg-surface p-6 shadow-raised sm:p-8">
+      <main className="flex w-full min-w-0 flex-1 items-center justify-center px-4 pb-16">
+        <div className="w-full min-w-0 max-w-[400px] animate-fade-up rounded-auth border border-line bg-surface p-6 shadow-raised sm:p-8">
           <span className="mb-5 inline-flex size-10 items-center justify-center rounded-alert border border-pine-line bg-pine-soft text-pine">
             <Icon name="key" size={20} />
           </span>

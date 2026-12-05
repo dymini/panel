@@ -150,7 +150,7 @@ export function TelemetryPanel({
                 aria-label={t("Select server")}
                 value={activeServer.id}
                 onChange={(e) => onSelectServer(e.target.value)}
-                className="h-7 cursor-pointer rounded-control border border-transparent bg-sunken/70 px-2 font-mono text-xs text-ink-soft outline-none transition-colors hover:border-line-strong focus:border-pine"
+                className="h-7 min-w-0 max-w-full truncate cursor-pointer rounded-control border border-transparent bg-sunken/70 px-2 font-mono text-xs text-ink-soft outline-none transition-colors hover:border-line-strong focus:border-pine"
               >
                 {servers.map((server) => (
                   <option key={server.id} value={server.id}>

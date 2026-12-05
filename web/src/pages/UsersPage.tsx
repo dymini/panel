@@ -112,10 +112,10 @@ export function UsersPage() {
                 <p className="font-medium">{row.display_name}</p>
                 <p className="text-sm text-muted">{row.email}</p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                 {row.is_owner ? <span className="text-sm text-muted">{t("Owner")}</span> : null}
                 <select
-                  className="h-10 rounded-md border border-line bg-paper px-2 text-sm"
+                  className="h-10 min-w-0 max-w-full truncate rounded-md border border-line bg-paper px-2 text-sm"
                   value={row.role}
                   disabled={row.is_owner}
                   onChange={(event) =>

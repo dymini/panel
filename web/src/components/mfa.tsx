@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { api } from "../api";
 import { useT } from "../i18n";
 import { registerPasskey, verifyPasskey } from "../passkeys";
-import { Button, Card, Field, TextInput } from "./ui";
+import { Button, Card, Field, Select, TextInput } from "./ui";
 import type { Schemas } from "../types";
 
 export type Reauth = {
@@ -61,7 +61,7 @@ export function MfaFields({
     }
   }
   return (
-    <div className="grid max-w-md gap-3">
+    <div className="grid w-full min-w-0 max-w-md grid-cols-1 gap-3">
       <Field label={t("Current password")}>
         <TextInput
           type="password"
@@ -77,10 +77,8 @@ export function MfaFields({
           "Security changes require your password and an enabled factor. No factor is needed before your first enrollment.",
         )}
       </p>
-      <label className="grid gap-1 text-sm">
-        {t("Verification method")}
-        <select
-          className="min-h-10 rounded-control border border-line bg-surface px-3"
+      <Field label={t("Verification method")}>
+        <Select
           value={method}
           onChange={(e) => {
             setMethod(e.target.value);
@@ -90,8 +88,8 @@ export function MfaFields({
           <option value="totp">{t("Authenticator or recovery code")}</option>
           <option value="email">{t("Email code")}</option>
           <option value="passkey">{t("Passkey")}</option>
-        </select>
-      </label>
+        </Select>
+      </Field>
       {method === "passkey" ? (
         <Button
           type="button"

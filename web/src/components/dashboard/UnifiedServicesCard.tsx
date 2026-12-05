@@ -146,12 +146,12 @@ export function UnifiedServicesCard({
         title={t("Services & workloads")}
         flush
         actions={
-          <div className="flex items-center gap-1.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
             <select
               aria-label={t("Filter by kind")}
               value={kind}
               onChange={(e) => setKind(e.target.value as KindFilter)}
-              className="h-7 cursor-pointer rounded-control border border-transparent bg-sunken/70 px-2 text-xs font-medium text-ink-soft outline-none transition-colors hover:border-line-strong focus:border-pine"
+              className="h-7 min-w-0 max-w-full truncate cursor-pointer rounded-control border border-transparent bg-sunken/70 px-2 text-xs font-medium text-ink-soft outline-none transition-colors hover:border-line-strong focus:border-pine"
             >
               <option value="all">{t("All kinds")}</option>
               <option value="application">{t("Applications")}</option>
@@ -162,7 +162,7 @@ export function UnifiedServicesCard({
               aria-label={t("Sort services by")}
               value={sort}
               onChange={(e) => setSort(e.target.value as ServiceSort)}
-              className="h-7 cursor-pointer rounded-control border border-transparent bg-sunken/70 px-2 text-xs font-medium text-ink-soft outline-none transition-colors hover:border-line-strong focus:border-pine"
+              className="h-7 min-w-0 max-w-full truncate cursor-pointer rounded-control border border-transparent bg-sunken/70 px-2 text-xs font-medium text-ink-soft outline-none transition-colors hover:border-line-strong focus:border-pine"
             >
               <option value="priority">{t("Sort: Priority")}</option>
               <option value="cpu">{t("Sort: CPU")}</option>
