@@ -12,6 +12,7 @@ name = "dymini-panel-server"
 path = "src/main.rs"
 
 [dependencies]
+dymini-panel-edge = { path = "../edge" }
 dymini-panel-core = { path = "../core", features = ["openapi"] }
 dymini-panel-node = { path = "../node" }
 dymini-panel-proto = { path = "../proto" }

@@ -8,6 +8,10 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Added
+
+- **Dymini Edge reverse proxy runtime.** The Rust ingress serves HTTP and HTTPS, streams application traffic, and reloads validated routes without restarting.
+
 ## [0.23.0] - 2026-12-04
 
 ### Changed

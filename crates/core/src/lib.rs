@@ -155,6 +155,8 @@ pub use stack::{
 pub use template::{ResolvedTemplate, Template, TemplateVariable, VariableKind};
 pub mod plugin;
 pub use plugin::{Plugin, PluginDescriptor};
+mod edge;
+pub use edge::EdgeConfig;
 pub use traefik::{
     preview_hostname, render_dynamic_config, render_dynamic_config_for,
     render_dynamic_config_mixed, validate_host, validate_path_prefix, EdgeGate, EdgeMode,
