@@ -10,11 +10,11 @@ links:
   - IN-072
 notes: null
 platform: 0
-status: planned
+status: in_progress
 title: Switch a node between Traefik and Dymini Edge with preflight and independent rollback
 type: story
 unit: 0
-updated_at: "2026-12-05T04:13:51.314860006+00:00"
+updated_at: "2026-12-05T04:19:41.737207789+00:00"
 verify: null
 ---
 

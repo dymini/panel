@@ -31,9 +31,22 @@ fn document(port: u16) -> EdgeConfig {
 
 #[tokio::test]
 async fn serves_streams_over_h2_tls_and_sanitizes_forwarding_headers() {
+    serve_test(false).await;
+}
+
+#[tokio::test]
+async fn serves_an_existing_traefik_certificate_on_cutover() {
+    serve_test(true).await;
+}
+
+async fn serve_test(legacy: bool) {
     let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut config = document(backend.local_addr().unwrap().port());
-    config.routes[0].tls = TlsMode::Custom;
+    config.routes[0].tls = if legacy {
+        TlsMode::LetsEncrypt
+    } else {
+        TlsMode::Custom
+    };
     config.routes[0].https_redirect = true;
     let cert = rcgen::generate_simple_self_signed(vec!["app.example.com".into()]).unwrap();
     let directory = tempfile::tempdir().unwrap();
@@ -57,10 +70,24 @@ async fn serves_streams_over_h2_tls_and_sanitizes_forwarding_headers() {
         )
         .unwrap();
     }
-    config.certificates.push(dymini_panel_core::TlsMaterial {
-        cert_file: "/etc/dymini-panel/traefik/certs/site.crt".into(),
-        key_file: "/etc/dymini-panel/traefik/certs/site.key".into(),
-    });
+    let legacy_acme = if legacy {
+        let encode = |name| {
+            base64::engine::general_purpose::STANDARD
+                .encode(std::fs::read(directory.path().join(name)).unwrap())
+        };
+        let document = serde_json::json!({
+            "letsencrypt": {"Certificates": [{"certificate": encode(paths[0]), "key": encode(paths[1])}]}
+        });
+        let path = directory.path().join("acme.json");
+        std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        Some(path)
+    } else {
+        config.certificates.push(dymini_panel_core::TlsMaterial {
+            cert_file: "/etc/dymini-panel/traefik/certs/site.crt".into(),
+            key_file: "/etc/dymini-panel/traefik/certs/site.key".into(),
+        });
+        None
+    };
 
     let backend_task = tokio::spawn(async move {
         let (stream, _) = backend.accept().await.unwrap();
@@ -85,9 +112,20 @@ async fn serves_streams_over_h2_tls_and_sanitizes_forwarding_headers() {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let tunnel_cert = config::tunnel_certificate(&provider).unwrap();
     let bytes = serde_json::to_vec(&config).unwrap();
-    let proxy = Arc::new(Proxy::new(
-        Snapshot::load(&bytes, directory.path(), provider.clone(), tunnel_cert).unwrap(),
-    ));
+    let snapshot = Snapshot::load(
+        &bytes,
+        &CertificateSources {
+            custom_dir: directory.path().into(),
+            legacy_acme,
+            edge_acme: None,
+            provider: provider.clone(),
+            tunnel_cert,
+        },
+    )
+    .unwrap();
+    assert!(snapshot.missing_tls.is_empty());
+    assert_eq!(snapshot.acme_hosts.contains_key("app.example.com"), legacy);
+    let proxy = Arc::new(Proxy::new(snapshot));
     let cleartext = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let https = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let cleartext_address = cleartext.local_addr().unwrap();

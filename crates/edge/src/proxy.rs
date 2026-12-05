@@ -2,7 +2,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use axum::body::Body;
 use axum::http::header::{self, HeaderValue};
 use axum::http::uri::Authority;
@@ -23,6 +23,7 @@ use crate::config::{Route, Snapshot};
 
 pub struct Proxy {
     pub routes: ArcSwap<Snapshot>,
+    pub challenge: ArcSwapOption<crate::acme::Challenge>,
     client: Client<HttpConnector, Body>,
     auth_slots: Arc<Semaphore>,
 }
@@ -40,6 +41,7 @@ impl Proxy {
         connector.set_nodelay(true);
         Self {
             routes: ArcSwap::from_pointee(snapshot),
+            challenge: ArcSwapOption::empty(),
             client: Client::builder(TokioExecutor::new())
                 .pool_timer(TokioTimer::new())
                 .pool_idle_timeout(Duration::from_secs(90))
@@ -62,6 +64,20 @@ impl Proxy {
         if let Some(sni) = &peer.server_name {
             if !sni.eq_ignore_ascii_case(&host) {
                 return StatusCode::MISDIRECTED_REQUEST.into_response();
+            }
+        }
+        if peer.server_name.is_none() && request.method() == Method::GET {
+            if let Some(token) = request
+                .uri()
+                .path()
+                .strip_prefix(crate::acme::CHALLENGE_PREFIX)
+            {
+                if let Some(challenge) = self.challenge.load().as_ref() {
+                    if challenge.host == host && challenge.token == token {
+                        return challenge.value.clone().into_response();
+                    }
+                }
+                return StatusCode::NOT_FOUND.into_response();
             }
         }
         let method = request.method().clone();

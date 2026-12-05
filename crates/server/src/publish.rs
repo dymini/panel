@@ -1,11 +1,11 @@
-//! Publish the local tunnel route table, Traefik configuration and cache rules.
+//! Publish ingress routes, certificates and cache rules.
 
 use std::fmt::Write as _;
 
 use chrono::{DateTime, Utc};
 use dymini_panel_core::{
-    render_dynamic_config_mixed, EdgeGate, NodeDriver, ProxyRoute, TlsMaterial, TlsMode,
-    TRAEFIK_CERT_DIR,
+    render_dynamic_config_mixed, EdgeConfig, EdgeGate, NodeDriver, ProxyRoute, TlsMaterial,
+    TlsMode, EDGE_ROUTES_FILE, TRAEFIK_CERT_DIR,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -149,6 +149,23 @@ async fn publish_server_routes(
     }
     driver
         .write_file("traefik/dynamic/routes.yml", body.as_bytes())
+        .await
+        .map_err(core_error)?;
+    let edge_config = EdgeConfig {
+        routes,
+        certificates: materials,
+        gate,
+        tunnel_hosts,
+    };
+    let bytes = serde_json::to_vec(&edge_config).map_err(|_| {
+        ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "edge_configuration_error",
+            "could not serialize Edge routes",
+        )
+    })?;
+    driver
+        .write_file(EDGE_ROUTES_FILE, &bytes)
         .await
         .map_err(core_error)?;
     Ok(true)

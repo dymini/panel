@@ -10,7 +10,7 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ### Added
 
-- **Dymini Edge reverse proxy runtime.** The Rust ingress serves HTTP and HTTPS, streams application traffic, and reloads validated routes without restarting.
+- **Dymini Edge reverse proxy runtime.** The Rust ingress serves HTTP and HTTPS, streams application traffic, and reloads validated routes without restarting. It can reuse existing Traefik certificates and renew them independently.
 
 ## [0.23.0] - 2026-12-04
 

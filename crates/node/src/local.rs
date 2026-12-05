@@ -582,23 +582,30 @@ impl NodeDriver for LocalDriver {
                 .await
                 .map_err(Self::node)?;
         }
-        tokio::fs::write(&path, bytes).await.map_err(Self::node)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            tokio::fs::set_permissions(
-                &path,
-                std::fs::Permissions::from_mode(file_mode(relative_path)),
-            )
-            .await
-            .map_err(Self::node)?;
-            if shared_with_cache(relative_path) {
-                // Root (the agent) can always set the group; the panel is a member of it.
-                // Files created in the setgid cache directory already carry it.
-                let _ = std::os::unix::fs::chown(&path, None, Some(CACHE_GID));
+        let bytes = bytes.to_vec();
+        let relative_path = relative_path.to_owned();
+        tokio::task::spawn_blocking(move || -> Result<(), Error> {
+            use std::io::Write as _;
+
+            let parent = path.parent().expect("confined file has a parent");
+            let mut file = tempfile::NamedTempFile::new_in(parent).map_err(Self::node)?;
+            file.write_all(&bytes).map_err(Self::node)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if shared_with_cache(&relative_path) {
+                    // The agent can set the group. Panel writes inherit the cache directory's group.
+                    let _ = std::os::unix::fs::chown(file.path(), None, Some(CACHE_GID));
+                }
+                file.as_file()
+                    .set_permissions(std::fs::Permissions::from_mode(file_mode(&relative_path)))
+                    .map_err(Self::node)?;
             }
-        }
-        Ok(())
+            file.persist(path).map_err(Self::node)?;
+            Ok(())
+        })
+        .await
+        .map_err(Self::node)?
     }
 
     async fn compose(

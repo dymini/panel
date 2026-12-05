@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dymini_panel_core::{
-    ContainerInfo, LogStreamKind, NodeDriver, CACHE_CONTAINER, TRAEFIK_CONTAINER,
+    ContainerInfo, LogStreamKind, NodeDriver, CACHE_CONTAINER, EDGE_CONTAINER, TRAEFIK_CONTAINER,
 };
 use dymini_panel_proto::agent::{LogRecord, StatsSample};
 use futures_util::StreamExt;
@@ -53,7 +53,7 @@ pub async fn stats(driver: Arc<dyn NodeDriver>, buffer: Arc<Buffer>, interval: D
 
 /// Containers whose output belongs in the panel's log store.
 pub fn wanted(container: &ContainerInfo) -> bool {
-    container.name == TRAEFIK_CONTAINER
+    matches!(container.name.as_str(), TRAEFIK_CONTAINER | EDGE_CONTAINER)
         || container.name == CACHE_CONTAINER
         || container.labels.get("dymini-panel.managed").map(String::as_str) == Some("true")
         // Pre-rebrand containers carry the Rudder-era label; keep collecting them until redeployed.

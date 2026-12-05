@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use dymini_panel_core::{
-    ContainerInfo, LogStreamKind, NodeDriver, CACHE_CONTAINER, TRAEFIK_CONTAINER,
+    ContainerInfo, LogStreamKind, NodeDriver, CACHE_CONTAINER, EDGE_CONTAINER, TRAEFIK_CONTAINER,
 };
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
@@ -120,7 +120,7 @@ pub(crate) async fn resolve(
     state: &AppState,
     container: &ContainerInfo,
 ) -> anyhow::Result<Option<Target>> {
-    if container.name == TRAEFIK_CONTAINER {
+    if matches!(container.name.as_str(), TRAEFIK_CONTAINER | EDGE_CONTAINER) {
         return Ok(Some(system_target("proxy")));
     }
     if container.name == CACHE_CONTAINER {

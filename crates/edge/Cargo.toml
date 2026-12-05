@@ -24,10 +24,9 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc
 clap = { version = "4", features = ["derive"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 x509-parser = "0.18"
+instant-acme = { version = "0.8.6", features = ["rcgen"] }
+tempfile = "3"
 
 [[bin]]
 name = "dymini-edge"
 path = "src/main.rs"
-
-[dev-dependencies]
-tempfile = "3"

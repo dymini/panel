@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use crate::traefik::{validate_cert_path, validate_gate, validate_route};
 use crate::{validate_host, EdgeGate, Error, ProxyRoute, TlsMaterial};
 
+pub const EDGE_CONTAINER: &str = "dymini-edge";
+pub const EDGE_ROUTES_FILE: &str = "edge/routes.json";
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EdgeConfig {

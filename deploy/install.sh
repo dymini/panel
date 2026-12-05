@@ -377,12 +377,15 @@ if sys.argv[2] != "latest" and manifest.get("version") != sys.argv[2]:
 images=manifest.get("images", {})
 print(images.get("panel", ""))
 print(images.get("cache", ""))
+print(images.get("edge", ""))
 PY
 )" || die "release.json is invalid or is for another version"
 manifest_panel="$(printf '%s\n' "$manifest_images" | sed -n '1p')"
 manifest_cache="$(printf '%s\n' "$manifest_images" | sed -n '2p')"
+manifest_edge="$(printf '%s\n' "$manifest_images" | sed -n '3p')"
 case "$manifest_panel" in *@sha256:[0-9a-f]*) ;; *) die "release.json does not pin the panel image by digest" ;; esac
 case "$manifest_cache" in *@sha256:[0-9a-f]*) ;; *) die "release.json does not pin the cache image by digest" ;; esac
+case "$manifest_edge" in ""|*@sha256:[0-9a-f]*) ;; *) die "release.json does not pin the Edge image by digest" ;; esac
 [ -n "$PANEL_IMAGE_OVERRIDE" ] || PANEL_IMAGE="$manifest_panel"
 [ -n "$CACHE_IMAGE_OVERRIDE" ] || CACHE_IMAGE="$manifest_cache"
 
@@ -605,6 +608,7 @@ DATABASE_URL="$(database_url)" docker run -d --name "$PANEL" --restart unless-st
 	-e DYMINI_PANEL_MASTER_KEY_FILE=/etc/dymini-panel/master.key \
 	-e DYMINI_PANEL_DATA_DIR="$DATA" \
 	-e DYMINI_PANEL_HOST_PROC=/host/proc \
+	-e DYMINI_PANEL_EDGE_IMAGE="$manifest_edge" \
 	-e DYMINI_PANEL_CACHE_ADMIN_URL=http://dymini-panel-cache:9090 \
 	-e DYMINI_PANEL_PUBLIC_URL="$public_url" \
 	-e DYMINI_PANEL_AGENT_URL="$agent_url" \

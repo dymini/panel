@@ -1,3 +1,4 @@
+mod acme;
 mod config;
 mod proxy;
 
@@ -12,14 +13,13 @@ use clap::Parser;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
-use rustls::sign::CertifiedKey;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
 use tokio::task::JoinSet;
 use tokio_rustls::TlsAcceptor;
 
-use crate::config::Snapshot;
+use crate::config::{CertificateSources, Snapshot};
 use crate::proxy::{Peer, Proxy};
 
 #[derive(Parser)]
@@ -29,6 +29,14 @@ struct Options {
     config: PathBuf,
     #[arg(long, default_value = dymini_panel_core::TRAEFIK_CERT_DIR)]
     certificate_dir: PathBuf,
+    #[arg(long)]
+    legacy_acme: Option<PathBuf>,
+    #[arg(long)]
+    acme_state_dir: Option<PathBuf>,
+    #[arg(long)]
+    acme_email: Option<String>,
+    #[arg(long)]
+    require_certificates: bool,
     #[arg(long, default_value = "0.0.0.0:8080")]
     http: SocketAddr,
     #[arg(long, default_value = "0.0.0.0:8443")]
@@ -49,16 +57,24 @@ async fn main() -> Result<()> {
         .with_ansi(false)
         .init();
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let tunnel_cert = config::tunnel_certificate(&provider)?;
+    let sources = CertificateSources {
+        tunnel_cert: config::tunnel_certificate(&provider)?,
+        custom_dir: options.certificate_dir,
+        legacy_acme: options.legacy_acme,
+        edge_acme: options.acme_state_dir.clone(),
+        provider,
+    };
     let bytes = tokio::fs::read(&options.config)
         .await
         .context("read edge configuration")?;
-    let snapshot = Snapshot::load(
-        &bytes,
-        &options.certificate_dir,
-        provider.clone(),
-        tunnel_cert.clone(),
-    )?;
+    let snapshot = Snapshot::load(&bytes, &sources)?;
+    if options.require_certificates {
+        anyhow::ensure!(
+            snapshot.missing_tls.is_empty(),
+            "missing TLS certificates for {}",
+            snapshot.missing_tls.join(", ")
+        );
+    }
     if options.check {
         return Ok(());
     }
@@ -69,13 +85,21 @@ async fn main() -> Result<()> {
         .await
         .context("bind TLS listener")?;
     let proxy = Arc::new(Proxy::new(snapshot));
+    let (certificate_changed, certificate_revision) = watch::channel(());
+    let acme = options.acme_state_dir.map(|directory| {
+        tokio::spawn(acme::maintain(
+            proxy.clone(),
+            directory,
+            options.acme_email,
+            certificate_changed,
+        ))
+    });
     let reload = tokio::spawn(reload(
         options.config,
-        options.certificate_dir,
+        sources,
         bytes,
         proxy.clone(),
-        provider,
-        tunnel_cert,
+        certificate_revision,
     ));
     let (drain, receiver) = watch::channel(false);
     let slots = Arc::new(Semaphore::new(16_384));
@@ -94,6 +118,9 @@ async fn main() -> Result<()> {
         result = shutdown_signal() => result,
     };
     reload.abort();
+    if let Some(acme) = acme {
+        acme.abort();
+    }
     let _ = drain.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(15), async {
         if !cleartext.is_finished() {
@@ -109,39 +136,38 @@ async fn main() -> Result<()> {
 
 async fn reload(
     path: PathBuf,
-    certificate_dir: PathBuf,
+    sources: CertificateSources,
     mut active: Vec<u8>,
     proxy: Arc<Proxy>,
-    provider: Arc<rustls::crypto::CryptoProvider>,
-    tunnel_cert: Arc<CertifiedKey>,
+    mut certificate_revision: watch::Receiver<()>,
 ) {
     let mut rejected = None;
+    let mut refresh_certificates = false;
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
+        refresh_certificates |= certificate_revision.has_changed().unwrap_or(false);
+        certificate_revision.borrow_and_update();
         let Ok(bytes) = tokio::fs::read(&path).await else {
             continue;
         };
-        if bytes == active || rejected.as_ref() == Some(&bytes) {
+        if bytes == active && !refresh_certificates {
             continue;
         }
         let candidate = bytes.clone();
-        let certificate_dir = certificate_dir.clone();
-        let provider = provider.clone();
-        let tunnel_cert = tunnel_cert.clone();
-        match tokio::task::spawn_blocking(move || {
-            Snapshot::load(&candidate, &certificate_dir, provider, tunnel_cert)
-        })
-        .await
-        {
+        let sources = sources.clone();
+        match tokio::task::spawn_blocking(move || Snapshot::load(&candidate, &sources)).await {
             Ok(Ok(snapshot)) => {
                 proxy.routes.store(Arc::new(snapshot));
                 tracing::info!("edge configuration reloaded");
                 active = bytes;
                 rejected = None;
+                refresh_certificates = false;
             }
             Ok(Err(error)) => {
-                tracing::warn!(%error, "edge configuration rejected");
-                rejected = Some(bytes);
+                if rejected.as_ref() != Some(&bytes) {
+                    tracing::warn!(%error, "edge configuration rejected");
+                    rejected = Some(bytes);
+                }
             }
             Err(error) => tracing::warn!(%error, "edge reload task failed"),
         }
