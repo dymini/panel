@@ -117,10 +117,7 @@ async fn check(
     auth.require_admin()?;
     auth.require_write()?;
     let check = update::check(&state).await.map_err(core_error)?;
-    Ok(Json(update::UpdateCheck {
-        manifest: None,
-        ..check
-    }))
+    Ok(Json(check.public()))
 }
 
 async fn settings(
