@@ -8,6 +8,8 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-05
+
 ### Fixed
 
 - **Dymini Edge availability after upgrading from older panels.** Re-verify the running release's signed manifest from GitHub when stored update history predates Dymini Edge, and keep future release manifest fields intact across self-updates.
