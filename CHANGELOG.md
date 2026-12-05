@@ -8,6 +8,8 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-05
+
 ### Added
 
 - **Proxy latency and container metrics.** **Statistics**, **Overview**, and the stats API/MCP tool now track p50, p95, and p99 proxy request latency, rank services by p95 latency, and report dedicated CPU and memory usage for the active proxy container (`dymini-edge` or Traefik).
