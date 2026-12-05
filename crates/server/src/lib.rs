@@ -65,7 +65,8 @@ pub use nodes::driver_for as node_driver;
 pub use panel::{Manifest as PanelManifest, RestoreOptions, RestoreReport};
 pub use state::AppState;
 pub use update::{
-    apply_panel, check as check_for_update, run_updater, update_components, UpdaterArgs,
+    apply_panel, check as check_for_update, run_updater, target_edge_image, update_components,
+    UpdaterArgs,
 };
 
 /// Bind the HTTP server, run migrations, and serve until shutdown.

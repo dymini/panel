@@ -43,11 +43,19 @@ const KEEP_PRE_UPDATE_BACKUPS: usize = 3;
 const PANEL_READY_TIMEOUT: Duration = Duration::from_secs(180);
 const AGENT_RETURN_TIMEOUT: Duration = Duration::from_secs(150);
 const CACHE_ADMIN_PORT: u16 = 9090;
+const RUNNING_MANIFEST_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+struct RunningManifestCache {
+    manifest: Option<ReleaseManifest>,
+    failed_at: Option<tokio::time::Instant>,
+}
 
 /// Serializes panel updates and component rollouts within one process.
 #[derive(Default)]
 pub struct Updates {
     lock: Arc<tokio::sync::Mutex<()>>,
+    running_manifest: Arc<tokio::sync::RwLock<RunningManifestCache>>,
 }
 
 impl Updates {
@@ -85,11 +93,15 @@ pub struct UpdateCheck {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(ignore)]
     pub manifest: Option<ReleaseManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(ignore)]
+    pub raw_manifest: Option<serde_json::Value>,
 }
 
 impl UpdateCheck {
-    fn public(mut self) -> Self {
+    pub fn public(mut self) -> Self {
         self.manifest = None;
+        self.raw_manifest = None;
         self
     }
 }
@@ -162,6 +174,7 @@ pub async fn check(state: &AppState) -> Result<UpdateCheck, Error> {
             verified: false,
             error: Some(error.to_string()),
             manifest: None,
+            raw_manifest: None,
         },
     };
     let stored = serde_json::to_value(&check).unwrap_or_default();
@@ -207,6 +220,7 @@ async fn discover(
         verified: false,
         error: None,
         manifest: None,
+        raw_manifest: None,
     };
     let newer = newer_releases(&releases, &current, channel);
     let Some((release, version)) = newer.last() else {
@@ -238,9 +252,10 @@ async fn discover(
         return Ok(check);
     };
     match verify_assets(&client, release, key, version).await {
-        Ok(manifest) => {
+        Ok((manifest, raw)) => {
             check.verified = true;
             check.manifest = Some(manifest);
+            check.raw_manifest = Some(raw);
         }
         Err(error) => check.error = Some(error.to_string()),
     }
@@ -252,7 +267,7 @@ async fn verify_assets(
     release: &GithubRelease,
     key: &str,
     version: &semver::Version,
-) -> Result<ReleaseManifest, Error> {
+) -> Result<(ReleaseManifest, serde_json::Value), Error> {
     let asset = |name: &str| {
         release
             .asset(name)
@@ -260,11 +275,13 @@ async fn verify_assets(
     };
     let sums = fetch(client, &asset(RELEASE_SUMS)?.browser_download_url).await?;
     let signature = fetch(client, &asset(RELEASE_SIGNATURE)?.browser_download_url).await?;
-    let manifest = fetch(client, &asset(RELEASE_MANIFEST)?.browser_download_url).await?;
+    let manifest_bytes = fetch(client, &asset(RELEASE_MANIFEST)?.browser_download_url).await?;
     let signature = String::from_utf8(signature)
         .map_err(|_| Error::Validation("release signature is not text".into()))?;
-    let (manifest, _) = verify_release(key, &sums, &signature, &manifest, version)?;
-    Ok(manifest)
+    let (manifest, _) = verify_release(key, &sums, &signature, &manifest_bytes, version)?;
+    let raw: serde_json::Value = serde_json::from_slice(&manifest_bytes)
+        .map_err(|error| Error::Validation(format!("release.json is not JSON: {error}")))?;
+    Ok((manifest, raw))
 }
 
 /// The stored result of the last check.
@@ -323,7 +340,10 @@ pub async fn apply_panel(state: &AppState, actor: Option<Uuid>) -> Result<Uuid, 
             None => "the panel is already on the newest release".into(),
         }));
     };
-    let manifest_json = serde_json::to_value(&manifest).unwrap_or_default();
+    let manifest_json = check
+        .raw_manifest
+        .clone()
+        .unwrap_or_else(|| serde_json::to_value(&manifest).unwrap_or_default());
     let id = sqlx::query_scalar!(
         r#"
         INSERT INTO update_history (component, from_version, to_version, status, logs, manifest, created_by)
@@ -721,13 +741,138 @@ async fn running_release(pool: &PgPool) -> Result<Option<ReleaseManifest>, sqlx:
     .await?
     .flatten()
     .and_then(|value| serde_json::from_value::<ReleaseManifest>(value).ok());
-    if let Some(manifest) = applied {
-        return Ok(Some(manifest));
-    }
-    Ok(last_check(pool)
+    let from_check = last_check(pool)
         .await?
         .and_then(|check| check.manifest)
-        .filter(|manifest| manifest.version == dymini_panel_core::VERSION))
+        .filter(|manifest| manifest.version == dymini_panel_core::VERSION);
+    if applied
+        .as_ref()
+        .is_some_and(|manifest| manifest.images.edge.is_some())
+    {
+        return Ok(applied);
+    }
+    if from_check
+        .as_ref()
+        .is_some_and(|manifest| manifest.images.edge.is_some())
+    {
+        return Ok(from_check);
+    }
+    Ok(applied.or(from_check))
+}
+
+async fn fetch_release_for_version(
+    client: &reqwest::Client,
+    config: &Config,
+    repo: &str,
+    expected: &semver::Version,
+) -> Result<Option<GithubRelease>, Error> {
+    let tag_url = format!(
+        "{}/repos/{repo}/releases/tags/v{}",
+        config.update_api_url,
+        dymini_panel_core::VERSION
+    );
+    if let Ok(bytes) = fetch(client, &tag_url).await {
+        if let Ok(release) = serde_json::from_slice::<GithubRelease>(&bytes) {
+            if !release.draft {
+                return Ok(Some(release));
+            }
+        }
+    }
+    let list_url = format!(
+        "{}/repos/{repo}/releases?per_page=50",
+        config.update_api_url
+    );
+    let releases: Vec<GithubRelease> = serde_json::from_slice(&fetch(client, &list_url).await?)
+        .map_err(|error| Error::Node(format!("GitHub releases: {error}")))?;
+    Ok(releases.into_iter().find(|release| {
+        !release.draft && parse_version(&release.tag_name).ok().as_ref() == Some(expected)
+    }))
+}
+
+/// Fetch and verify the signed manifest for the running panel version,
+/// caching the result in memory and backfilling `update_history.manifest`.
+async fn fetch_running_release(state: &AppState) -> Option<ReleaseManifest> {
+    {
+        let cache = state.updates.running_manifest.read().await;
+        if let Some(manifest) = &cache.manifest {
+            if manifest.version == dymini_panel_core::VERSION {
+                return Some(manifest.clone());
+            }
+        }
+        if cache
+            .failed_at
+            .is_some_and(|at| at.elapsed() < RUNNING_MANIFEST_RETRY_COOLDOWN)
+        {
+            return None;
+        }
+    }
+    let key = state.config.update_public_key.as_deref()?;
+    let verified = async {
+        let settings = crate::db::load_panel_settings(&state.pool)
+            .await
+            .map_err(|error| Error::Node(format!("{error:#}")))?;
+        if !valid_repo(&settings.github_repo) {
+            return Err(Error::Validation(format!(
+                "update repository '{}' is not owner/name",
+                settings.github_repo
+            )));
+        }
+        let expected = parse_version(dymini_panel_core::VERSION)?;
+        let client = http_client()?;
+        let Some(release) =
+            fetch_release_for_version(&client, &state.config, &settings.github_repo, &expected)
+                .await?
+        else {
+            return Ok(None);
+        };
+        verify_assets(&client, &release, key, &expected)
+            .await
+            .map(Some)
+    }
+    .await;
+    match verified {
+        Ok(Some((manifest, raw))) => {
+            {
+                let mut cache = state.updates.running_manifest.write().await;
+                cache.manifest = Some(manifest.clone());
+                cache.failed_at = None;
+            }
+            let _ = sqlx::query(
+                "UPDATE update_history \
+                 SET manifest = $2 \
+                 WHERE id = ( \
+                     SELECT id FROM update_history \
+                     WHERE component = 'panel' AND status = 'succeeded' AND to_version = $1 \
+                     ORDER BY started_at DESC \
+                     LIMIT 1 \
+                 )",
+            )
+            .bind(dymini_panel_core::VERSION)
+            .bind(&raw)
+            .execute(&state.pool)
+            .await;
+            Some(manifest)
+        }
+        Ok(None) => {
+            tracing::debug!(
+                version = dymini_panel_core::VERSION,
+                "running release was not found on GitHub"
+            );
+            state.updates.running_manifest.write().await.failed_at =
+                Some(tokio::time::Instant::now());
+            None
+        }
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                version = dymini_panel_core::VERSION,
+                "could not verify the running release manifest"
+            );
+            state.updates.running_manifest.write().await.failed_at =
+                Some(tokio::time::Instant::now());
+            None
+        }
+    }
 }
 
 /// Cache image the running panel version ships with, from its verified release.
@@ -738,11 +883,22 @@ pub async fn target_cache_image(pool: &PgPool) -> Result<Option<String>, sqlx::E
         .or_else(|| configured_image("DYMINI_PANEL_CACHE_IMAGE")))
 }
 
-pub async fn target_edge_image(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
-    Ok(running_release(pool)
+pub async fn target_edge_image(state: &AppState) -> Result<Option<String>, sqlx::Error> {
+    if let Some(image) = running_release(&state.pool)
         .await?
         .and_then(|manifest| manifest.images.edge)
-        .or_else(|| configured_image("DYMINI_PANEL_EDGE_IMAGE"))
+        .filter(|image| dymini_panel_core::validate_pinned_image(image).is_ok())
+    {
+        return Ok(Some(image));
+    }
+    if let Some(image) = fetch_running_release(state)
+        .await
+        .and_then(|manifest| manifest.images.edge)
+        .filter(|image| dymini_panel_core::validate_pinned_image(image).is_ok())
+    {
+        return Ok(Some(image));
+    }
+    Ok(configured_image("DYMINI_PANEL_EDGE_IMAGE")
         .filter(|image| dymini_panel_core::validate_pinned_image(image).is_ok()))
 }
 

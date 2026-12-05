@@ -294,7 +294,7 @@ async fn edge_proxy(
     auth.require_admin()?;
     let (_, driver) = edge_node(&state, id).await?;
     let status = driver.edge_status().await.map_err(core_error)?;
-    let available = crate::update::target_edge_image(&state.pool)
+    let available = crate::update::target_edge_image(&state)
         .await
         .map_err(ApiError::database)?
         .is_some();
@@ -317,7 +317,7 @@ async fn switch_edge_proxy(
             "An edge proxy switch is already running.",
         ));
     }
-    let image = crate::update::target_edge_image(&state.pool)
+    let image = crate::update::target_edge_image(&state)
         .await
         .map_err(ApiError::database)?
         .ok_or_else(|| {

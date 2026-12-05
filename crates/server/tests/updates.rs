@@ -116,9 +116,8 @@ fn manifest(version: &str) -> ReleaseManifest {
     }
 }
 
-/// `SHA256SUMS`, its signature, and `release.json` for `version`.
-fn signed_assets(signer: &Signer, version: &str) -> Vec<(&'static str, Vec<u8>)> {
-    let body = serde_json::to_vec_pretty(&manifest(version)).unwrap();
+/// `SHA256SUMS`, its signature, and `release.json` for `body`.
+fn signed_assets_with_raw(signer: &Signer, body: Vec<u8>) -> Vec<(&'static str, Vec<u8>)> {
     let sums = format!("{}  release.json\n", sha256_hex(&body)).into_bytes();
     let signature = signer.sign(&sums);
     vec![
@@ -126,6 +125,23 @@ fn signed_assets(signer: &Signer, version: &str) -> Vec<(&'static str, Vec<u8>)>
         ("SHA256SUMS.minisig", signature),
         ("release.json", body),
     ]
+}
+
+/// `SHA256SUMS`, its signature, and `release.json` for `version`.
+fn signed_assets(signer: &Signer, version: &str) -> Vec<(&'static str, Vec<u8>)> {
+    signed_assets_with_raw(
+        signer,
+        serde_json::to_vec_pretty(&manifest(version)).unwrap(),
+    )
+}
+
+fn manifest_with_edge(version: &str) -> ReleaseManifest {
+    let digest = "ab".repeat(32);
+    let mut m = manifest(version);
+    m.images.edge = Some(format!(
+        "ghcr.io/acme/dymini-panel:edge-{version}@sha256:{digest}"
+    ));
+    m
 }
 
 async fn start_github() -> (String, Shared) {
@@ -138,6 +154,25 @@ async fn start_github() -> (String, Shared) {
         }
         let list = shared.lock().unwrap().releases.clone();
         axum::Json(list).into_response()
+    }
+    async fn release_by_tag(
+        State(shared): State<Shared>,
+        UrlPath((owner, repo, tag)): UrlPath<(String, String, String)>,
+    ) -> axum::response::Response {
+        if (owner.as_str(), repo.as_str()) != ("acme", "dymini-panel") {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let found = shared
+            .lock()
+            .unwrap()
+            .releases
+            .iter()
+            .find(|release| release["tag_name"] == tag)
+            .cloned();
+        match found {
+            Some(release) => axum::Json(release).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        }
     }
     async fn download(
         State(shared): State<Shared>,
@@ -153,6 +188,10 @@ async fn start_github() -> (String, Shared) {
         .route(
             "/repos/{owner}/{repo}/releases",
             axum::routing::get(releases),
+        )
+        .route(
+            "/repos/{owner}/{repo}/releases/tags/{tag}",
+            axum::routing::get(release_by_tag),
         )
         .route("/download/{tag}/{name}", axum::routing::get(download))
         .with_state(shared.clone());
@@ -734,4 +773,119 @@ async fn outdated_agents_receive_the_bundled_binary_and_reconnect(pool: PgPool) 
     assert_eq!(history[0]["server_name"], "edge-1");
     assert_eq!(history[0]["from_version"], "0.0.1");
     assert_eq!(history[0]["to_version"], dymini_panel_core::VERSION);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn target_edge_image_backfills_missing_edge_from_signed_running_release(pool: PgPool) {
+    let (github, fake) = start_github().await;
+    let signer = Signer::new();
+    let current = dymini_panel_core::VERSION;
+    let full = manifest_with_edge(current);
+    let expected_edge = full.images.edge.clone().unwrap();
+    fake.lock().unwrap().publish(
+        &github,
+        &format!("v{current}"),
+        false,
+        signed_assets_with_raw(&signer, serde_json::to_vec_pretty(&full).unwrap()),
+    );
+    let panel = Panel::start(pool.clone(), &github, &signer.public, &[]).await;
+
+    // Simulate an upgrade written by an older panel that stripped `images.edge`.
+    let legacy_manifest = serde_json::to_value(manifest(current)).unwrap();
+    sqlx::query(
+        "INSERT INTO update_history (component, from_version, to_version, status, logs, manifest) \
+         VALUES ('panel', '0.23.0', $1, 'succeeded', '', $2)",
+    )
+    .bind(current)
+    .bind(legacy_manifest)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let resolved = dymini_panel_server::target_edge_image(&panel.state)
+        .await
+        .unwrap();
+    assert_eq!(resolved.as_deref(), Some(expected_edge.as_str()));
+
+    let stored: Value = sqlx::query_scalar(
+        "SELECT manifest FROM update_history WHERE component = 'panel' AND to_version = $1 LIMIT 1",
+    )
+    .bind(current)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored["images"]["edge"], expected_edge);
+
+    // Subsequent resolution succeeds from DB even when GitHub is empty.
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.releases.clear();
+        fake.assets.clear();
+    }
+    let cached = dymini_panel_server::target_edge_image(&panel.state)
+        .await
+        .unwrap();
+    assert_eq!(cached.as_deref(), Some(expected_edge.as_str()));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn target_edge_image_rejects_running_release_signed_by_wrong_key(pool: PgPool) {
+    let (github, fake) = start_github().await;
+    let trusted = Signer::new();
+    let untrusted = Signer::new();
+    let current = dymini_panel_core::VERSION;
+    let full = manifest_with_edge(current);
+    fake.lock().unwrap().publish(
+        &github,
+        &format!("v{current}"),
+        false,
+        signed_assets_with_raw(&untrusted, serde_json::to_vec_pretty(&full).unwrap()),
+    );
+    let panel = Panel::start(pool, &github, &trusted.public, &[]).await;
+
+    let resolved = dymini_panel_server::target_edge_image(&panel.state)
+        .await
+        .unwrap();
+    assert_eq!(resolved, None);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn release_check_preserves_unknown_manifest_fields_and_hides_raw_manifest(pool: PgPool) {
+    let (github, fake) = start_github().await;
+    let signer = Signer::new();
+    let digest = "cd".repeat(32);
+    let raw = serde_json::to_vec_pretty(&json!({
+        "format": RELEASE_FORMAT,
+        "version": "9.1.0",
+        "images": {
+            "panel": format!("ghcr.io/acme/dymini-panel:9.1.0@sha256:{digest}"),
+            "cache": format!("ghcr.io/acme/dymini-panel-cache:9.1.0@sha256:{digest}"),
+            "future_component": format!("ghcr.io/acme/future:9.1.0@sha256:{digest}"),
+        },
+        "agents": {}
+    }))
+    .unwrap();
+    fake.lock().unwrap().publish(
+        &github,
+        "v9.1.0",
+        false,
+        signed_assets_with_raw(&signer, raw),
+    );
+    let panel = Panel::start(pool, &github, &signer.public, &[]).await;
+
+    let check = dymini_panel_server::check_for_update(&panel.state)
+        .await
+        .unwrap();
+    assert!(check.verified);
+    assert_eq!(
+        check.raw_manifest.unwrap()["images"]["future_component"],
+        format!("ghcr.io/acme/future:9.1.0@sha256:{digest}")
+    );
+
+    let reply = panel
+        .call("POST", "/api/v1/system/updates/check", None)
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(reply.body.get("manifest").is_none());
+    assert!(reply.body.get("raw_manifest").is_none());
 }
