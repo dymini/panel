@@ -74,7 +74,7 @@ export function Button({
 }
 
 const controlClass =
-  "w-full rounded-control border border-line-strong bg-surface text-[15px] text-ink shadow-[inset_0_1px_1px_rgb(28_25_23/0.03)] outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-faint hover:border-faint/70 focus:border-pine focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--pine)_14%,transparent)] disabled:bg-sunken disabled:text-muted aria-[invalid=true]:border-danger sm:text-sm";
+  "w-full min-w-0 max-w-full rounded-control border border-line-strong bg-surface text-[15px] text-ink shadow-[inset_0_1px_1px_rgb(28_25_23/0.03)] outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-faint hover:border-faint/70 focus:border-pine focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--pine)_14%,transparent)] disabled:bg-sunken disabled:text-muted aria-[invalid=true]:border-danger sm:text-sm";
 
 export function TextInput(props: InputHTMLAttributes<HTMLInputElement>) {
   return <BaseInput {...props} className={`h-10 px-3 ${controlClass} ${props.className ?? ""}`} />;
@@ -135,7 +135,7 @@ export function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
     <select
       {...props}
-      className={`h-10 appearance-none bg-[length:16px] bg-[right_10px_center] bg-no-repeat pr-9 pl-3 ${controlClass} ${props.className ?? ""}`}
+      className={`h-10 min-w-0 max-w-full truncate appearance-none bg-[length:16px] bg-[right_10px_center] bg-no-repeat pr-9 pl-3 ${controlClass} ${props.className ?? ""}`}
       style={{
         backgroundImage:
           "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%239a948d' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 8 4 4 4-4'/%3E%3C/svg%3E\")",
@@ -158,8 +158,8 @@ export function Field({
   children: ReactNode;
 }) {
   return (
-    <div className="grid content-start gap-1.5">
-      <label className="grid gap-1.5">
+    <div className="grid min-w-0 grid-cols-1 content-start gap-1.5">
+      <label className="grid min-w-0 grid-cols-1 gap-1.5">
         <span className="text-[13px] font-medium text-ink-soft">{label}</span>
         {children}
       </label>

@@ -3,7 +3,7 @@ import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { api, ApiError } from "../api";
-import { Button, Card, Field, TextInput } from "../components/ui";
+import { Button, Card, Field, Select, TextInput } from "../components/ui";
 import { useT } from "../i18n";
 import type { Schemas } from "../types";
 
@@ -175,8 +175,7 @@ function SettingsForm({ current }: { current: Settings }) {
           <TextInput type="password" value={googleSecret} onChange={(event) => setGoogleSecret(event.target.value)} />
         </Field>
         <Field label={t("Email provider")}>
-          <select
-            className="h-10 rounded-md border border-line bg-paper px-2 text-sm"
+          <Select
             value={provider}
             onChange={(event) => setProvider(event.target.value)}
           >
@@ -184,7 +183,7 @@ function SettingsForm({ current }: { current: Settings }) {
             <option value="resend">Resend</option>
             <option value="smtp">SMTP</option>
             <option value="cloudflare">{t("Cloudflare Email Sending")}</option>
-          </select>
+          </Select>
         </Field>
         <Field label={t("From address")}>
           <TextInput value={from} placeholder="Dymini Panel Access <login@example.com>" onChange={(event) => setFrom(event.target.value)} />
@@ -351,8 +350,7 @@ function People({
         }}
       >
         <Field label={t("Person")}>
-          <select
-            className="h-10 rounded-md border border-line bg-paper px-2 text-sm"
+          <Select
             value={memberId}
             onChange={(event) => setMemberId(event.target.value)}
             required
@@ -363,11 +361,10 @@ function People({
                 {person.email}
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
         <Field label={t("Department")}>
-          <select
-            className="h-10 rounded-md border border-line bg-paper px-2 text-sm"
+          <Select
             value={departmentId}
             onChange={(event) => setDepartmentId(event.target.value)}
             required
@@ -378,11 +375,10 @@ function People({
                 {department.name}
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
         <Field label={t("Rank")}>
-          <select
-            className="h-10 rounded-md border border-line bg-paper px-2 text-sm"
+          <Select
             value={rankId}
             onChange={(event) => setRankId(event.target.value)}
           >
@@ -392,7 +388,7 @@ function People({
                 {rank.name}
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
         <div className="flex items-end">
           <Button type="submit">{t("Assign")}</Button>

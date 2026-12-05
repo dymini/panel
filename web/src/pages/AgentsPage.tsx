@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 import { api, ApiError } from "../api";
-import { Button, Card, Empty } from "../components/ui";
+import { Button, Card, Empty, Field, Select } from "../components/ui";
 import { formatRelative } from "../format";
 import { useT } from "../i18n";
 import {
@@ -205,10 +205,8 @@ export function AgentsPage() {
               {catalog.isError ? (
                 <p role="alert">{catalog.error.message}</p>
               ) : null}
-              <label className="grid gap-1 text-sm">
-                {t("Permission template")}
-                <select
-                  className="min-h-10 rounded-md border border-line bg-paper px-3"
+              <Field label={t("Permission template")}>
+                <Select
                   value={template}
                   onChange={(event) => setTemplate(event.target.value)}
                 >
@@ -218,8 +216,8 @@ export function AgentsPage() {
                     </option>
                   ))}
                   <option value="custom">{t("Custom")}</option>
-                </select>
-              </label>
+                </Select>
+              </Field>
               {template === "custom" && catalog.data ? (
                 <McpPermissions
                   catalog={catalog.data}

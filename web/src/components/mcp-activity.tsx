@@ -71,7 +71,7 @@ export function McpActivity({
     <label className="grid min-w-0 gap-1 text-sm">
       {label}
       <select
-        className="min-h-10 w-full min-w-0 rounded-md border border-line bg-paper px-2"
+        className="min-h-10 w-full min-w-0 max-w-full truncate rounded-md border border-line bg-paper px-2"
         value={filters[key]}
         onChange={(event) => {
           setFilters((current) => ({ ...current, [key]: event.target.value }));
