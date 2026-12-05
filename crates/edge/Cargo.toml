@@ -16,7 +16,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 arc-swap = "1"
 axum = { version = "0.8", default-features = false }
-base64 = "0.22"
+base64 = "0.23"
 bcrypt = "0.19.3"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "server-auto", "tokio", "http1", "http2"] }
