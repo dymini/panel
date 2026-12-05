@@ -159,7 +159,6 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           echo "panel=ghcr.io/$owner/panel" >> "$GITHUB_OUTPUT"
           echo "cache=ghcr.io/$owner/panel-cache" >> "$GITHUB_OUTPUT"
-          echo "edge=ghcr.io/$owner/panel-edge" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           case "$version" in *-*) echo "latest=false" >> "$GITHUB_OUTPUT" ;; *) echo "latest=true" >> "$GITHUB_OUTPUT" ;; esac
 
@@ -204,8 +203,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ${{ steps.names.outputs.edge }}:${{ steps.names.outputs.version }}
-            ${{ steps.names.outputs.latest == 'true' && format('{0}:latest', steps.names.outputs.edge) || '' }}
+            ${{ steps.names.outputs.panel }}:edge-${{ steps.names.outputs.version }}
+            ${{ steps.names.outputs.latest == 'true' && format('{0}:edge-latest', steps.names.outputs.panel) || '' }}
 
   cli-binaries:
     name: cli-binaries (${{ matrix.target }})
@@ -299,7 +298,7 @@ jobs:
           sh deploy/release/make-release.sh "$version" dist \
             "ghcr.io/$owner/panel:$version@$PANEL_DIGEST" \
             "ghcr.io/$owner/panel-cache:$version@$CACHE_DIGEST" \
-            "ghcr.io/$owner/panel-edge:$version@$EDGE_DIGEST"
+            "ghcr.io/$owner/panel:edge-$version@$EDGE_DIGEST"
           rm -rf dist/agents
           cat dist/release.json
 
