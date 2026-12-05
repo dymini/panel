@@ -8,6 +8,8 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.24.2] - 2026-12-05
+
 ### Fixed
 
 - **Dymini Edge preflight on upgraded servers and stopped routes.** Attach the Edge preflight probe to all Docker networks Traefik uses (including legacy `rudder-proxy` stacks) and require only control-plane and currently listening upstreams before handover so stopped or unroutable services do not block switching.
