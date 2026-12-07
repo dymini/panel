@@ -81,15 +81,21 @@ pub fn upstream_uri(upstream: &Authority, original: &Uri, path: &str) -> Result<
         .build()
 }
 
+#[inline]
 pub fn origin_uri(original: &Uri, path: &str) -> Result<Uri, http::Error> {
-    let path_and_query = match original.path_and_query() {
+    if original.scheme().is_none() && original.authority().is_none() && original.path() == path {
+        return Ok(original.clone());
+    }
+    let pq = match original.path_and_query() {
         Some(pq) if pq.path() == path => pq.clone(),
         _ => match original.query() {
             Some(query) => PathAndQuery::try_from(format!("{path}?{query}"))?,
             None => PathAndQuery::try_from(path)?,
         },
     };
-    Uri::builder().path_and_query(path_and_query).build()
+    let mut parts = http::uri::Parts::default();
+    parts.path_and_query = Some(pq);
+    Uri::from_parts(parts).map_err(http::Error::from)
 }
 
 #[inline]

@@ -2,6 +2,9 @@ mod access_log;
 mod acme;
 mod body;
 mod config;
+mod dns;
+mod net;
+mod pool;
 mod proxy;
 
 use std::convert::Infallible;
@@ -125,12 +128,18 @@ async fn main() -> Result<()> {
     if options.check {
         return Ok(());
     }
-    let http = TcpListener::bind(options.http)
-        .await
-        .context("bind cleartext listener")?;
-    let https = TcpListener::bind(options.https)
-        .await
-        .context("bind TLS listener")?;
+    let acceptors = std::env::var("TOKIO_WORKER_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism().map_or(2, std::num::NonZeroUsize::get)
+        })
+        .clamp(1, 32);
+    let http_listeners =
+        net::bind_listeners(options.http, acceptors).context("bind cleartext listeners")?;
+    let https_listeners =
+        net::bind_listeners(options.https, acceptors).context("bind TLS listeners")?;
     let proxy = Arc::new(Proxy::new(snapshot, AccessLogger::new(access_mode)));
     let (certificate_changed, certificate_revision) = watch::channel(());
     let acme = options.acme_state_dir.map(|directory| {
@@ -150,23 +159,36 @@ async fn main() -> Result<()> {
     ));
     let (drain, receiver) = watch::channel(false);
     let slots = Arc::new(Semaphore::new(16_384));
-    let mut cleartext = tokio::spawn(accept(
-        http,
-        false,
-        proxy.clone(),
-        slots.clone(),
-        receiver.clone(),
-    ));
-    let mut encrypted = tokio::spawn(accept(https, true, proxy.clone(), slots, receiver));
+    let mut listener_tasks = tokio::task::JoinSet::new();
+    for listener in http_listeners {
+        listener_tasks.spawn(accept(
+            listener,
+            false,
+            proxy.clone(),
+            slots.clone(),
+            receiver.clone(),
+        ));
+    }
+    for listener in https_listeners {
+        listener_tasks.spawn(accept(
+            listener,
+            true,
+            proxy.clone(),
+            slots.clone(),
+            receiver.clone(),
+        ));
+    }
     tracing::info!(
         http = %options.http,
         https = %options.https,
+        acceptors,
         access_log = ?access_mode,
         "edge ready"
     );
     let listeners = tokio::select! {
-        result = &mut cleartext => result.context("HTTP listener exited").and_then(|result| result),
-        result = &mut encrypted => result.context("HTTPS listener exited").and_then(|result| result),
+        Some(result) = listener_tasks.join_next() => {
+            result.context("listener exited").and_then(|result| result)
+        }
         result = shutdown_signal() => result,
     };
     reload.abort();
@@ -175,12 +197,7 @@ async fn main() -> Result<()> {
     }
     let _ = drain.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(15), async {
-        if !cleartext.is_finished() {
-            let _ = cleartext.await;
-        }
-        if !encrypted.is_finished() {
-            let _ = encrypted.await;
-        }
+        while listener_tasks.join_next().await.is_some() {}
     })
     .await;
     proxy.access_log.shutdown();
@@ -252,8 +269,13 @@ async fn check_upstreams(snapshot: &Snapshot, required: &[String]) -> Result<()>
             }
         }
     }
-    if let Some(authority) = snapshot.gate.as_ref().and_then(|uri| uri.authority()) {
-        upstreams.insert(authority.clone());
+    if let Some(gate) = snapshot.gate.as_ref() {
+        let authority: http::uri::Authority = gate
+            .upstream
+            .authority_string()
+            .parse()
+            .context("invalid gate upstream authority")?;
+        upstreams.insert(authority);
     }
     stream::iter(upstreams.into_iter().map(|upstream| {
         Ok(async move {
@@ -365,7 +387,7 @@ async fn accept(
                 let drain = drain.clone();
                 let ip = address.ip().to_canonical();
                 tracker.spawn(async move {
-                    let _ = stream.set_nodelay(true);
+                    net::configure_tcp_stream(&stream);
                     if tls {
                         serve_tls(stream, ip, permit, proxy, drain).await;
                     } else {

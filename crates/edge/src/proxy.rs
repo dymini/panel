@@ -8,21 +8,21 @@ use bytes::Bytes;
 use dymini_panel_core::TlsMode;
 use dymini_panel_edge::auth_cache::BasicAuthCache;
 use dymini_panel_edge::http::{
-    is_websocket, normalize_path, parse_host_into, remove_hop_headers, routing_path,
+    is_websocket, normalize_path, origin_uri, parse_host_into, remove_hop_headers, routing_path,
     set_websocket_headers, upstream_uri, FORWARDED_STRIP_HEADERS, HEADER_X_FORWARDED_FOR,
     HEADER_X_FORWARDED_HOST, HEADER_X_FORWARDED_METHOD, HEADER_X_FORWARDED_PORT,
     HEADER_X_FORWARDED_PROTO, HEADER_X_FORWARDED_URI, HEADER_X_REAL_IP, IDENTITY_HEADER_NAMES,
 };
 use http::header::{self, HeaderValue};
-use http::{HeaderMap, Method, Request, Response, StatusCode, Uri, Version};
+use http::{HeaderMap, Method, Request, Response, StatusCode, Uri};
 use hyper::body::Incoming;
-use hyper_util::client::legacy::{connect::HttpConnector, Client};
-use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::rt::TokioIo;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::access_log::{AccessLogger, AccessRecord};
 use crate::body::{bytes_response, empty_response, redirect_response, EdgeBody};
-use crate::config::{Route, Snapshot};
+use crate::config::{GateTarget, Route, Snapshot};
+use crate::pool::UpstreamPool;
 
 const WS_RELAY_BUF_BYTES: usize = 32 * 1024;
 
@@ -30,8 +30,7 @@ pub struct Proxy {
     pub routes: ArcSwap<Snapshot>,
     pub challenge: ArcSwapOption<crate::acme::Challenge>,
     pub access_log: AccessLogger,
-    client: Client<HttpConnector, EdgeBody>,
-    grpc: Client<HttpConnector, EdgeBody>,
+    pool: Arc<UpstreamPool>,
     auth_slots: Arc<Semaphore>,
     auth_cache: BasicAuthCache,
 }
@@ -76,33 +75,11 @@ impl Peer {
 
 impl Proxy {
     pub fn new(snapshot: Snapshot, access_log: AccessLogger) -> Self {
-        let mut connector = HttpConnector::new();
-        connector.set_connect_timeout(Some(Duration::from_secs(5)));
-        connector.set_nodelay(true);
-        connector.set_keepalive(Some(Duration::from_secs(60)));
         Self {
             routes: ArcSwap::from_pointee(snapshot),
             challenge: ArcSwapOption::empty(),
             access_log,
-            client: Client::builder(TokioExecutor::new())
-                .pool_timer(TokioTimer::new())
-                .pool_idle_timeout(Duration::from_secs(90))
-                .pool_max_idle_per_host(256)
-                .http1_writev(true)
-                .http1_max_buf_size(64 * 1024)
-                .build(connector.clone()),
-            grpc: Client::builder(TokioExecutor::new())
-                .timer(TokioTimer::new())
-                .http2_only(true)
-                .http2_initial_stream_window_size(512 * 1024)
-                .http2_initial_connection_window_size(4 * 1024 * 1024)
-                .http2_adaptive_window(true)
-                .http2_max_frame_size(32 * 1024)
-                .http2_keep_alive_interval(Some(Duration::from_secs(30)))
-                .http2_keep_alive_timeout(Duration::from_secs(15))
-                .pool_timer(TokioTimer::new())
-                .pool_idle_timeout(Duration::from_secs(90))
-                .build(connector),
+            pool: Arc::new(UpstreamPool::new()),
             auth_slots: Arc::new(Semaphore::new(
                 std::thread::available_parallelism().map_or(1, |cpus| cpus.get().clamp(1, 8)),
             )),
@@ -143,7 +120,6 @@ impl Proxy {
             }
         }
 
-        // Capture lightweight log metadata only when access logging is active.
         let log_meta = logging.then(|| {
             (
                 request.method().clone(),
@@ -182,7 +158,6 @@ impl Proxy {
             return (empty_response(StatusCode::BAD_REQUEST), None);
         };
 
-        // Synchronous hazard-pointer lookup via `ArcSwap::load()` (zero shared Arc refcount bounce!).
         let https = peer.server_name.is_some();
         let matched = {
             let snapshot = self.routes.load();
@@ -203,17 +178,17 @@ impl Proxy {
                     Some(routes.host_name.clone()),
                 );
             };
-            let gate_uri = route
+            let gate = route
                 .gate
                 .then(|| snapshot.gate.as_ref().expect("validated gate").clone());
             (
                 routes.host_name.clone(),
                 routes.host_header.clone(),
                 route.clone(),
-                gate_uri,
+                gate,
             )
         };
-        let (host_name, host_header, route, gate_uri) = matched;
+        let (host_name, host_header, route, gate) = matched;
 
         if !https && route.tls != TlsMode::None {
             let Some(pq) = request.uri().path_and_query() else {
@@ -224,15 +199,34 @@ impl Proxy {
             };
             return (redirect_response(location), Some(host_name));
         }
-        let Ok(uri) = upstream_uri(&route.upstream, request.uri(), &path) else {
-            return (empty_response(StatusCode::BAD_REQUEST), Some(host_name));
+
+        let grpc = request
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("application/grpc"))
+            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(['+', ';']));
+
+        // Zero-allocation origin-form URI for HTTP/1.1 upstreams; full URI only for HTTP/2 (gRPC).
+        let uri = if grpc {
+            let Ok(uri) = upstream_uri(&route.upstream, request.uri(), &path) else {
+                return (empty_response(StatusCode::BAD_REQUEST), Some(host_name));
+            };
+            uri
+        } else {
+            let Ok(uri) = origin_uri(request.uri(), &path) else {
+                return (empty_response(StatusCode::BAD_REQUEST), Some(host_name));
+            };
+            uri
         };
+
         let response = self
             .forward(
                 request.map(EdgeBody::incoming),
                 &route,
-                gate_uri.as_ref(),
+                gate.as_ref(),
                 uri,
+                grpc,
                 peer,
                 &host_header,
             )
@@ -240,24 +234,20 @@ impl Proxy {
         (response, Some(host_name))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn forward(
         &self,
         mut request: Request<EdgeBody>,
         route: &Route,
-        gate_uri: Option<&Uri>,
+        gate: Option<&GateTarget>,
         uri: Uri,
+        grpc: bool,
         peer: &Peer,
         host_header: &HeaderValue,
     ) -> Response<EdgeBody> {
         let websocket = is_websocket(request.headers()).then(|| hyper::upgrade::on(&mut request));
-        let grpc = request
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("application/grpc"))
-            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(['+', ';']));
         clean_request_headers(request.headers_mut(), host_header, peer);
-        if let Some(gate) = gate_uri {
+        if let Some(gate) = gate {
             let decision = self
                 .authorize(gate, request.headers(), request.method(), &uri)
                 .await;
@@ -286,17 +276,23 @@ impl Proxy {
             set_websocket_headers(request.headers_mut());
         }
         *request.uri_mut() = uri;
-        let client = if grpc {
+
+        if grpc {
             request
                 .headers_mut()
                 .insert(header::TE, HeaderValue::from_static("trailers"));
-            *request.version_mut() = Version::HTTP_2;
-            &self.grpc
-        } else {
-            *request.version_mut() = Version::HTTP_11;
-            &self.client
-        };
-        let Ok(mut response) = client.request(request).await else {
+            let Ok(mut response) = self.pool.send_http2(&route.target, request).await else {
+                return empty_response(StatusCode::BAD_GATEWAY);
+            };
+            remove_hop_headers(response.headers_mut());
+            return response.map(EdgeBody::incoming);
+        }
+
+        let Ok(mut response) = self
+            .pool
+            .send_http1(&route.target, request, websocket.is_some())
+            .await
+        else {
             return empty_response(StatusCode::BAD_GATEWAY);
         };
         let switched = response.status() == StatusCode::SWITCHING_PROTOCOLS;
@@ -322,21 +318,21 @@ impl Proxy {
                 }
             });
         }
-        response.map(EdgeBody::incoming)
+        response
     }
 
     async fn authorize(
         &self,
-        gate: &Uri,
+        gate: &GateTarget,
         request_headers: &HeaderMap,
         method: &Method,
         upstream: &Uri,
     ) -> Response<EdgeBody> {
         let mut call = Request::new(EdgeBody::empty());
-        *call.uri_mut() = gate.clone();
+        *call.uri_mut() = gate.uri.clone();
         let headers = call.headers_mut();
         *headers = request_headers.clone();
-        headers.remove(header::HOST);
+        headers.insert(header::HOST, gate.upstream.host_header.clone());
         headers.remove(header::CONTENT_LENGTH);
         headers.remove(header::EXPECT);
         headers.insert(
@@ -348,10 +344,15 @@ impl Proxy {
             HEADER_X_FORWARDED_METHOD,
             HeaderValue::from_str(method.as_str()).expect("valid method"),
         );
-        match tokio::time::timeout(Duration::from_secs(10), self.client.request(call)).await {
+        match tokio::time::timeout(
+            Duration::from_secs(10),
+            self.pool.send_http1(&gate.upstream, call, false),
+        )
+        .await
+        {
             Ok(Ok(mut response)) => {
                 remove_hop_headers(response.headers_mut());
-                response.map(EdgeBody::incoming)
+                response
             }
             _ => empty_response(StatusCode::BAD_GATEWAY),
         }
@@ -419,7 +420,7 @@ fn request_host<'a>(
     };
 
     let raw = match request.uri().authority() {
-        Some(authority) if request.version() == Version::HTTP_2 => {
+        Some(authority) if request.version() == http::Version::HTTP_2 => {
             if let Some(host_hdr) = field_str {
                 if !host_hdr.eq_ignore_ascii_case(authority.as_str()) {
                     return None;
@@ -431,8 +432,6 @@ fn request_host<'a>(
         None => field_str?,
     };
 
-    // Fast path for TLS connections: if the request host matches the already-validated
-    // lowercased SNI hostname (optionally with a port), return the SNI slice with zero work.
     if let Some(sni) = tls_sni {
         if raw.eq_ignore_ascii_case(sni) {
             return Some(sni);

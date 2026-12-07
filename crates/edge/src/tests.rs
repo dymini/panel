@@ -522,3 +522,75 @@ async fn tls_tickets_persist_across_snapshot_reload() {
         &s2.tls.session_storage
     ));
 }
+
+#[tokio::test]
+async fn sharded_pool_reuses_upstream_connections_across_requests() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_port = backend.local_addr().unwrap().port();
+    let accepts_bg = accepts.clone();
+    let backend_task = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = backend.accept().await else {
+                break;
+            };
+            accepts_bg.fetch_add(1, Ordering::Relaxed);
+            tokio::spawn(async move {
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .keep_alive(true)
+                    .serve_connection(
+                        TokioIo::new(stream),
+                        service_fn(|_req: hyper::Request<hyper::body::Incoming>| async move {
+                            Ok::<_, Infallible>(hyper::Response::new(Full::new(
+                                Bytes::from_static(b"pooled"),
+                            )))
+                        }),
+                    )
+                    .await;
+            });
+        }
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (_drain, receiver) = watch::channel(false);
+    let edge_task = tokio::spawn(accept(
+        listener,
+        false,
+        test_proxy(document(backend_port)),
+        Arc::new(Semaphore::new(64)),
+        receiver,
+    ));
+
+    let tcp = TcpStream::connect(address).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tcp))
+        .await
+        .unwrap();
+    let conn_task = tokio::spawn(conn);
+    for _ in 0..25 {
+        let resp = sender
+            .send_request(
+                hyper::Request::get("/pool")
+                    .header("Host", "app.example.com")
+                    .body(Empty::<Bytes>::new())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(
+            resp.into_body().collect().await.unwrap().to_bytes(),
+            "pooled"
+        );
+    }
+    assert!(
+        accepts.load(Ordering::Relaxed) <= 4,
+        "expected upstream connection reuse, saw {} accepts",
+        accepts.load(Ordering::Relaxed)
+    );
+    conn_task.abort();
+    edge_task.abort();
+    backend_task.abort();
+}

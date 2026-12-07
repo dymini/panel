@@ -10,11 +10,11 @@ links:
   - IN-073
 notes: null
 platform: 0
-status: planned
+status: in_progress
 title: "Add in-process GCRA rate limiting, Access bypass and gate caching, and native HDR latency metrics"
 type: story
 unit: 0
-updated_at: "2026-12-07T04:37:39.647854672+00:00"
+updated_at: "2026-12-07T04:55:19.360759330+00:00"
 verify: null
 ---
 

@@ -11,6 +11,7 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 ### Changed
 
 - **Faster Dymini Edge hot path, TLS session resumption, and async access logging.** Dymini Edge now uses `mimalloc`, zero-allocation request/body dispatch, direct ALPN HTTP/1.1 and HTTP/2 handling with tuned flow-control windows, persistent TLS 1.3/1.2 session tickets across route reloads, non-blocking batched JSON access logging (with `--access-log all|errors|sample:N|off`), a bounded keyed-HMAC Basic Auth verification cache (also shared with the Cloudflare Tunnel proxy), and a separate `dymini-edge-switch` helper binary for a smaller proxy footprint.
+- **Sharded upstream connection pool, async DNS cache, and `SO_REUSEPORT` listeners in Dymini Edge.** Replaced the global upstream pool lock with a 32-shard LIFO HTTP/1.1 & HTTP/2 connection pool keyed directly by upstream target (up to 1,024 idle connections per upstream), added a 3-second single-flight DNS cache with instant connect-error invalidation for rolling container deploys, and enabled multi-listener `SO_REUSEPORT` with an 8,192 listen backlog and TCP keepalive.
 
 ### Fixed
 

@@ -20,10 +20,18 @@ use rustls::{crypto::CryptoProvider, ServerConfig};
 use x509_parser::extensions::GeneralName;
 use x509_parser::prelude::parse_x509_certificate;
 
+use crate::dns::UpstreamTarget;
+
+#[derive(Clone)]
+pub struct GateTarget {
+    pub upstream: UpstreamTarget,
+    pub uri: Uri,
+}
+
 pub struct Snapshot {
     pub hosts: FxHashMap<Arc<str>, HostRoutes>,
     pub tls: Arc<ServerConfig>,
-    pub gate: Option<Uri>,
+    pub gate: Option<GateTarget>,
     pub acme_hosts: FxHashMap<String, Option<i64>>,
     pub missing_tls: Vec<String>,
 }
@@ -56,6 +64,7 @@ impl HostRoutes {
 pub struct Route {
     pub prefix: Box<str>,
     pub upstream: Authority,
+    pub target: UpstreamTarget,
     pub tls: TlsMode,
     pub redirect: bool,
     pub gate: bool,
@@ -115,18 +124,22 @@ impl Snapshot {
             host.tunnel = tunnel_hosts.contains(route.host.as_str());
             if route.access_handoff && host.handoff.is_none() {
                 let gate = config.gate.as_ref().expect("validated gate");
+                let target = UpstreamTarget::new(&gate.panel_container, gate.panel_port)?;
                 host.handoff = Some(Route {
                     prefix: "/_dymini_panel".into(),
-                    upstream: format!("{}:{}", gate.panel_container, gate.panel_port).parse()?,
+                    upstream: target.authority_string().parse()?,
+                    target,
                     tls: route.tls,
                     redirect: route.https_redirect,
                     gate: false,
                     basic_auth: None,
                 });
             }
+            let target = UpstreamTarget::new(&route.container, route.port)?;
             host.paths.push(Route {
                 prefix: route.path_prefix.into_boxed_str(),
-                upstream: format!("{}:{}", route.container, route.port).parse()?,
+                upstream: target.authority_string().parse()?,
+                target,
                 tls: route.tls,
                 redirect: route.https_redirect,
                 gate: route.gate,
@@ -211,12 +224,10 @@ impl Snapshot {
         tls.ignore_client_order = true;
         let gate = config
             .gate
-            .map(|gate| {
-                format!(
-                    "http://{}:{}/api/v1/edge/gate?k={}",
-                    gate.panel_container, gate.panel_port, gate.secret
-                )
-                .parse::<Uri>()
+            .map(|gate| -> Result<GateTarget> {
+                let upstream = UpstreamTarget::new(&gate.panel_container, gate.panel_port)?;
+                let uri = format!("/api/v1/edge/gate?k={}", gate.secret).parse::<Uri>()?;
+                Ok(GateTarget { upstream, uri })
             })
             .transpose()?;
         Ok(Self {
