@@ -338,17 +338,19 @@ async fn render_for_server(
             }
         }
     }
-    let rate_rows: Vec<(
-        Uuid,
-        Option<String>,
-        String,
-        Vec<String>,
-        i32,
-        i32,
-        i32,
-        String,
-        Option<String>,
-    )> = sqlx::query_as(
+    #[derive(sqlx::FromRow)]
+    struct PublishedRateRow {
+        id: Uuid,
+        host: Option<String>,
+        path_prefix: String,
+        methods: Vec<String>,
+        limit_count: i32,
+        window_secs: i32,
+        burst: i32,
+        key_kind: String,
+        header_name: Option<String>,
+    }
+    let rate_rows: Vec<PublishedRateRow> = sqlx::query_as(
         "SELECT id, host, path_prefix, methods, limit_count, window_secs, burst, key_kind, header_name \
          FROM rate_limit_rules WHERE enabled ORDER BY created_at",
     )
@@ -357,25 +359,21 @@ async fn render_for_server(
     .map_err(ApiError::database)?;
     let rate_limits: Vec<dymini_panel_core::RateRule> = rate_rows
         .into_iter()
-        .map(
-            |(id, host, path_prefix, methods, limit, window_secs, burst, key_kind, header_name)| {
-                dymini_panel_core::RateRule {
-                    id: id.to_string(),
-                    host: host.unwrap_or_default(),
-                    path_prefix,
-                    methods,
-                    limit: u32::try_from(limit).unwrap_or(1),
-                    window_secs: u32::try_from(window_secs).unwrap_or(60),
-                    burst: u32::try_from(burst).unwrap_or(0),
-                    key: if key_kind == "header" {
-                        dymini_panel_core::RateKey::Header
-                    } else {
-                        dymini_panel_core::RateKey::Ip
-                    },
-                    header_name: header_name.unwrap_or_default(),
-                }
+        .map(|row| dymini_panel_core::RateRule {
+            id: row.id.to_string(),
+            host: row.host.unwrap_or_default(),
+            path_prefix: row.path_prefix,
+            methods: row.methods,
+            limit: u32::try_from(row.limit_count).unwrap_or(1),
+            window_secs: u32::try_from(row.window_secs).unwrap_or(60),
+            burst: u32::try_from(row.burst).unwrap_or(0),
+            key: if row.key_kind == "header" {
+                dymini_panel_core::RateKey::Header
+            } else {
+                dymini_panel_core::RateKey::Ip
             },
-        )
+            header_name: row.header_name.unwrap_or_default(),
+        })
         .collect();
     let mut routes = Vec::new();
     let mut sites = Vec::new();

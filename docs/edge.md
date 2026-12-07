@@ -24,13 +24,34 @@ For migration, pass the Traefik ACME file using `--legacy-acme`. Edge can serve 
 
 Pass a persistent, private directory with `--acme-state-dir` to enable HTTP-01 issuance and renewal for direct Let's Encrypt domains. Edge saves its own account credentials and renewed keys in that directory. Port 80 must reach Edge for HTTP-01 validation.
 
+### Runtime tuning & observability flags
+
+Dymini Edge runs a **Thread-per-Core** architecture: one pinned `current_thread` Tokio runtime per logical CPU (automatically honoring Linux `sched_getaffinity` cpusets and cgroup v1/v2 CPU quotas), each with its own `SO_REUSEPORT` listeners, worker-private route snapshot copy, and exclusive HTTP/1.1 & HTTP/2 upstream connection pool. Rate-limit rules published in `routes.json` and Dymini Panel Access bypass paths are evaluated directly in-process without a panel round-trip, and TLS session tickets persist across reloads.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--workers <N>` | Auto (cgroup/cpuset) | Number of Thread-per-Core worker threads (also respects `TOKIO_WORKER_THREADS`). |
+| `--no-pin` | Off | Disable Linux CPU core affinity pinning for worker threads. |
+| `--access-log <MODE>` | `all` if `edge_access=info`, else `off` | Non-blocking JSON access log policy: `all`, `errors`, `sample:N`, or `off`. |
+| `--metrics-listen <ADDR>` | Disabled | Internal HTTP listener exposing Prometheus `/metrics`, JSON `/stats` (HDR `p50`/`p95`/`p99` histograms), and `POST /cache/purge`. |
+| `--cache-rules <PATH>` | Disabled | Path to `cache/rules.json` enabling the zero-hop 64-shard in-process L1 HTTP cache (hot-reloaded on change). |
+| `--cache-memory-bytes <N>` | Policy budget | Override the L1 HTTP cache memory ceiling in bytes. |
+
 ## Performance benchmark
 
-We compared the optimized Linux x86-64 Dymini Edge container with Traefik v3.3 on a Ryzen 5 5500U. Each proxy had a two-vCPU limit and two runtime workers. Both forwarded the same small HTTPS response from Nginx using the same certificate. Access logging, authentication, and caching were disabled in both. Each result is the median of three six-second runs with 32 concurrent clients. CPU and memory are Docker samples taken during the runs. All measured requests returned HTTP 200. [Load generator](https://github.com/hatoo/oha/releases/tag/v1.17.0)
+We compared the optimized Linux x86-64 Dymini Edge binary (Thread-per-Core + PGO, `release-edge` profile) on an AMD Ryzen 5 5500U with 2 pinned CPU threads against the previous `v0.25.1` Edge release and Traefik v3.3. All HTTPS measurements use TLS 1.3 with 32 concurrent clients and return 100% HTTP 200 (`err=0`).
 
-| Protocol | Proxy | Requests/s | p99 latency | CPU | Memory |
-| --- | --- | ---: | ---: | ---: | ---: |
-| HTTP/1.1 | Traefik | 22,124 | 4.37 ms | 158.9% | 52.6 MiB |
-| HTTP/1.1 | Dymini Edge | 37,874 | 1.54 ms | 137.5% | 6.4 MiB |
-| HTTP/2 | Traefik | 14,658 | 5.79 ms | 160.8% | 52.1 MiB |
-| HTTP/2 | Dymini Edge | 28,760 | 1.83 ms | 150.1% | 7.8 MiB |
+### Proxy throughput (2 pinned CPU threads, 64 B HTTPS payload)
+
+| Workload | Traefik v3.3 | Dymini Edge v0.25.1 | Dymini Edge (optimized) |
+| --- | ---: | ---: | ---: |
+| HTTPS HTTP/1.1 (`c=32`, logs off) | 22,124 req/s (p99 4.37 ms) | 38,215 req/s (p99 1.18 ms) | **62,886 req/s (p99 0.65 ms)** |
+| HTTPS HTTP/1.1 (`c=32`, piped JSON logs) | — | 31,755 req/s (p99 1.43 ms) | **60,820 req/s (p99 0.87 ms)** |
+| HTTPS HTTP/2 (`c=32`, logs off) | 14,658 req/s (p99 5.79 ms) | 32,844 req/s (p99 1.39 ms) | **55,519 req/s (p99 0.77 ms)** |
+| HTTPS HTTP/2 (`c=32`, piped JSON logs) | — | 29,003 req/s (p99 1.58 ms) | **53,902 req/s (p99 0.88 ms)** |
+| HTTPS HTTP/1.1 Basic Auth (bcrypt cost 10, `c=16`) | — | 17 req/s (503 errors) | **56,902 req/s (p99 0.38 ms, 0 err)** |
+| HTTPS HTTP/1.1 with in-process GCRA rate limit (`c=32`) | — | — | **59,252 req/s (p99 0.66 ms)** |
+| HTTPS HTTP/1.1 L1 in-process cache HIT (`c=32`) | — | — | **107,002 req/s (p99 0.47 ms)** |
+| HTTPS HTTP/2 mux L1 in-process cache HIT (`8×16`) | — | — | **274,373 req/s (p99 0.70 ms, 28 MiB RSS)** |
+| HTTPS HTTP/2 streaming (`4×32`, 256 KiB payload) | — | 8.00 Gbps (227 MiB RSS) | **8.15 Gbps (85 MiB RSS)** |
+| HTTPS HTTP/1.1 4-core scaling (`c=64`) | — | 63,488 req/s (p99 1.94 ms) | **99,497 req/s (p99 1.08 ms)** |
