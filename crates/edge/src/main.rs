@@ -9,9 +9,10 @@ mod net;
 mod pool;
 mod proxy;
 mod ratelimit;
+mod runtime;
 
 use std::convert::Infallible;
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpListener as StdTcpListener};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -23,7 +24,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{mpsc, watch, Semaphore};
 use tokio_rustls::TlsAcceptor;
 use tokio_util::task::TaskTracker;
 
@@ -31,17 +32,17 @@ use crate::access_log::{AccessLogMode, AccessLogger};
 use crate::cache::EdgeCache;
 use crate::config::{CertificateSources, Snapshot};
 use crate::metrics::EdgeMetrics;
-use crate::proxy::{Peer, Proxy};
+use crate::proxy::{Peer, Proxy, WorkerProxy};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-const H2_STREAM_WINDOW: u32 = 256 * 1024;
-const H2_CONN_WINDOW: u32 = 2 * 1024 * 1024;
+const H2_STREAM_WINDOW: u32 = 512 * 1024;
+const H2_CONN_WINDOW: u32 = 4 * 1024 * 1024;
 const H2_MAX_FRAME_SIZE: u32 = 32 * 1024;
-const H2_MAX_SEND_BUF_SIZE: usize = 64 * 1024;
+const H2_MAX_SEND_BUF_SIZE: usize = 128 * 1024;
 const H2_MAX_CONCURRENT_STREAMS: u32 = 256;
-const H1_MAX_BUF_SIZE: usize = 64 * 1024;
+const H1_MAX_BUF_SIZE: usize = 128 * 1024;
 
 #[derive(Parser)]
 #[command(version, about = "Rust ingress proxy for Dymini Panel")]
@@ -85,10 +86,15 @@ struct Options {
     /// Override L1 HTTP cache memory ceiling in bytes (used with `--cache-rules`).
     #[arg(long)]
     cache_memory_bytes: Option<u64>,
+    /// Number of Thread-per-Core worker threads (defaults to cgroup/affinity CPU count).
+    #[arg(long)]
+    workers: Option<usize>,
+    /// Disable Linux CPU core affinity pinning for worker threads.
+    #[arg(long)]
+    no_pin: bool,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let options = Options::parse();
     if let Some(job) = options.switch_job {
         return exec_switch_job(
@@ -117,6 +123,16 @@ async fn main() -> Result<()> {
         }
     };
 
+    let control_rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .thread_name("edge-control")
+        .max_blocking_threads(4)
+        .build()
+        .context("build edge control runtime")?;
+    control_rt.block_on(run(options, access_mode))
+}
+
+async fn run(options: Options, access_mode: AccessLogMode) -> Result<()> {
     let config = options.config.expect("required Edge config");
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let metrics = Arc::new(EdgeMetrics::new());
@@ -144,18 +160,21 @@ async fn main() -> Result<()> {
     if options.check {
         return Ok(());
     }
-    let acceptors = std::env::var("TOKIO_WORKER_THREADS")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or_else(|| {
-            std::thread::available_parallelism().map_or(2, std::num::NonZeroUsize::get)
-        })
-        .clamp(1, 32);
+
+    let workers = runtime::resolve_worker_count(options.workers);
+    let allowed_cpus = if options.no_pin {
+        Vec::new()
+    } else {
+        runtime::allowed_cpus()
+    };
     let http_listeners =
-        net::bind_listeners(options.http, acceptors).context("bind cleartext listeners")?;
+        net::bind_std_listeners(options.http, workers).context("bind cleartext listeners")?;
     let https_listeners =
-        net::bind_listeners(options.https, acceptors).context("bind TLS listeners")?;
+        net::bind_std_listeners(options.https, workers).context("bind TLS listeners")?;
+    let active_workers = http_listeners.len().max(https_listeners.len()).max(1);
+    let mut http_iter = http_listeners.into_iter();
+    let mut https_iter = https_listeners.into_iter();
+
     let cache = match options.cache_rules.as_deref() {
         Some(path) => {
             let store = Arc::new(EdgeCache::empty(options.cache_memory_bytes));
@@ -217,37 +236,54 @@ async fn main() -> Result<()> {
             receiver.clone(),
         ))
     });
-    let slots = Arc::new(Semaphore::new(16_384));
-    let mut listener_tasks = tokio::task::JoinSet::new();
-    for listener in http_listeners {
-        listener_tasks.spawn(accept(
-            listener,
-            false,
-            proxy.clone(),
-            slots.clone(),
-            receiver.clone(),
-        ));
+
+    let per_worker_slots = (16_384 / active_workers).max(256);
+    let (err_tx, mut err_rx) = mpsc::channel::<anyhow::Error>(active_workers);
+    let mut handles = Vec::with_capacity(active_workers);
+    let mut pinned_count = 0usize;
+    for idx in 0..active_workers {
+        let http_std = http_iter.next();
+        let https_std = https_iter.next();
+        let pin_cpu = if !allowed_cpus.is_empty() {
+            pinned_count += 1;
+            Some(allowed_cpus[idx % allowed_cpus.len()])
+        } else {
+            None
+        };
+        let proxy = proxy.clone();
+        let drain_rx = receiver.clone();
+        let err_tx = err_tx.clone();
+        let handle = std::thread::Builder::new()
+            .name(format!("edge-worker-{idx}"))
+            .spawn(move || {
+                if let Err(err) = run_worker(
+                    idx,
+                    pin_cpu,
+                    http_std,
+                    https_std,
+                    proxy,
+                    per_worker_slots,
+                    drain_rx,
+                ) {
+                    let _ = err_tx.blocking_send(err);
+                }
+            })
+            .with_context(|| format!("spawn edge worker {idx}"))?;
+        handles.push(handle);
     }
-    for listener in https_listeners {
-        listener_tasks.spawn(accept(
-            listener,
-            true,
-            proxy.clone(),
-            slots.clone(),
-            receiver.clone(),
-        ));
-    }
+    drop(err_tx);
+
     tracing::info!(
         http = %options.http,
         https = %options.https,
-        acceptors,
+        workers = active_workers,
+        pinned = pinned_count,
         access_log = ?access_mode,
         "edge ready"
     );
-    let listeners = tokio::select! {
-        Some(result) = listener_tasks.join_next() => {
-            result.context("listener exited").and_then(|result| result)
-        }
+
+    let exit_result = tokio::select! {
+        Some(err) = err_rx.recv() => Err(err),
         result = shutdown_signal() => result,
     };
     reload.abort();
@@ -261,12 +297,70 @@ async fn main() -> Result<()> {
         metrics_task.abort();
     }
     let _ = drain.send(true);
-    let _ = tokio::time::timeout(Duration::from_secs(15), async {
-        while listener_tasks.join_next().await.is_some() {}
+    let _ = tokio::task::spawn_blocking(move || {
+        for handle in handles {
+            let _ = handle.join();
+        }
     })
     .await;
     proxy.access_log.shutdown();
-    listeners
+    exit_result
+}
+
+fn run_worker(
+    idx: usize,
+    pin_cpu: Option<usize>,
+    http_std: Option<StdTcpListener>,
+    https_std: Option<StdTcpListener>,
+    proxy: Arc<Proxy>,
+    max_connections: usize,
+    drain: watch::Receiver<bool>,
+) -> Result<()> {
+    if let Some(cpu) = pin_cpu {
+        let _ = runtime::pin_current_thread(cpu);
+    }
+    // Allocate worker-private snapshot and pool inside the pinned worker thread
+    // so mimalloc backs all hot-path data on this core's local heap.
+    let worker_proxy = proxy.worker();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .thread_name(format!("edge-worker-{idx}"))
+        .max_blocking_threads(4)
+        .build()
+        .with_context(|| format!("build worker {idx} current_thread runtime"))?;
+
+    rt.block_on(async move {
+        let slots = Arc::new(Semaphore::new(max_connections));
+        let mut tasks = tokio::task::JoinSet::new();
+        if let Some(std_listener) = http_std {
+            let listener =
+                TcpListener::from_std(std_listener).context("register worker HTTP listener")?;
+            tasks.spawn(accept(
+                listener,
+                false,
+                worker_proxy.clone(),
+                slots.clone(),
+                drain.clone(),
+            ));
+        }
+        if let Some(std_listener) = https_std {
+            let listener =
+                TcpListener::from_std(std_listener).context("register worker HTTPS listener")?;
+            tasks.spawn(accept(listener, true, worker_proxy, slots, drain.clone()));
+        }
+        let mut drain_wait = drain;
+        let result = tokio::select! {
+            Some(res) = tasks.join_next() => {
+                res.context("worker listener exited").and_then(|r| r)
+            }
+            _ = drain_wait.changed() => Ok(()),
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(15), async {
+            while tasks.join_next().await.is_some() {}
+        })
+        .await;
+        result
+    })
 }
 
 /// Forward `--switch-job` invocations to the separate `dymini-edge-switch` binary
@@ -412,7 +506,7 @@ async fn reload(
         let sources = sources.clone();
         match tokio::task::spawn_blocking(move || Snapshot::load(&candidate, &sources)).await {
             Ok(Ok(snapshot)) => {
-                proxy.routes.store(Arc::new(snapshot));
+                proxy.store_snapshot(snapshot);
                 tracing::info!("edge configuration reloaded");
                 active = bytes;
                 last_fp = current_fp;
@@ -463,11 +557,12 @@ async fn reload_cache(path: PathBuf, cache: Arc<EdgeCache>) {
 async fn accept(
     listener: TcpListener,
     tls: bool,
-    proxy: Arc<Proxy>,
+    proxy: Arc<WorkerProxy>,
     slots: Arc<Semaphore>,
     mut drain: watch::Receiver<bool>,
 ) -> Result<()> {
     let tracker = TaskTracker::new();
+    let track_conns = proxy.shared.metrics_enabled;
     loop {
         tokio::select! {
             biased;
@@ -481,19 +576,26 @@ async fn accept(
                 let drain = drain.clone();
                 let ip = address.ip().to_canonical();
                 tracker.spawn(async move {
-                    proxy
-                        .metrics
-                        .active_connections
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    struct ConnGuard(Arc<EdgeMetrics>);
+                    struct ConnGuard(Option<Arc<EdgeMetrics>>);
                     impl Drop for ConnGuard {
                         fn drop(&mut self) {
-                            self.0
-                                .active_connections
-                                .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                            if let Some(metrics) = &self.0 {
+                                metrics
+                                    .active_connections
+                                    .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                            }
                         }
                     }
-                    let _conn_guard = ConnGuard(proxy.metrics.clone());
+                    let _conn_guard = if track_conns {
+                        proxy
+                            .shared
+                            .metrics
+                            .active_connections
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        ConnGuard(Some(proxy.shared.metrics.clone()))
+                    } else {
+                        ConnGuard(None)
+                    };
                     net::configure_tcp_stream(&stream);
                     if tls {
                         serve_tls(stream, ip, permit, proxy, drain).await;
@@ -515,10 +617,10 @@ async fn serve_tls(
     stream: TcpStream,
     ip: std::net::IpAddr,
     permit: tokio::sync::OwnedSemaphorePermit,
-    proxy: Arc<Proxy>,
+    proxy: Arc<WorkerProxy>,
     drain: watch::Receiver<bool>,
 ) {
-    let tls = proxy.routes.load().tls.clone();
+    let tls = proxy.tls_config();
     let Ok(Ok(stream)) = tokio::time::timeout(
         Duration::from_secs(5),
         TlsAcceptor::from(tls).accept(stream),
@@ -547,7 +649,7 @@ async fn serve_tls(
 async fn serve_cleartext(
     stream: TcpStream,
     peer: Arc<Peer>,
-    proxy: Arc<Proxy>,
+    proxy: Arc<WorkerProxy>,
     mut drain: watch::Receiver<bool>,
 ) {
     let service = service_fn(move |request| {
@@ -588,7 +690,7 @@ async fn serve_cleartext(
 async fn serve_http1(
     stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     peer: Arc<Peer>,
-    proxy: Arc<Proxy>,
+    proxy: Arc<WorkerProxy>,
     mut drain: watch::Receiver<bool>,
 ) {
     let service = service_fn(move |request| {
@@ -619,7 +721,7 @@ async fn serve_http1(
 async fn serve_http2(
     stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     peer: Arc<Peer>,
-    proxy: Arc<Proxy>,
+    proxy: Arc<WorkerProxy>,
     mut drain: watch::Receiver<bool>,
 ) {
     let service = service_fn(move |request| {

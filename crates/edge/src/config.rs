@@ -30,6 +30,15 @@ pub struct GateTarget {
     pub uri: Uri,
 }
 
+impl GateTarget {
+    pub fn deep_clone(&self) -> Self {
+        Self {
+            upstream: self.upstream.deep_clone(),
+            uri: self.uri.to_string().parse().expect("validated gate URI"),
+        }
+    }
+}
+
 pub struct Snapshot {
     pub hosts: FxHashMap<Arc<str>, HostRoutes>,
     pub tls: Arc<ServerConfig>,
@@ -39,14 +48,59 @@ pub struct Snapshot {
     pub missing_tls: Vec<String>,
 }
 
+impl Snapshot {
+    /// Build a worker-private copy of this snapshot whose per-request `Arc`,
+    /// `HeaderValue`, and `Authority` buffers are freshly allocated so workers
+    /// never contend on shared reference-count cache lines across CPU cores.
+    pub fn clone_for_worker(&self) -> Self {
+        let mut hosts = FxHashMap::with_capacity_and_hasher(self.hosts.len(), Default::default());
+        for host in self.hosts.values() {
+            let host_name: Arc<str> = Arc::from(host.host_name.as_ref());
+            let host_header = HeaderValue::from_bytes(host.host_header.as_bytes())
+                .expect("validated host header");
+            let https_routes = host
+                .https_routes
+                .iter()
+                .map(|r| Arc::new(r.deep_clone()))
+                .collect();
+            let http_routes = host
+                .http_routes
+                .iter()
+                .map(|r| Arc::new(r.deep_clone()))
+                .collect();
+            hosts.insert(
+                host_name.clone(),
+                HostRoutes {
+                    host_name,
+                    host_header,
+                    metrics: host.metrics.clone(),
+                    paths: Vec::new(),
+                    handoff: None,
+                    https_routes,
+                    http_routes,
+                    tunnel: host.tunnel,
+                },
+            );
+        }
+        Self {
+            hosts,
+            tls: self.tls.clone(),
+            gate: self.gate.as_ref().map(GateTarget::deep_clone),
+            rate_limits: self.rate_limits.clone(),
+            acme_hosts: FxHashMap::default(),
+            missing_tls: Vec::new(),
+        }
+    }
+}
+
 pub struct HostRoutes {
     pub host_name: Arc<str>,
     pub host_header: HeaderValue,
     pub metrics: Arc<HostMetrics>,
     pub paths: Vec<Route>,
     pub handoff: Option<Route>,
-    pub https_routes: Vec<Route>,
-    pub http_routes: Vec<Route>,
+    pub https_routes: Vec<Arc<Route>>,
+    pub http_routes: Vec<Arc<Route>>,
     pub tunnel: bool,
 }
 
@@ -79,6 +133,29 @@ pub struct Route {
     /// Pre-validated Access bypass path prefixes for zero-hop short-circuiting.
     pub access_bypass_paths: Arc<[String]>,
     pub basic_auth: Option<(Arc<str>, Arc<str>)>,
+}
+
+impl Route {
+    pub fn deep_clone(&self) -> Self {
+        Self {
+            prefix: self.prefix.clone(),
+            upstream: self
+                .upstream
+                .as_str()
+                .parse()
+                .expect("validated upstream authority"),
+            target: self.target.deep_clone(),
+            tls: self.tls,
+            redirect: self.redirect,
+            apply_rate_limits: self.apply_rate_limits,
+            access_gate: self.access_gate,
+            access_bypass_paths: Arc::from(self.access_bypass_paths.to_vec()),
+            basic_auth: self
+                .basic_auth
+                .as_ref()
+                .map(|(u, h)| (Arc::from(u.as_ref()), Arc::from(h.as_ref()))),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -187,11 +264,12 @@ impl Snapshot {
             // Pre-build protocol-specific ordered route slices (handoff first) so
             // request dispatch performs a tight prefix scan with zero TLS-mode branches.
             for route in host.handoff.iter().chain(&host.paths) {
+                let shared = Arc::new(route.clone());
                 if host.tunnel || route.tls != TlsMode::None {
-                    host.https_routes.push(route.clone());
+                    host.https_routes.push(shared.clone());
                 }
                 if !host.tunnel && (route.tls == TlsMode::None || route.redirect) {
-                    host.http_routes.push(route.clone());
+                    host.http_routes.push(shared);
                 }
             }
         }

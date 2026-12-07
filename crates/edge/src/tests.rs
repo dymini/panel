@@ -143,11 +143,11 @@ async fn serve_test(legacy: bool) {
     let http_task = tokio::spawn(accept(
         cleartext,
         false,
-        proxy.clone(),
+        proxy.worker(),
         slots.clone(),
         receiver.clone(),
     ));
-    let tls_task = tokio::spawn(accept(https, true, proxy, slots, receiver));
+    let tls_task = tokio::spawn(accept(https, true, proxy.worker(), slots, receiver));
 
     let client =
         Client::builder(TokioExecutor::new()).build::<_, Empty<Bytes>>(HttpConnector::new());
@@ -230,7 +230,7 @@ async fn websocket_upgrades_keep_a_connection_slot_and_relay_frames() {
     let edge_task = tokio::spawn(accept(
         listener,
         false,
-        test_proxy(config),
+        test_proxy(config).worker(),
         slots.clone(),
         receiver,
     ));
@@ -299,7 +299,7 @@ async fn grpc_uses_h2_upstream_and_preserves_response_trailers() {
     let edge_task = tokio::spawn(accept(
         listener,
         false,
-        test_proxy(config),
+        test_proxy(config).worker(),
         Arc::new(Semaphore::new(1)),
         receiver,
     ));
@@ -454,7 +454,7 @@ async fn basic_auth_caches_valid_credentials_and_rejects_wrong_ones() {
     let edge_task = tokio::spawn(accept(
         listener,
         false,
-        test_proxy(config),
+        test_proxy(config).worker(),
         Arc::new(Semaphore::new(64)),
         receiver,
     ));
@@ -583,7 +583,7 @@ async fn sharded_pool_reuses_upstream_connections_across_requests() {
     let edge_task = tokio::spawn(accept(
         listener,
         false,
-        test_proxy(document(backend_port)),
+        test_proxy(document(backend_port)).worker(),
         Arc::new(Semaphore::new(64)),
         receiver,
     ));
@@ -680,7 +680,7 @@ async fn in_process_rate_limit_and_access_bypass_avoid_gate_roundtrip() {
     let edge_task = tokio::spawn(accept(
         listener,
         false,
-        proxy.clone(),
+        proxy.worker(),
         Arc::new(Semaphore::new(32)),
         receiver,
     ));
@@ -842,7 +842,7 @@ async fn in_process_l1_cache_hits_bypasses_and_purges_zero_hop() {
     let edge_task = tokio::spawn(accept(
         listener,
         false,
-        proxy.clone(),
+        proxy.worker(),
         Arc::new(Semaphore::new(32)),
         receiver,
     ));
@@ -965,4 +965,113 @@ async fn in_process_l1_cache_hits_bypasses_and_purges_zero_hop() {
 
     edge_task.abort();
     origin_task.abort();
+}
+
+#[tokio::test]
+async fn thread_per_core_workers_reload_snapshot_and_drain_cleanly() {
+    let backend_a = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port_a = backend_a.local_addr().unwrap().port();
+    let backend_b = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port_b = backend_b.local_addr().unwrap().port();
+
+    let spawn_backend = |listener: TcpListener, label: &'static [u8]| {
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .keep_alive(true)
+                        .serve_connection(
+                            TokioIo::new(stream),
+                            service_fn(
+                                move |_req: hyper::Request<hyper::body::Incoming>| async move {
+                                    Ok::<_, Infallible>(hyper::Response::new(Full::new(
+                                        Bytes::from_static(label),
+                                    )))
+                                },
+                            ),
+                        )
+                        .await;
+                });
+            }
+        })
+    };
+    let task_a = spawn_backend(backend_a, b"backend-a");
+    let task_b = spawn_backend(backend_b, b"backend-b");
+
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let metrics = Arc::new(EdgeMetrics::new());
+    let directory = tempfile::tempdir().unwrap();
+    let sources = CertificateSources::new(
+        directory.path().into(),
+        None,
+        None,
+        provider,
+        metrics.clone(),
+    )
+    .unwrap();
+    let snap_a = Snapshot::load(&serde_json::to_vec(&document(port_a)).unwrap(), &sources).unwrap();
+    let proxy = Arc::new(Proxy::new(snap_a, AccessLogger::disabled(), metrics, true));
+
+    // Reserve an ephemeral port, release, then bind 2 SO_REUSEPORT listeners for 2 workers.
+    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = probe.local_addr().unwrap();
+    drop(probe);
+    let mut std_listeners = net::bind_std_listeners(addr, 2).unwrap();
+    let (drain, drain_rx) = watch::channel(false);
+
+    let mut handles = Vec::new();
+    for idx in 0..2 {
+        let http_std = Some(std_listeners.remove(0));
+        let proxy = proxy.clone();
+        let rx = drain_rx.clone();
+        handles.push(std::thread::spawn(move || {
+            run_worker(idx, None, http_std, None, proxy, 64, rx).unwrap();
+        }));
+    }
+
+    let client =
+        Client::builder(TokioExecutor::new()).build::<_, Empty<Bytes>>(HttpConnector::new());
+    let call = || {
+        let client = client.clone();
+        async move {
+            let resp = client
+                .request(
+                    hyper::Request::get(format!("http://{addr}/"))
+                        .header("Host", "app.example.com")
+                        .body(Empty::new())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            resp.into_body().collect().await.unwrap().to_bytes()
+        }
+    };
+
+    for _ in 0..8 {
+        assert_eq!(call().await.as_ref(), b"backend-a");
+    }
+
+    // Live reload snapshot to backend-b and verify workers pick up the new worker-private copy.
+    let snap_b = Snapshot::load(&serde_json::to_vec(&document(port_b)).unwrap(), &sources).unwrap();
+    proxy.store_snapshot(snap_b);
+
+    for _ in 0..8 {
+        assert_eq!(call().await.as_ref(), b"backend-b");
+    }
+
+    // Broadcast graceful drain and confirm both worker threads join cleanly.
+    let _ = drain.send(true);
+    tokio::task::spawn_blocking(move || {
+        for h in handles {
+            h.join().unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    task_a.abort();
+    task_b.abort();
 }

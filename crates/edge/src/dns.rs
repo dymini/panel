@@ -54,6 +54,19 @@ impl UpstreamTarget {
             format!("{}:{}", self.host, self.port)
         }
     }
+
+    /// Deep-clone heap buffers so a Thread-per-Core worker gets exclusive
+    /// ownership of its own refcount cache lines (zero cross-core MESI traffic).
+    pub fn deep_clone(&self) -> Self {
+        Self {
+            id: self.id,
+            host: Arc::from(self.host.as_ref()),
+            port: self.port,
+            literal_ip: self.literal_ip,
+            host_header: http::header::HeaderValue::from_bytes(self.host_header.as_bytes())
+                .expect("validated host header"),
+        }
+    }
 }
 
 #[inline]

@@ -1,5 +1,5 @@
 use std::net::IpAddr;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -27,23 +27,38 @@ use crate::cache::{
     coalesce_chunks, response_freshness, set_x_cache, CachePlan, EdgeCache, LookupResult,
 };
 use crate::config::{GateTarget, Route, Snapshot};
+use crate::dns::DnsCache;
 use crate::metrics::{EdgeMetrics, HostMetrics};
-use crate::pool::UpstreamPool;
+use crate::pool::WorkerPool;
 use crate::ratelimit::RateLimiter;
 
 const WS_RELAY_BUF_BYTES: usize = 32 * 1024;
 
 pub struct Proxy {
     pub routes: ArcSwap<Snapshot>,
+    routes_gen: AtomicU64,
     pub challenge: ArcSwapOption<crate::acme::Challenge>,
     pub access_log: AccessLogger,
     pub metrics: Arc<EdgeMetrics>,
     pub metrics_enabled: bool,
     pub cache: Option<Arc<EdgeCache>>,
-    pool: Arc<UpstreamPool>,
+    dns: Arc<DnsCache>,
     rate_limiter: RateLimiter,
     auth_slots: Arc<Semaphore>,
     auth_cache: BasicAuthCache,
+}
+
+/// Per-worker proxy handle owned exclusively by one Thread-per-Core worker.
+///
+/// Holds a worker-private deep-cloned [`Snapshot`] (refreshed lazily whenever
+/// `Proxy::routes_gen` advances on reload) and an exclusive [`WorkerPool`],
+/// eliminating cross-core reference-count and pool-lock contention across CPU
+/// cores on the hot request path.
+pub struct WorkerProxy {
+    pub shared: Arc<Proxy>,
+    pool: Arc<WorkerPool>,
+    local_gen: AtomicU64,
+    local_routes: ArcSwap<Snapshot>,
 }
 
 pub struct Peer {
@@ -104,12 +119,13 @@ impl Proxy {
     ) -> Self {
         Self {
             routes: ArcSwap::from_pointee(snapshot),
+            routes_gen: AtomicU64::new(1),
             challenge: ArcSwapOption::empty(),
             access_log,
             metrics,
             metrics_enabled,
             cache,
-            pool: Arc::new(UpstreamPool::new()),
+            dns: Arc::new(DnsCache::new()),
             rate_limiter: RateLimiter::new(),
             auth_slots: Arc::new(Semaphore::new(
                 std::thread::available_parallelism().map_or(1, |cpus| cpus.get().clamp(1, 8)),
@@ -118,9 +134,47 @@ impl Proxy {
         }
     }
 
+    /// Publish a newly reloaded [`Snapshot`] and bump the generation counter so
+    /// each Thread-per-Core worker refreshes its worker-private copy lazily.
+    pub fn store_snapshot(&self, snapshot: Snapshot) {
+        self.routes.store(Arc::new(snapshot));
+        self.routes_gen.fetch_add(1, Ordering::Release);
+    }
+
+    /// Construct an exclusive per-worker proxy handle backed by a worker-private
+    /// deep-cloned snapshot and exclusive [`WorkerPool`].
+    pub fn worker(self: &Arc<Self>) -> Arc<WorkerProxy> {
+        let gen = self.routes_gen.load(Ordering::Acquire);
+        let local = self.routes.load().clone_for_worker();
+        Arc::new(WorkerProxy {
+            shared: Arc::clone(self),
+            pool: Arc::new(WorkerPool::new(Arc::clone(&self.dns))),
+            local_gen: AtomicU64::new(gen),
+            local_routes: ArcSwap::from_pointee(local),
+        })
+    }
+}
+
+impl WorkerProxy {
+    #[inline]
+    pub fn load_snapshot(&self) -> arc_swap::Guard<Arc<Snapshot>> {
+        let gen = self.shared.routes_gen.load(Ordering::Acquire);
+        if self.local_gen.load(Ordering::Relaxed) != gen {
+            let fresh = self.shared.routes.load();
+            self.local_routes.store(Arc::new(fresh.clone_for_worker()));
+            self.local_gen.store(gen, Ordering::Relaxed);
+        }
+        self.local_routes.load()
+    }
+
+    #[inline]
+    pub fn tls_config(&self) -> Arc<rustls::ServerConfig> {
+        self.load_snapshot().tls.clone()
+    }
+
     pub async fn serve(&self, request: Request<Incoming>, peer: &Peer) -> Response<EdgeBody> {
-        let logging = self.access_log.is_enabled();
-        let timing = logging || self.metrics_enabled;
+        let logging = self.shared.access_log.is_enabled();
+        let timing = logging || self.shared.metrics_enabled;
         let started = timing.then(Instant::now);
         if request.method() == Method::CONNECT {
             return empty_response(StatusCode::METHOD_NOT_ALLOWED);
@@ -140,7 +194,7 @@ impl Proxy {
                 .path()
                 .strip_prefix(crate::acme::CHALLENGE_PREFIX)
             {
-                if let Some(challenge) = self.challenge.load().as_ref() {
+                if let Some(challenge) = self.shared.challenge.load().as_ref() {
                     if challenge.host == host && challenge.token == token {
                         return bytes_response(
                             StatusCode::OK,
@@ -159,18 +213,19 @@ impl Proxy {
             )
         });
 
-        let (response, host_arc, host_metrics) = self.dispatch(request, peer, host).await;
+        let (response, host_arc, host_metrics) = self.dispatch(request, peer, host, logging).await;
 
         if let Some(started) = started {
             let status = response.status().as_u16();
             let duration_ns = started.elapsed().as_nanos() as u64;
-            if self.metrics_enabled {
-                self.metrics
+            if self.shared.metrics_enabled {
+                self.shared
+                    .metrics
                     .record_request(host_metrics.as_deref(), status, duration_ns);
             }
             if let Some((method, path)) = log_meta {
-                if self.access_log.should_log(status) {
-                    self.access_log.record(AccessRecord {
+                if self.shared.access_log.should_log(status) {
+                    self.shared.access_log.record(AccessRecord {
                         host: host_arc.unwrap_or_else(|| Arc::from(host)),
                         path,
                         method,
@@ -189,6 +244,7 @@ impl Proxy {
         request: Request<Incoming>,
         peer: &Peer,
         host: &str,
+        logging: bool,
     ) -> (
         Response<EdgeBody>,
         Option<Arc<str>>,
@@ -202,8 +258,10 @@ impl Proxy {
         };
 
         let https = peer.server_name.is_some();
+        let need_host_arc = logging || self.shared.cache.is_some();
+        let need_metrics = self.shared.metrics_enabled;
         let matched = {
-            let snapshot = self.routes.load();
+            let snapshot = self.load_snapshot();
             let Some(routes) = snapshot.hosts.get(host) else {
                 return (empty_response(StatusCode::NOT_FOUND), None, None);
             };
@@ -218,14 +276,14 @@ impl Proxy {
             else {
                 return (
                     empty_response(StatusCode::NOT_FOUND),
-                    Some(routes.host_name.clone()),
-                    Some(routes.metrics.clone()),
+                    need_host_arc.then(|| routes.host_name.clone()),
+                    need_metrics.then(|| routes.metrics.clone()),
                 );
             };
 
             // Fast-path in-process GCRA rate limiting (~40ns, zero network hop, bounded RAM).
             if route.apply_rate_limits && !snapshot.rate_limits.is_empty() {
-                if let Err(retry_after) = self.rate_limiter.check(
+                if let Err(retry_after) = self.shared.rate_limiter.check(
                     &snapshot.rate_limits,
                     host,
                     &matched_path,
@@ -233,7 +291,10 @@ impl Proxy {
                     peer.address,
                     request.headers(),
                 ) {
-                    self.metrics.rate_limited.fetch_add(1, Ordering::Relaxed);
+                    self.shared
+                        .metrics
+                        .rate_limited
+                        .fetch_add(1, Ordering::Relaxed);
                     let mut resp = empty_response(StatusCode::TOO_MANY_REQUESTS);
                     let mut buf = itoa::Buffer::new();
                     if let Ok(val) = HeaderValue::from_str(buf.format(retry_after)) {
@@ -241,8 +302,8 @@ impl Proxy {
                     }
                     return (
                         resp,
-                        Some(routes.host_name.clone()),
-                        Some(routes.metrics.clone()),
+                        need_host_arc.then(|| routes.host_name.clone()),
+                        need_metrics.then(|| routes.metrics.clone()),
                     );
                 }
             }
@@ -255,10 +316,10 @@ impl Proxy {
             let gate = (route.access_gate && !bypass)
                 .then(|| snapshot.gate.as_ref().expect("validated gate").clone());
             (
-                routes.host_name.clone(),
+                need_host_arc.then(|| routes.host_name.clone()),
                 routes.host_header.clone(),
-                routes.metrics.clone(),
-                route.clone(),
+                need_metrics.then(|| routes.metrics.clone()),
+                Arc::clone(route),
                 gate,
             )
         };
@@ -268,22 +329,18 @@ impl Proxy {
             let Some(pq) = request.uri().path_and_query() else {
                 return (
                     empty_response(StatusCode::BAD_REQUEST),
-                    Some(host_name),
-                    Some(host_metrics),
+                    host_name,
+                    host_metrics,
                 );
             };
             let Ok(location) = HeaderValue::from_str(&format!("https://{host}{pq}")) else {
                 return (
                     empty_response(StatusCode::BAD_REQUEST),
-                    Some(host_name),
-                    Some(host_metrics),
+                    host_name,
+                    host_metrics,
                 );
             };
-            return (
-                redirect_response(location),
-                Some(host_name),
-                Some(host_metrics),
-            );
+            return (redirect_response(location), host_name, host_metrics);
         }
 
         let grpc = request
@@ -297,8 +354,8 @@ impl Proxy {
             let Ok(uri) = upstream_uri(&route.upstream, request.uri(), &path) else {
                 return (
                     empty_response(StatusCode::BAD_REQUEST),
-                    Some(host_name),
-                    Some(host_metrics),
+                    host_name,
+                    host_metrics,
                 );
             };
             uri
@@ -306,8 +363,8 @@ impl Proxy {
             let Ok(uri) = origin_uri(request.uri(), &path) else {
                 return (
                     empty_response(StatusCode::BAD_REQUEST),
-                    Some(host_name),
-                    Some(host_metrics),
+                    host_name,
+                    host_metrics,
                 );
             };
             uri
@@ -321,11 +378,11 @@ impl Proxy {
                 uri,
                 grpc,
                 peer,
-                &host_name,
+                host_name.as_ref(),
                 &host_header,
             )
             .await;
-        (response, Some(host_name), Some(host_metrics))
+        (response, host_name, host_metrics)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -337,7 +394,7 @@ impl Proxy {
         uri: Uri,
         grpc: bool,
         peer: &Peer,
-        host_name: &Arc<str>,
+        host_name: Option<&Arc<str>>,
         host_header: &HeaderValue,
     ) -> Response<EdgeBody> {
         let websocket = is_websocket(request.headers()).then(|| hyper::upgrade::on(&mut request));
@@ -354,7 +411,10 @@ impl Proxy {
                 )
                 .await;
             if !decision.status().is_success() {
-                self.metrics.gate_denied.fetch_add(1, Ordering::Relaxed);
+                self.shared
+                    .metrics
+                    .gate_denied
+                    .fetch_add(1, Ordering::Relaxed);
                 return decision;
             }
             for name in &IDENTITY_HEADER_NAMES {
@@ -394,7 +454,7 @@ impl Proxy {
         // Zero-hop in-process L1 HTTP cache (when --cache-rules is configured).
         let mut target = &route.target;
         let mut cache_bypass = None;
-        if let Some(cache) = self.cache.as_deref() {
+        if let (Some(cache), Some(host_name)) = (self.shared.cache.as_deref(), host_name) {
             if let Some(plan) = cache.plan(
                 host_name,
                 request.method().as_str(),
@@ -487,7 +547,10 @@ impl Proxy {
     ) -> Response<EdgeBody> {
         let stale = match cache.lookup(host_name, encoding, &key) {
             LookupResult::Hit(obj) => {
-                self.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+                self.shared
+                    .metrics
+                    .cache_hits
+                    .fetch_add(1, Ordering::Relaxed);
                 return obj.to_response("HIT", Instant::now());
             }
             LookupResult::Stale(obj) => Some(obj),
@@ -522,7 +585,10 @@ impl Proxy {
             Err(_) => {
                 let now = Instant::now();
                 if let Some(obj) = stale.as_ref().filter(|o| now < o.stale_error_until) {
-                    self.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+                    self.shared
+                        .metrics
+                        .cache_hits
+                        .fetch_add(1, Ordering::Relaxed);
                     return obj.to_response("STALE", now);
                 }
                 return empty_response(StatusCode::BAD_GATEWAY);
@@ -533,12 +599,18 @@ impl Proxy {
         if response.status().is_server_error() {
             let now = Instant::now();
             if let Some(obj) = stale.as_ref().filter(|o| now < o.stale_error_until) {
-                self.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+                self.shared
+                    .metrics
+                    .cache_hits
+                    .fetch_add(1, Ordering::Relaxed);
                 return obj.to_response("STALE", now);
             }
         }
 
-        self.metrics.cache_misses.fetch_add(1, Ordering::Relaxed);
+        self.shared
+            .metrics
+            .cache_misses
+            .fetch_add(1, Ordering::Relaxed);
         let miss_label = if stale.is_some() { "EXPIRED" } else { "MISS" };
 
         let Some(freshness) = response_freshness(
@@ -572,7 +644,10 @@ impl Proxy {
             let Ok(frame) = frame else {
                 let now = Instant::now();
                 if let Some(obj) = stale.as_ref().filter(|o| now < o.stale_error_until) {
-                    self.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+                    self.shared
+                        .metrics
+                        .cache_hits
+                        .fetch_add(1, Ordering::Relaxed);
                     return obj.to_response("STALE", now);
                 }
                 return empty_response(StatusCode::BAD_GATEWAY);
@@ -683,11 +758,11 @@ impl Proxy {
             return Err(unauthorized);
         }
         let password = &value[index + 1..];
-        let digest = self.auth_cache.digest(hash, user, password);
-        if self.auth_cache.contains(&digest) {
+        let digest = self.shared.auth_cache.digest(hash, user, password);
+        if self.shared.auth_cache.contains(&digest) {
             return Ok(());
         }
-        let permit = Arc::clone(&self.auth_slots)
+        let permit = Arc::clone(&self.shared.auth_slots)
             .try_acquire_owned()
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let hash = Arc::clone(hash);
@@ -698,7 +773,7 @@ impl Proxy {
         .await
         .unwrap_or(false);
         if valid {
-            self.auth_cache.insert(digest);
+            self.shared.auth_cache.insert(digest);
             Ok(())
         } else {
             Err(unauthorized)

@@ -1,19 +1,19 @@
-//! Sharded upstream HTTP/1.1 & HTTP/2 connection pool replacing
-//! `hyper_util::client::legacy::Client`'s single global pool mutex.
+//! Per-worker exclusive HTTP/1.1 & HTTP/2 upstream connection pool for the
+//! Thread-per-Core runtime.
 //!
 //! Key properties:
-//! - 32 lock-independent shards indexed by thread-local worker affinity (zero
-//!   cross-core mutex contention).
+//! - Each worker thread owns its own `Arc<WorkerPool>` and exclusive cache-line
+//!   aligned `PoolShard` — zero cross-core lock contention and zero shared
+//!   reference-count cache-line bouncing across CPU cores.
 //! - Keyed by pre-hashed `UpstreamTarget::id` (`u64`) — no `Uri::builder()`
 //!   re-serialization or authority re-parsing on the hot path.
 //! - LIFO checkout maximizes CPU cache locality and avoids stale idle sockets.
 //! - Automatic `ReturnConn` hook returns HTTP/1.1 `SendRequest` back to the
-//!   originating shard as soon as the response body reaches EOF (and drops
-//!   dirty sockets if dropped mid-stream).
-//! - Up to 1,024 idle HTTP/1.1 connections per upstream across shards.
+//!   originating worker's pool the instant the response body reaches EOF (and
+//!   drops dirty sockets if dropped mid-stream).
+//! - Up to 256 idle HTTP/1.1 connections per upstream per worker.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -27,24 +27,12 @@ use rustc_hash::FxHashMap;
 use crate::body::{EdgeBody, PooledIncoming};
 use crate::dns::{DnsCache, UpstreamTarget};
 
-const SHARDS: usize = 32;
-const MAX_IDLE_PER_HOST_PER_SHARD: usize = 32; // 32 * 32 = 1,024 idle conns per upstream
+const MAX_IDLE_PER_HOST: usize = 256;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
-const H1_MAX_BUF_SIZE: usize = 64 * 1024;
-const H2_STREAM_WINDOW: u32 = 256 * 1024;
-const H2_CONN_WINDOW: u32 = 2 * 1024 * 1024;
+const H1_MAX_BUF_SIZE: usize = 128 * 1024;
+const H2_STREAM_WINDOW: u32 = 512 * 1024;
+const H2_CONN_WINDOW: u32 = 4 * 1024 * 1024;
 const H2_MAX_FRAME_SIZE: u32 = 32 * 1024;
-
-static NEXT_SHARD: AtomicUsize = AtomicUsize::new(0);
-
-thread_local! {
-    static THREAD_SHARD: usize = NEXT_SHARD.fetch_add(1, Ordering::Relaxed) & (SHARDS - 1);
-}
-
-#[inline]
-pub fn current_shard() -> usize {
-    THREAD_SHARD.with(|id| *id)
-}
 
 struct IdleH1 {
     host: Arc<str>,
@@ -105,7 +93,7 @@ impl PoolShard {
         }
         let now = Instant::now();
         let queue = self.h1.entry(id).or_default();
-        while queue.len() >= MAX_IDLE_PER_HOST_PER_SHARD {
+        while queue.len() >= MAX_IDLE_PER_HOST {
             queue.pop_front();
         }
         queue.push_back(IdleH1 {
@@ -138,8 +126,7 @@ impl PoolShard {
 }
 
 pub struct ReturnConn {
-    pool: Arc<UpstreamPool>,
-    shard: usize,
+    pool: Arc<WorkerPool>,
     id: u64,
     host: Arc<str>,
     port: u16,
@@ -151,40 +138,33 @@ impl ReturnConn {
     pub fn release(&mut self) {
         if let Some(sender) = self.sender.take() {
             if !sender.is_closed() {
-                self.pool.shards[self.shard].lock().checkin_h1(
-                    self.id,
-                    self.host.clone(),
-                    self.port,
-                    sender,
-                );
+                self.pool
+                    .shard
+                    .lock()
+                    .checkin_h1(self.id, self.host.clone(), self.port, sender);
             }
         }
     }
 }
 
-pub struct UpstreamPool {
-    dns: DnsCache,
-    shards: [Mutex<PoolShard>; SHARDS],
+#[repr(align(64))]
+pub struct WorkerPool {
+    dns: Arc<DnsCache>,
+    shard: Mutex<PoolShard>,
 }
 
-impl Default for UpstreamPool {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl UpstreamPool {
-    pub fn new() -> Self {
+impl WorkerPool {
+    pub fn new(dns: Arc<DnsCache>) -> Self {
         Self {
-            dns: DnsCache::new(),
-            shards: std::array::from_fn(|_| Mutex::new(PoolShard::default())),
+            dns,
+            shard: Mutex::new(PoolShard::default()),
         }
     }
 
-    /// Send an HTTP/1.1 request to `target`, reusing a hot connection from the
-    /// thread's shard when possible. For non-upgrade responses, wraps the
-    /// response body in `PooledIncoming` so the connection automatically returns
-    /// to the pool the instant the body reaches EOF.
+    /// Send an HTTP/1.1 request to `target`, reusing a hot connection from this
+    /// worker's exclusive pool when possible. For non-upgrade responses, wraps
+    /// the response body in `PooledIncoming` so the connection automatically
+    /// returns to the pool the instant the body reaches EOF.
     pub async fn send_http1(
         self: &Arc<Self>,
         target: &UpstreamTarget,
@@ -192,15 +172,12 @@ impl UpstreamPool {
         allow_upgrade: bool,
     ) -> Result<Response<EdgeBody>, ()> {
         *request.version_mut() = Version::HTTP_11;
-        let shard = current_shard();
 
-        // Try reusing an idle pooled connection (verify readiness BEFORE sending
-        // so non-replayable streaming request bodies are never lost to stale sockets).
         let mut sender = None;
         if !allow_upgrade {
             let now = Instant::now();
             loop {
-                let candidate = self.shards[shard].lock().checkout_h1(target, now);
+                let candidate = self.shard.lock().checkout_h1(target, now);
                 let Some(mut cand) = candidate else {
                     break;
                 };
@@ -221,13 +198,11 @@ impl UpstreamPool {
 
         let response = sender.send_request(request).await.map_err(|_| ())?;
         if allow_upgrade {
-            // Do NOT return upgraded (or upgrade-capable) connections to the HTTP pool.
             return Ok(response.map(EdgeBody::incoming));
         }
 
         let return_conn = ReturnConn {
             pool: Arc::clone(self),
-            shard,
             id: target.id,
             host: target.host.clone(),
             port: target.port,
@@ -260,27 +235,27 @@ impl UpstreamPool {
         Ok(sender)
     }
 
-    /// Send an HTTP/2 (gRPC) request over a multiplexed H2 upstream connection.
+    /// Send an HTTP/2 (gRPC) request over a multiplexed H2 upstream connection
+    /// pinned to this worker's runtime.
     pub async fn send_http2(
         &self,
         target: &UpstreamTarget,
         mut request: Request<EdgeBody>,
     ) -> Result<Response<Incoming>, ()> {
         *request.version_mut() = Version::HTTP_2;
-        let shard = current_shard();
 
-        let existing = self.shards[shard].lock().checkout_h2(target);
+        let existing = self.shard.lock().checkout_h2(target);
         let mut sender = if let Some(mut s) = existing {
             if s.ready().await.is_ok() {
                 s
             } else {
                 let s = self.connect_http2(target).await.map_err(|_| ())?;
-                self.shards[shard].lock().store_h2(target, s.clone());
+                self.shard.lock().store_h2(target, s.clone());
                 s
             }
         } else {
             let s = self.connect_http2(target).await.map_err(|_| ())?;
-            self.shards[shard].lock().store_h2(target, s.clone());
+            self.shard.lock().store_h2(target, s.clone());
             s
         };
         sender.ready().await.map_err(|_| ())?;

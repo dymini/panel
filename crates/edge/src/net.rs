@@ -1,12 +1,12 @@
 //! Low-level socket2 listener and TCP socket tuning (`SO_REUSEPORT`,
-//! high listen backlog, `TCP_NODELAY`, `SO_KEEPALIVE`, `TCP_FASTOPEN`).
+//! high listen backlog, `TCP_NODELAY`, `SO_KEEPALIVE`, Linux `TCP_DEFER_ACCEPT`).
 
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpListener as StdTcpListener};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use socket2::{Domain, Protocol, SockRef, Socket, TcpKeepalive, Type};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 
 const LISTEN_BACKLOG: i32 = 8192;
 
@@ -22,20 +22,24 @@ pub fn configure_tcp_stream(stream: &TcpStream) {
     let _ = sock.set_tcp_keepalive(&keepalive);
 }
 
-/// Bind `count` TCP listeners on `addr`. When `count > 1` (and `port != 0`),
-/// enables `SO_REUSEPORT` on Unix so the Linux kernel hashes incoming
-/// connections across workers without accept-queue contention.
-pub fn bind_listeners(addr: SocketAddr, count: usize) -> Result<Vec<TcpListener>> {
+/// Bind `count` non-blocking std TCP listeners on `addr` so each Thread-per-Core
+/// worker thread can register its own listener fd directly with its private
+/// `current_thread` Tokio epoll reactor.
+///
+/// When `count > 1` (and `port != 0`), enables `SO_REUSEPORT` on Unix so the
+/// kernel hashes incoming 4-tuples directly across workers without accept-queue
+/// contention.
+pub fn bind_std_listeners(addr: SocketAddr, count: usize) -> Result<Vec<StdTcpListener>> {
     let count = if addr.port() == 0 { 1 } else { count.max(1) };
     let reuse_port = count > 1;
     let mut listeners = Vec::with_capacity(count);
     for _ in 0..count {
-        listeners.push(bind_one(addr, reuse_port)?);
+        listeners.push(bind_one_std(addr, reuse_port)?);
     }
     Ok(listeners)
 }
 
-pub fn bind_one(addr: SocketAddr, reuse_port: bool) -> Result<TcpListener> {
+pub fn bind_one_std(addr: SocketAddr, reuse_port: bool) -> Result<StdTcpListener> {
     let domain = if addr.is_ipv4() {
         Domain::IPV4
     } else {
@@ -56,6 +60,8 @@ pub fn bind_one(addr: SocketAddr, reuse_port: bool) -> Result<TcpListener> {
     }
 
     let _ = socket.set_tcp_nodelay(true);
+    #[cfg(target_os = "linux")]
+    enable_tcp_defer_accept(&socket);
 
     socket
         .set_nonblocking(true)
@@ -67,6 +73,21 @@ pub fn bind_one(addr: SocketAddr, reuse_port: bool) -> Result<TcpListener> {
         .listen(LISTEN_BACKLOG)
         .with_context(|| format!("listen on {addr}"))?;
 
-    let std_listener: std::net::TcpListener = socket.into();
-    TcpListener::from_std(std_listener).context("wrap TcpListener in Tokio")
+    Ok(socket.into())
+}
+
+#[cfg(target_os = "linux")]
+fn enable_tcp_defer_accept(socket: &Socket) {
+    use std::os::fd::AsRawFd;
+    let seconds: libc::c_int = 1;
+    // SAFETY: valid open TCP socket fd and properly sized `c_int` option value.
+    unsafe {
+        let _ = libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            libc::TCP_DEFER_ACCEPT,
+            (&seconds as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
 }

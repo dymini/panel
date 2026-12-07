@@ -89,6 +89,7 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.target }}
+          components: llvm-tools
 
       - name: Install cargo-zigbuild
         run: |
@@ -103,8 +104,12 @@ jobs:
           cargo zigbuild --release --target ${{ matrix.target }} \
             -p dymini-panel-server -p dymini-panel-cache -p dymini-panel-node \
             -p dymini-panel-agent -p dymini-panel-cli
-          cargo zigbuild --profile release-edge --target ${{ matrix.target }} \
-            -p dymini-panel-edge --bin dymini-edge
+          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-musl" ]; then
+            bash deploy/release/pgo-edge.sh --target "${{ matrix.target }}" --builder zigbuild --train-secs 8
+          else
+            cargo zigbuild --profile release-edge --target ${{ matrix.target }} \
+              -p dymini-panel-edge --bin dymini-edge
+          fi
 
       - name: Stage
         run: |
@@ -240,6 +245,7 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.target }}
+          components: llvm-tools
 
       - name: Build CLI
         shell: bash
