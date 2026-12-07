@@ -30,6 +30,8 @@ pub struct CacheConfig {
     pub token_path: PathBuf,
     /// Overrides the budget from the rules file.
     pub memory_max_bytes: Option<u64>,
+    /// Worker thread count (defaults to available CPUs clamped to 2..=8).
+    pub threads: Option<usize>,
 }
 
 impl CacheConfig {
@@ -107,8 +109,11 @@ pub fn run(config: CacheConfig) -> anyhow::Result<()> {
     let lock: &'static CacheKeyLockImpl =
         Box::leak(CacheLock::new_boxed(Duration::from_secs(10)) as Box<CacheKeyLockImpl>);
 
+    let threads = config
+        .threads
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 8)));
     let conf = ServerConf {
-        threads: 2,
+        threads: threads.max(1),
         grace_period_seconds: Some(0),
         graceful_shutdown_timeout_seconds: Some(1),
         ..ServerConf::default()
@@ -117,7 +122,7 @@ pub fn run(config: CacheConfig) -> anyhow::Result<()> {
     server.bootstrap();
     let mut proxy = pingora_proxy::http_proxy_service(
         &server.configuration,
-        proxy::CacheProxy { shared, lock },
+        proxy::CacheProxy::new(shared, lock),
     );
     proxy.add_tcp(&config.listen.to_string());
     let mut admin = Service::new("dymini-panel-cache admin".into(), admin::Admin { shared });
@@ -148,6 +153,7 @@ mod tests {
             rules_path: PathBuf::from("rules.json"),
             token_path: PathBuf::from("admin.token"),
             memory_max_bytes: None,
+            threads: None,
         };
         assert!(config.validate().is_err());
     }

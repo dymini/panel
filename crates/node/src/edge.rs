@@ -10,14 +10,14 @@ use std::time::Duration;
 use base64::Engine;
 use bollard::models::{
     ContainerCreateBody, ContainerInspectResponse, ContainerStateStatusEnum, EndpointSettings,
-    HostConfig, NetworkConnectRequest, NetworkingConfig, PortBinding, RestartPolicy,
-    RestartPolicyNameEnum,
+    HostConfig, NetworkConnectRequest, NetworkingConfig, PortBinding, ResourcesUlimits,
+    RestartPolicy, RestartPolicyNameEnum,
 };
 use bollard::query_parameters::CreateContainerOptionsBuilder;
 use dymini_panel_core::{
     validate_pinned_image, EdgeConfig, EdgeEngine, EdgePhase, EdgeReport, EdgeStatus, EdgeSwitch,
-    Error, NodeDriver, EDGE_CONTAINER, EDGE_ROUTES_FILE, PROXY_CPU_SHARES, PROXY_NETWORK,
-    TRAEFIK_CONTAINER,
+    Error, NodeDriver, CONTROL_PLANE_OOM_SCORE_ADJ, EDGE_CONTAINER, EDGE_ROUTES_FILE,
+    PROXY_CPU_SHARES, PROXY_NETWORK, TRAEFIK_CONTAINER,
 };
 use futures_util::{stream, StreamExt};
 
@@ -505,8 +505,16 @@ async fn create_edge(
                 ]),
                 network_mode: Some(PROXY_NETWORK.into()),
                 port_bindings: Some(bindings),
+                oom_score_adj: production.then_some(CONTROL_PLANE_OOM_SCORE_ADJ),
                 cpu_shares: production.then_some(PROXY_CPU_SHARES),
                 memory_reservation: production.then_some(64 * 1024 * 1024),
+                ulimits: production.then(|| {
+                    vec![ResourcesUlimits {
+                        name: Some("nofile".into()),
+                        soft: Some(65_536),
+                        hard: Some(65_536),
+                    }]
+                }),
                 restart_policy: Some(RestartPolicy {
                     name: Some(if production {
                         RestartPolicyNameEnum::UNLESS_STOPPED

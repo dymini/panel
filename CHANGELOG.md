@@ -8,6 +8,20 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-07
+
+### Changed
+
+- **Faster Dymini Edge hot path, TLS session resumption, and async access logging.** Dymini Edge now uses `mimalloc`, zero-allocation request/body dispatch, direct ALPN HTTP/1.1 and HTTP/2 handling with tuned flow-control windows, persistent TLS 1.3/1.2 session tickets across route reloads, non-blocking batched JSON access logging (with `--access-log all|errors|sample:N|off`), a bounded keyed-HMAC Basic Auth verification cache (also shared with the Cloudflare Tunnel proxy), and a separate `dymini-edge-switch` helper binary for a smaller proxy footprint.
+- **Sharded upstream connection pool, async DNS cache, and `SO_REUSEPORT` listeners in Dymini Edge.** Replaced the global upstream pool lock with a 32-shard LIFO HTTP/1.1 & HTTP/2 connection pool keyed directly by upstream target (up to 1,024 idle connections per upstream), added a 3-second single-flight DNS cache with instant connect-error invalidation for rolling container deploys, and enabled multi-listener `SO_REUSEPORT` with an 8,192 listen backlog and TCP keepalive.
+- **In-process GCRA rate limiting, Access bypass short-circuiting, faster panel gate, and native HDR latency metrics.** Dymini Edge now evaluates published rate-limit rules directly in-process using a bounded lock-free GCRA table, short-circuits Dymini Panel Access bypass paths without calling the panel, forwards only minimal headers on Access checks, and exposes an optional internal `--metrics-listen` endpoint (`/metrics` Prometheus and `/stats` JSON with HDR p50/p95/p99 latency histograms). The panel's edge gate also caches its gate secret in memory, bounds rate-limit buckets against IP floods, and batches blocked-request inserts asynchronously.
+- **Zero-hop in-process L1 HTTP cache in Dymini Edge and 64-shard `dymini-panel-cache` server.** Dymini Edge now supports an optional `--cache-rules` (`--cache-memory-bytes`) in-process 64-shard L1 HTTP cache with zero-copy `Bytes` hits, hot-reloaded `cache/rules.json`, direct origin forwarding on misses/bypasses, and `POST /cache/purge` on the internal metrics listener. The standalone `dymini-panel-cache` server also upgrades to 64 memory shards, dynamic worker threads (`--threads`), `ArcSwap` rules, lock-free atomic counters, in-process DNS caching, and `mimalloc`.
+- **Thread-per-Core shared-nothing runtime and Profile-Guided Optimization (PGO) for Dymini Edge.** Dymini Edge now runs a dedicated `current_thread` Tokio event loop per pinned CPU core (automatically respecting Linux CPU affinity and cgroup v1/v2 quotas, with `--workers` and `--no-pin` overrides), worker-private route snapshots and upstream pools, Linux `TCP_DEFER_ACCEPT`, tuned HTTP/1.1 & HTTP/2 buffers, and automated PGO release builds for Linux x86-64. Standalone routes using in-process rate limiting without Dymini Panel Access no longer require remote gate credentials.
+
+### Fixed
+
+- **Dymini Edge container OOM protection and open-file limit.** Production `dymini-edge` containers now receive `oom_score_adj = -900` and a 65,536 `nofile` limit matching control-plane protection rules.
+
 ## [0.25.1] - 2026-12-05
 
 ### Fixed

@@ -1,12 +1,13 @@
-//! In-memory rate limits and counters for the edge gate.
+//! In-memory rate limits, cached gate secret, and counters for the edge gate.
 //!
-//! Traefik asks the panel on each gated request. The decision stays in memory so
-//! it does not wait on a database write. A background task copies the counts
-//! into Postgres for the security page.
+//! Traefik and Cloudflare Tunnel ask the panel on gated requests. Decisions,
+//! rules, and the gate secret stay in memory so requests do not wait on a
+//! database round-trip. A background task flushes counts and sampled block
+//! records into Postgres in batches.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use dymini_panel_core::{decide_rate, Bucket, RateKey, RateRequest, RateRule};
@@ -16,11 +17,23 @@ use uuid::Uuid;
 use crate::error::ApiError;
 use crate::state::AppState;
 
+const MAX_BUCKETS: usize = 65_536;
+const MAX_PENDING_BLOCKS: usize = 4_096;
+
+pub struct BlockRecord {
+    pub rule_id: Uuid,
+    pub host: String,
+    pub path: String,
+    pub ip: String,
+}
+
 pub struct EdgeMemory {
-    rules: Mutex<Vec<RateRule>>,
-    buckets: Mutex<HashMap<String, Bucket>>,
-    allowed: Mutex<HashMap<Uuid, u64>>,
-    blocked: Mutex<HashMap<Uuid, u64>>,
+    rules: RwLock<Arc<Vec<RateRule>>>,
+    buckets: std::sync::Mutex<HashMap<String, Bucket>>,
+    allowed: std::sync::Mutex<HashMap<Uuid, u64>>,
+    blocked: std::sync::Mutex<HashMap<Uuid, u64>>,
+    pending_blocks: std::sync::Mutex<Vec<BlockRecord>>,
+    gate_secret: RwLock<Option<String>>,
     loaded: Mutex<Option<Instant>>,
     pub http_requests: AtomicU64,
     pub ip_requests: AtomicU64,
@@ -29,10 +42,12 @@ pub struct EdgeMemory {
 impl Default for EdgeMemory {
     fn default() -> Self {
         Self {
-            rules: Mutex::new(Vec::new()),
-            buckets: Mutex::new(HashMap::new()),
-            allowed: Mutex::new(HashMap::new()),
-            blocked: Mutex::new(HashMap::new()),
+            rules: RwLock::new(Arc::new(Vec::new())),
+            buckets: std::sync::Mutex::new(HashMap::new()),
+            allowed: std::sync::Mutex::new(HashMap::new()),
+            blocked: std::sync::Mutex::new(HashMap::new()),
+            pending_blocks: std::sync::Mutex::new(Vec::new()),
+            gate_secret: RwLock::new(None),
             loaded: Mutex::new(None),
             http_requests: AtomicU64::new(0),
             ip_requests: AtomicU64::new(0),
@@ -41,6 +56,38 @@ impl Default for EdgeMemory {
 }
 
 impl EdgeMemory {
+    pub fn cached_gate_secret(&self) -> Option<String> {
+        self.gate_secret.read().ok().and_then(|guard| guard.clone())
+    }
+
+    pub fn store_gate_secret(&self, secret: String) {
+        if let Ok(mut guard) = self.gate_secret.write() {
+            *guard = Some(secret);
+        }
+    }
+
+    pub fn has_header_rules(&self) -> bool {
+        self.rules
+            .read()
+            .ok()
+            .is_some_and(|rules| rules.iter().any(|r| r.key == RateKey::Header))
+    }
+
+    /// Queue a block event for asynchronous batched insertion during `flush`,
+    /// preventing rate-limit floods from causing synchronous DB insert storms.
+    pub fn record_block(&self, rule_id: Uuid, host: String, path: String, ip: String) {
+        if let Ok(mut queue) = self.pending_blocks.lock() {
+            if queue.len() < MAX_PENDING_BLOCKS {
+                queue.push(BlockRecord {
+                    rule_id,
+                    host,
+                    path,
+                    ip,
+                });
+            }
+        }
+    }
+
     pub async fn decide(
         &self,
         state: &AppState,
@@ -51,32 +98,49 @@ impl EdgeMemory {
         headers: &HashMap<String, String>,
     ) -> Result<dymini_panel_core::RateDecision, ApiError> {
         self.refresh(state).await?;
-        let rules = self.rules.lock().await.clone();
-        let mut buckets = self.buckets.lock().await;
+        let rules = self.rules.read().unwrap_or_else(|p| p.into_inner()).clone();
         let now = unix_ms();
-        let decision = decide_rate(
-            &rules,
-            &RateRequest {
-                host,
-                path,
-                method,
-                ip,
-                headers,
-                now_ms: now,
-            },
-            &mut buckets,
-        );
-        drop(buckets);
+        let decision = {
+            let mut buckets = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
+            if buckets.len() >= MAX_BUCKETS {
+                // Evict entries idle for more than 1 hour to bound memory under IP floods.
+                let cutoff = now.saturating_sub(3_600_000);
+                buckets.retain(|_, b| b.updated_ms >= cutoff);
+                if buckets.len() >= MAX_BUCKETS {
+                    buckets.clear();
+                }
+            }
+            decide_rate(
+                &rules,
+                &RateRequest {
+                    host,
+                    path,
+                    method,
+                    ip,
+                    headers,
+                    now_ms: now,
+                },
+                &mut buckets,
+            )
+        };
         if let Some(id) = decision
             .blocked_by
             .as_deref()
             .and_then(|id| id.parse::<Uuid>().ok())
         {
-            *self.blocked.lock().await.entry(id).or_default() += 1;
+            *self
+                .blocked
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .entry(id)
+                .or_default() += 1;
         }
-        for id in &decision.allowed_by {
-            if let Ok(id) = id.parse::<Uuid>() {
-                *self.allowed.lock().await.entry(id).or_default() += 1;
+        if !decision.allowed_by.is_empty() {
+            let mut allowed = self.allowed.lock().unwrap_or_else(|p| p.into_inner());
+            for id in &decision.allowed_by {
+                if let Ok(id) = id.parse::<Uuid>() {
+                    *allowed.entry(id).or_default() += 1;
+                }
             }
         }
         Ok(decision)
@@ -98,7 +162,7 @@ impl EdgeMemory {
         .fetch_all(&state.pool)
         .await
         .map_err(ApiError::database)?;
-        let mut rules = Vec::new();
+        let mut rules = Vec::with_capacity(rows.len());
         for row in rows {
             rules.push(RateRule {
                 id: row.id.to_string(),
@@ -116,14 +180,20 @@ impl EdgeMemory {
                 header_name: row.header_name.unwrap_or_default(),
             });
         }
-        *self.rules.lock().await = rules;
+        *self.rules.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(rules);
         *loaded = Some(Instant::now());
         Ok(())
     }
 
     pub async fn flush(&self, state: &AppState) -> Result<(), ApiError> {
-        let allowed = std::mem::take(&mut *self.allowed.lock().await);
-        let blocked = std::mem::take(&mut *self.blocked.lock().await);
+        let allowed = std::mem::take(&mut *self.allowed.lock().unwrap_or_else(|p| p.into_inner()));
+        let blocked = std::mem::take(&mut *self.blocked.lock().unwrap_or_else(|p| p.into_inner()));
+        let blocks = std::mem::take(
+            &mut *self
+                .pending_blocks
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()),
+        );
         let now = chrono::Utc::now();
         let bucket =
             chrono::DateTime::from_timestamp(now.timestamp() - now.timestamp().rem_euclid(60), 0)
@@ -154,6 +224,28 @@ impl EdgeMemory {
             .execute(&state.pool)
             .await
             .map_err(ApiError::database)?;
+        }
+        if !blocks.is_empty() {
+            let mut rule_ids = Vec::with_capacity(blocks.len());
+            let mut hosts = Vec::with_capacity(blocks.len());
+            let mut paths = Vec::with_capacity(blocks.len());
+            let mut ips = Vec::with_capacity(blocks.len());
+            for block in blocks {
+                rule_ids.push(block.rule_id);
+                hosts.push(block.host);
+                paths.push(block.path);
+                ips.push(block.ip);
+            }
+            let _ = sqlx::query(
+                "INSERT INTO rate_limit_blocks (rule_id, host, path, ip) \
+                 SELECT * FROM UNNEST($1::uuid[], $2::text[], $3::text[], $4::text[])",
+            )
+            .bind(&rule_ids)
+            .bind(&hosts)
+            .bind(&paths)
+            .bind(&ips)
+            .execute(&state.pool)
+            .await;
         }
         let http = self.http_requests.swap(0, Ordering::Relaxed);
         let ip = self.ip_requests.swap(0, Ordering::Relaxed);

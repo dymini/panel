@@ -1,23 +1,39 @@
 //! The Pingora proxy: pick the site, decide whether to use the cache, and forward misses.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
 use dymini_panel_core::{encoding_class, CacheDocument, CacheRequest, RequestDecision};
+use parking_lot::RwLock;
 use pingora_cache::lock::CacheKeyLockImpl;
 use pingora_cache::{CacheKey, CacheMeta, CachePhase, NoCacheReason, RespCacheable};
 use pingora_core::upstreams::peer::HttpPeer;
 use pingora_core::{Error, ErrorType, Result};
 use pingora_http::{RequestHeader, ResponseHeader};
 use pingora_proxy::{ProxyHttp, Session};
+use rustc_hash::FxHashMap;
 
 use crate::state::{Outcome, Shared};
 use crate::storage::primary_key;
 
+const DNS_CACHE_TTL: Duration = Duration::from_secs(3);
+
 pub struct CacheProxy {
     pub shared: &'static Shared,
     pub lock: &'static CacheKeyLockImpl,
+    dns_cache: RwLock<FxHashMap<String, (SocketAddr, Instant)>>,
+}
+
+impl CacheProxy {
+    pub fn new(shared: &'static Shared, lock: &'static CacheKeyLockImpl) -> Self {
+        Self {
+            shared,
+            lock,
+            dns_cache: RwLock::new(FxHashMap::default()),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -171,6 +187,12 @@ impl ProxyHttp for CacheProxy {
         _session: &mut Session,
         ctx: &mut Self::CTX,
     ) -> Result<Box<HttpPeer>> {
+        let now = Instant::now();
+        if let Some(&(addr, expires)) = self.dns_cache.read().get(ctx.upstream.as_str()) {
+            if now < expires {
+                return Ok(Box::new(HttpPeer::new(addr, false, String::new())));
+            }
+        }
         let address = tokio::net::lookup_host(ctx.upstream.as_str())
             .await
             .ok()
@@ -181,6 +203,9 @@ impl ProxyHttp for CacheProxy {
                     format!("cannot resolve upstream {}", ctx.upstream),
                 )
             })?;
+        self.dns_cache
+            .write()
+            .insert(ctx.upstream.clone(), (address, now + DNS_CACHE_TTL));
         Ok(Box::new(HttpPeer::new(address, false, String::new())))
     }
 

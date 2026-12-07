@@ -8,24 +8,29 @@ use std::collections::HashMap;
 
 use crate::Error;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RateKey {
     Ip,
     Header,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RateRule {
     pub id: String,
     /// Empty means every app host. The panel and the Access portal are excluded
     /// by the caller.
+    #[serde(default)]
     pub host: String,
     pub path_prefix: String,
+    #[serde(default)]
     pub methods: Vec<String>,
     pub limit: u32,
     pub window_secs: u32,
+    #[serde(default)]
     pub burst: u32,
     pub key: RateKey,
+    #[serde(default)]
     pub header_name: String,
 }
 

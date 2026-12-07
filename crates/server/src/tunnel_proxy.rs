@@ -14,9 +14,13 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri, Version};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use dymini_panel_core::{EdgeGate, ProxyRoute};
+use dymini_panel_edge::auth_cache::BasicAuthCache;
 use dymini_panel_edge::http::{
     is_websocket, normalize_path, remove_hop_headers, routing_path, set_websocket_headers,
-    upstream_uri, IDENTITY_HEADERS,
+    upstream_uri, HEADER_CF_CONNECTING_IP, HEADER_FORWARDED, HEADER_X_FORWARDED_FOR,
+    HEADER_X_FORWARDED_HOST, HEADER_X_FORWARDED_METHOD, HEADER_X_FORWARDED_PORT,
+    HEADER_X_FORWARDED_PREFIX, HEADER_X_FORWARDED_PROTO, HEADER_X_FORWARDED_URI, HEADER_X_REAL_IP,
+    IDENTITY_HEADER_NAMES,
 };
 use hyper_util::client::legacy::{connect::HttpConnector, Client};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -29,6 +33,7 @@ pub(crate) struct TunnelProxy {
     routes: RwLock<Routes>,
     client: Client<HttpConnector, Body>,
     auth_slots: Arc<Semaphore>,
+    auth_cache: BasicAuthCache,
 }
 
 #[derive(Default)]
@@ -55,16 +60,19 @@ impl Default for TunnelProxy {
         let mut connector = HttpConnector::new();
         connector.set_connect_timeout(Some(Duration::from_secs(10)));
         connector.set_nodelay(true);
+        connector.set_keepalive(Some(Duration::from_secs(60)));
         Self {
             routes: RwLock::default(),
             client: Client::builder(TokioExecutor::new())
                 .pool_timer(TokioTimer::new())
                 .pool_idle_timeout(Duration::from_secs(90))
-                .pool_max_idle_per_host(64)
+                .pool_max_idle_per_host(256)
+                .http1_writev(true)
                 .build(connector),
             auth_slots: Arc::new(Semaphore::new(
                 std::thread::available_parallelism().map_or(1, |cpus| cpus.get().clamp(1, 8)),
             )),
+            auth_cache: BasicAuthCache::default(),
         }
     }
 }
@@ -266,38 +274,38 @@ async fn forward(
     let upgrade = is_websocket(request.headers()).then(|| hyper::upgrade::on(&mut request));
     let mut request_headers = request.headers_mut();
     remove_hop_headers(request_headers);
-    for name in IDENTITY_HEADERS {
+    for name in &IDENTITY_HEADER_NAMES {
         request_headers.remove(name);
     }
     for name in [
-        "forwarded",
-        "x-forwarded-uri",
-        "x-forwarded-method",
-        "x-forwarded-prefix",
+        &HEADER_FORWARDED,
+        &HEADER_X_FORWARDED_URI,
+        &HEADER_X_FORWARDED_METHOD,
+        &HEADER_X_FORWARDED_PREFIX,
     ] {
         request_headers.remove(name);
     }
     // Use only Cloudflare's client IP, or the connector's socket
     // address when Cloudflare omits it. Never accept a visitor's forwarded chain.
     let ip = HeaderValue::from_str(&client_ip.to_string()).expect("valid IP address");
-    request_headers.insert("cf-connecting-ip", ip.clone());
-    request_headers.insert("x-forwarded-for", ip.clone());
-    request_headers.insert("x-real-ip", ip);
+    request_headers.insert(HEADER_CF_CONNECTING_IP, ip.clone());
+    request_headers.insert(HEADER_X_FORWARDED_FOR, ip.clone());
+    request_headers.insert(HEADER_X_REAL_IP, ip);
     let host = HeaderValue::from_str(host).expect("validated HTTP host");
     request_headers.insert(header::HOST, host.clone());
-    request_headers.insert("x-forwarded-host", host);
-    request_headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
-    request_headers.insert("x-forwarded-port", HeaderValue::from_static("443"));
+    request_headers.insert(HEADER_X_FORWARDED_HOST, host);
+    request_headers.insert(HEADER_X_FORWARDED_PROTO, HeaderValue::from_static("https"));
+    request_headers.insert(HEADER_X_FORWARDED_PORT, HeaderValue::from_static("443"));
 
     if route.gate {
         let mut gate_headers = request_headers.clone();
         gate_headers.insert(
-            "x-forwarded-uri",
+            HEADER_X_FORWARDED_URI,
             HeaderValue::from_str(upstream_uri.path_and_query().expect("origin URI").as_str())
                 .expect("valid URI header"),
         );
         gate_headers.insert(
-            "x-forwarded-method",
+            HEADER_X_FORWARDED_METHOD,
             HeaderValue::from_str(request.method().as_str()).expect("valid method header"),
         );
         let decision =
@@ -306,9 +314,9 @@ async fn forward(
             return decision;
         }
         request_headers = request.headers_mut();
-        for name in IDENTITY_HEADERS {
+        for name in &IDENTITY_HEADER_NAMES {
             if let Some(value) = decision.headers().get(name) {
-                request_headers.insert(name, value.clone());
+                request_headers.insert(name.clone(), value.clone());
             }
         }
     }
@@ -348,9 +356,11 @@ async fn forward(
         set_websocket_headers(response.headers_mut());
         tokio::spawn(async move {
             if let Ok((downstream, upstream)) = tokio::try_join!(downstream, upstream) {
-                let _ = tokio::io::copy_bidirectional(
+                let _ = tokio::io::copy_bidirectional_with_sizes(
                     &mut TokioIo::new(downstream),
                     &mut TokioIo::new(upstream),
+                    32 * 1024,
+                    32 * 1024,
                 )
                 .await;
             }
@@ -383,6 +393,11 @@ async fn basic_auth(
     if value[..index] != *user.as_bytes() {
         return Err(unauthorized);
     }
+    let password = &value[index + 1..];
+    let digest = proxy.auth_cache.digest(hash, user, password);
+    if proxy.auth_cache.contains(&digest) {
+        return Ok(());
+    }
     let permit = Arc::clone(&proxy.auth_slots)
         .try_acquire_owned()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -393,5 +408,10 @@ async fn basic_auth(
     })
     .await
     .unwrap_or(false);
-    valid.then_some(()).ok_or(unauthorized)
+    if valid {
+        proxy.auth_cache.insert(digest);
+        Ok(())
+    } else {
+        Err(unauthorized)
+    }
 }

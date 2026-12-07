@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::traefik::{validate_cert_path, validate_gate, validate_route};
-use crate::{validate_host, EdgeGate, Error, ProxyRoute, TlsMaterial};
+use crate::{
+    validate_host, validate_rate_rule, EdgeGate, Error, ProxyRoute, RateRule, TlsMaterial,
+};
 
 pub const EDGE_CONTAINER: &str = "dymini-edge";
 pub const EDGE_ROUTES_FILE: &str = "edge/routes.json";
@@ -17,6 +19,9 @@ pub struct EdgeConfig {
     pub certificates: Vec<TlsMaterial>,
     pub gate: Option<EdgeGate>,
     pub tunnel_hosts: Vec<String>,
+    /// Rate-limit rules evaluated directly in-process by Dymini Edge.
+    #[serde(default)]
+    pub rate_limits: Vec<RateRule>,
 }
 
 impl EdgeConfig {
@@ -27,7 +32,9 @@ impl EdgeConfig {
         let mut paths = HashSet::new();
         for route in &self.routes {
             validate_route(route)?;
-            if (route.gate || route.access_handoff) && self.gate.is_none() {
+            let needs_panel_gate =
+                route.access_required.unwrap_or(route.gate) || route.access_handoff;
+            if needs_panel_gate && self.gate.is_none() {
                 return Err(Error::Validation(
                     "a gated route needs the panel gate settings".into(),
                 ));
@@ -45,6 +52,9 @@ impl EdgeConfig {
         }
         for host in &self.tunnel_hosts {
             validate_host(host)?;
+        }
+        for rule in &self.rate_limits {
+            validate_rate_rule(rule)?;
         }
         Ok(())
     }
@@ -105,4 +115,58 @@ pub enum EdgePhase {
     Complete,
     RolledBack,
     Failed,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TlsMode;
+
+    fn sample_route(gate: bool, access_required: Option<bool>) -> ProxyRoute {
+        ProxyRoute {
+            name: "app".into(),
+            host: "app.example.com".into(),
+            path_prefix: "/".into(),
+            container: "app-1".into(),
+            port: 8080,
+            https_redirect: false,
+            tls: TlsMode::None,
+            basic_auth_user: None,
+            basic_auth_hash: None,
+            gate,
+            access_handoff: false,
+            access_required,
+            access_bypass_paths: vec![],
+        }
+    }
+
+    #[test]
+    fn rate_limit_only_route_does_not_require_remote_gate() {
+        let cfg = EdgeConfig {
+            routes: vec![sample_route(true, Some(false))],
+            certificates: vec![],
+            gate: None,
+            tunnel_hosts: vec![],
+            rate_limits: vec![],
+        };
+        assert!(cfg.validate().is_ok());
+
+        let access_cfg = EdgeConfig {
+            routes: vec![sample_route(true, Some(true))],
+            certificates: vec![],
+            gate: None,
+            tunnel_hosts: vec![],
+            rate_limits: vec![],
+        };
+        assert!(access_cfg.validate().is_err());
+
+        let legacy_cfg = EdgeConfig {
+            routes: vec![sample_route(true, None)],
+            certificates: vec![],
+            gate: None,
+            tunnel_hosts: vec![],
+            rate_limits: vec![],
+        };
+        assert!(legacy_cfg.validate().is_err());
+    }
 }

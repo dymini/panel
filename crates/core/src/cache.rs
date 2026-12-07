@@ -210,10 +210,12 @@ impl CacheDocument {
 
     /// The site with the longest matching path prefix for `host`.
     pub fn site(&self, host: &str, path: &str) -> Option<&CacheSite> {
-        let host = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
+        let host = host.split(':').next().unwrap_or(host);
         self.sites
             .iter()
-            .filter(|site| site.host == host && prefix_matches(&site.path_prefix, path))
+            .filter(|site| {
+                site.host.eq_ignore_ascii_case(host) && prefix_matches(&site.path_prefix, path)
+            })
             .max_by_key(|site| site.path_prefix.len())
     }
 
@@ -464,7 +466,12 @@ impl RuleMatch {
 /// The extension of the last path segment. Paths with `;` parameters have none,
 /// because many origins ignore everything after the `;`.
 fn path_extension(path: &str) -> Option<&str> {
-    if path.contains(';') || path.to_ascii_lowercase().contains("%3b") {
+    let bytes = path.as_bytes();
+    if bytes.contains(&b';')
+        || bytes
+            .windows(3)
+            .any(|w| w[0] == b'%' && w[1] == b'3' && (w[2] == b'b' || w[2] == b'B'))
+    {
         return None;
     }
     let file = path.rsplit('/').next().unwrap_or("");

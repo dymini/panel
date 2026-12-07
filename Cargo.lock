@@ -979,6 +979,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-channel"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-queue"
 version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1278,7 +1287,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dymini-panel-agent"
-version = "0.25.1"
+version = "0.26.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1308,20 +1317,24 @@ dependencies = [
 
 [[package]]
 name = "dymini-panel-cache"
-version = "0.25.1"
+version = "0.26.0"
 dependencies = [
  "anyhow",
+ "arc-swap",
  "async-trait",
  "axum",
  "bytes",
  "dymini-panel-core",
  "hex",
  "http",
+ "mimalloc",
+ "parking_lot",
  "pingora-cache",
  "pingora-core",
  "pingora-http",
  "pingora-proxy",
  "reqwest",
+ "rustc-hash",
  "serde",
  "serde_json",
  "sha2 0.11.2",
@@ -1332,7 +1345,7 @@ dependencies = [
 
 [[package]]
 name = "dymini-panel-cli"
-version = "0.25.1"
+version = "0.26.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1352,7 +1365,7 @@ dependencies = [
 
 [[package]]
 name = "dymini-panel-core"
-version = "0.25.1"
+version = "0.26.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1386,28 +1399,40 @@ dependencies = [
 
 [[package]]
 name = "dymini-panel-edge"
-version = "0.25.1"
+version = "0.26.0"
 dependencies = [
  "anyhow",
  "arc-swap",
- "axum",
+ "aws-lc-rs",
  "base64 0.22.1",
  "bcrypt",
+ "bytes",
  "clap",
+ "crossbeam-channel",
  "dymini-panel-core",
- "dymini-panel-node",
  "futures-util",
+ "http",
+ "http-body",
  "http-body-util",
  "hyper",
  "hyper-util",
  "instant-acme",
+ "itoa",
+ "libc",
+ "memchr",
+ "mimalloc",
+ "parking_lot",
  "rcgen",
+ "rustc-hash",
  "rustls",
  "serde_json",
+ "smallvec",
+ "socket2",
  "tempfile",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "x509-parser 0.18.1",
@@ -1415,8 +1440,9 @@ dependencies = [
 
 [[package]]
 name = "dymini-panel-node"
-version = "0.25.1"
+version = "0.26.0"
 dependencies = [
+ "anyhow",
  "async-trait",
  "base64 0.22.1",
  "bollard",
@@ -1432,11 +1458,12 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
 name = "dymini-panel-proto"
-version = "0.25.1"
+version = "0.26.0"
 dependencies = [
  "prost",
  "protoc-bin-vendored",
@@ -1448,7 +1475,7 @@ dependencies = [
 
 [[package]]
 name = "dymini-panel-server"
-version = "0.25.1"
+version = "0.26.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2706,6 +2733,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libmimalloc-sys"
+version = "0.1.49"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "libredox"
 version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2827,6 +2863,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "mimalloc"
+version = "0.1.52"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+dependencies = [
+ "libmimalloc-sys",
 ]
 
 [[package]]
@@ -5512,6 +5557,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",
