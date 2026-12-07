@@ -2,11 +2,12 @@
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use parking_lot::Mutex;
 use pingora_cache::key::CacheHashKey;
 use pingora_cache::storage::{
     HandleHit, HandleMiss, HitHandler, MissFinishType, MissHandler, PurgeOutcome, PurgeTarget,
@@ -15,11 +16,13 @@ use pingora_cache::storage::{
 use pingora_cache::trace::SpanHandle;
 use pingora_cache::{CacheKey, CacheMeta};
 use pingora_core::Result;
+use rustc_hash::{FxHashMap, FxHasher};
 
 use crate::disk::DiskStore;
 
 /// Bytes accounted per object on top of its body and metadata.
 const OBJECT_OVERHEAD: u64 = 256;
+const SHARDS: usize = 64;
 
 struct Entry {
     meta: (Vec<u8>, Vec<u8>),
@@ -31,17 +34,26 @@ struct Entry {
 }
 
 #[derive(Default)]
-struct Inner {
-    objects: HashMap<String, Entry>,
+struct Shard {
+    objects: FxHashMap<String, Entry>,
     total: u64,
-    tick: u64,
 }
 
 pub struct MemoryStore {
-    inner: Arc<Mutex<Inner>>,
+    shards: [Mutex<Shard>; SHARDS],
+    total_bytes: AtomicU64,
+    total_objects: AtomicU64,
+    tick: AtomicU64,
     budget: AtomicU64,
     evictions: AtomicU64,
     disk: Option<DiskStore>,
+}
+
+#[inline]
+fn shard_index(hash: &str) -> usize {
+    let mut h = FxHasher::default();
+    hash.hash(&mut h);
+    (h.finish() as usize) & (SHARDS - 1)
 }
 
 /// The primary key is `host \n encoding \n path`.
@@ -67,7 +79,10 @@ pub struct HostUsage {
 impl MemoryStore {
     pub fn new(budget: u64) -> Self {
         Self {
-            inner: Arc::default(),
+            shards: std::array::from_fn(|_| Mutex::new(Shard::default())),
+            total_bytes: AtomicU64::new(0),
+            total_objects: AtomicU64::new(0),
+            tick: AtomicU64::new(0),
             budget: AtomicU64::new(budget),
             evictions: AtomicU64::new(0),
             disk: None,
@@ -110,8 +125,7 @@ impl MemoryStore {
 
     pub fn set_budget(&self, budget: u64) {
         self.budget.store(budget, Ordering::Relaxed);
-        let mut inner = self.lock();
-        self.evict(&mut inner);
+        self.evict_global();
     }
 
     pub fn budget(&self) -> u64 {
@@ -123,36 +137,45 @@ impl MemoryStore {
     }
 
     pub fn totals(&self) -> (u64, u64) {
-        let inner = self.lock();
-        (inner.objects.len() as u64, inner.total)
+        (
+            self.total_objects.load(Ordering::Relaxed),
+            self.total_bytes.load(Ordering::Relaxed),
+        )
     }
 
     pub fn usage_by_host(&self) -> HashMap<String, HostUsage> {
-        let inner = self.lock();
         let mut out: HashMap<String, HostUsage> = HashMap::new();
-        for entry in inner.objects.values() {
-            let usage = out.entry(entry.host.clone()).or_default();
-            usage.objects += 1;
-            usage.bytes += entry.size;
+        for shard in &self.shards {
+            let guard = shard.lock();
+            for entry in guard.objects.values() {
+                let usage = out.entry(entry.host.clone()).or_default();
+                usage.objects += 1;
+                usage.bytes += entry.size;
+            }
         }
         out
     }
 
     /// Remove every object for `host` whose path satisfies `select`. Returns how many went.
     pub fn purge_where(&self, host: &str, select: impl Fn(&str) -> bool) -> u64 {
-        let mut inner = self.lock();
-        let doomed: Vec<String> = inner
-            .objects
-            .iter()
-            .filter(|(_, entry)| entry.host == host && select(&entry.path))
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in &doomed {
-            if let Some(entry) = inner.objects.remove(key) {
-                inner.total -= entry.size;
+        let mut doomed = Vec::new();
+        for shard in &self.shards {
+            let mut guard = shard.lock();
+            let keys: Vec<String> = guard
+                .objects
+                .iter()
+                .filter(|(_, entry)| entry.host == host && select(&entry.path))
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in keys {
+                if let Some(entry) = guard.objects.remove(&key) {
+                    guard.total = guard.total.saturating_sub(entry.size);
+                    self.total_bytes.fetch_sub(entry.size, Ordering::Relaxed);
+                    self.total_objects.fetch_sub(1, Ordering::Relaxed);
+                    doomed.push(key);
+                }
             }
         }
-        drop(inner);
         if let Some(disk) = &self.disk {
             for key in &doomed {
                 disk.remove(key);
@@ -168,69 +191,95 @@ impl MemoryStore {
 
     /// Remove every object whose host fails `keep`.
     pub fn retain_hosts(&self, keep: impl Fn(&str) -> bool) -> u64 {
-        let mut inner = self.lock();
-        let before = inner.objects.len();
-        let mut freed = 0;
-        inner.objects.retain(|_, entry| {
-            let kept = keep(&entry.host);
-            if !kept {
-                freed += entry.size;
+        let mut removed = 0u64;
+        for shard in &self.shards {
+            let mut guard = shard.lock();
+            let before = guard.objects.len();
+            let mut freed = 0u64;
+            guard.objects.retain(|_, entry| {
+                let kept = keep(&entry.host);
+                if !kept {
+                    freed += entry.size;
+                }
+                kept
+            });
+            let shard_removed = (before - guard.objects.len()) as u64;
+            if shard_removed > 0 {
+                guard.total = guard.total.saturating_sub(freed);
+                self.total_bytes.fetch_sub(freed, Ordering::Relaxed);
+                self.total_objects
+                    .fetch_sub(shard_removed, Ordering::Relaxed);
+                removed += shard_removed;
             }
-            kept
-        });
-        inner.total -= freed;
-        let removed = (before - inner.objects.len()) as u64;
-        drop(inner);
+        }
         if let Some(disk) = &self.disk {
             disk.retain_hosts(&keep);
         }
         removed
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-    }
-
-    /// Drop the least recently used objects until the store is at 90% of its budget.
-    fn evict(&self, inner: &mut Inner) {
+    /// Drop the least recently used objects across shards until within 90% of budget.
+    fn evict_global(&self) {
         let budget = self.budget();
-        if inner.total <= budget {
+        if self.total_bytes.load(Ordering::Relaxed) <= budget {
             return;
         }
         let target = budget / 10 * 9;
-        let mut order: Vec<(u64, String)> = inner
-            .objects
-            .iter()
-            .map(|(key, entry)| (entry.last_access, key.clone()))
-            .collect();
-        order.sort_unstable();
-        let mut evicted = 0;
-        for (_, key) in order {
-            if inner.total <= target {
+        let mut candidates: Vec<(u64, usize, String)> = Vec::new();
+        for (idx, shard) in self.shards.iter().enumerate() {
+            let guard = shard.lock();
+            for (key, entry) in &guard.objects {
+                candidates.push((entry.last_access, idx, key.clone()));
+            }
+        }
+        candidates.sort_unstable();
+        let mut evicted = 0u64;
+        for (_, idx, key) in candidates {
+            if self.total_bytes.load(Ordering::Relaxed) <= target {
                 break;
             }
-            if let Some(entry) = inner.objects.remove(&key) {
-                inner.total -= entry.size;
+            let mut guard = self.shards[idx].lock();
+            if let Some(entry) = guard.objects.remove(&key) {
+                guard.total = guard.total.saturating_sub(entry.size);
+                self.total_bytes.fetch_sub(entry.size, Ordering::Relaxed);
+                self.total_objects.fetch_sub(1, Ordering::Relaxed);
                 evicted += 1;
             }
         }
-        self.evictions.fetch_add(evicted, Ordering::Relaxed);
+        if evicted > 0 {
+            self.evictions.fetch_add(evicted, Ordering::Relaxed);
+        }
     }
 
     fn insert(&self, hash: String, entry: Entry) {
-        let mut inner = self.lock();
-        inner.tick += 1;
+        let idx = shard_index(&hash);
+        let tick = self.tick.fetch_add(1, Ordering::Relaxed) + 1;
         let entry = Entry {
-            last_access: inner.tick,
+            last_access: tick,
             ..entry
         };
-        inner.total += entry.size;
-        if let Some(old) = inner.objects.insert(hash, entry) {
-            inner.total -= old.size;
+        let new_size = entry.size;
+        let over_budget = {
+            let mut guard = self.shards[idx].lock();
+            guard.total += new_size;
+            if let Some(old) = guard.objects.insert(hash, entry) {
+                guard.total = guard.total.saturating_sub(old.size);
+                if new_size >= old.size {
+                    self.total_bytes
+                        .fetch_add(new_size - old.size, Ordering::Relaxed);
+                } else {
+                    self.total_bytes
+                        .fetch_sub(old.size - new_size, Ordering::Relaxed);
+                }
+            } else {
+                self.total_bytes.fetch_add(new_size, Ordering::Relaxed);
+                self.total_objects.fetch_add(1, Ordering::Relaxed);
+            }
+            self.total_bytes.load(Ordering::Relaxed) > self.budget()
+        };
+        if over_budget {
+            self.evict_global();
         }
-        self.evict(&mut inner);
     }
 }
 
@@ -242,11 +291,11 @@ impl Storage for MemoryStore {
         _trace: &SpanHandle,
     ) -> Result<Option<(CacheMeta, HitHandler)>> {
         let hash = key.combined();
+        let idx = shard_index(&hash);
         let found = {
-            let mut inner = self.lock();
-            inner.tick += 1;
-            let tick = inner.tick;
-            inner.objects.get_mut(&hash).map(|entry| {
+            let mut guard = self.shards[idx].lock();
+            let tick = self.tick.fetch_add(1, Ordering::Relaxed) + 1;
+            guard.objects.get_mut(&hash).map(|entry| {
                 entry.last_access = tick;
                 (entry.meta.clone(), entry.body.clone())
             })
@@ -322,15 +371,19 @@ impl Storage for MemoryStore {
         _trace: &SpanHandle,
     ) -> Result<PurgeOutcome> {
         let hash = target.key().combined();
-        let mut inner = self.lock();
-        let removed = match inner.objects.remove(&hash) {
-            Some(entry) => {
-                inner.total -= entry.size;
-                true
+        let idx = shard_index(&hash);
+        let removed = {
+            let mut guard = self.shards[idx].lock();
+            match guard.objects.remove(&hash) {
+                Some(entry) => {
+                    guard.total = guard.total.saturating_sub(entry.size);
+                    self.total_bytes.fetch_sub(entry.size, Ordering::Relaxed);
+                    self.total_objects.fetch_sub(1, Ordering::Relaxed);
+                    true
+                }
+                None => false,
             }
-            None => false,
         };
-        drop(inner);
         let disk_removed = self.disk.as_ref().is_some_and(|disk| disk.remove(&hash));
         if removed || disk_removed {
             Ok(PurgeOutcome::Purged(None))
@@ -346,18 +399,26 @@ impl Storage for MemoryStore {
         _trace: &SpanHandle,
     ) -> Result<bool> {
         let serialized = meta.serialize()?;
-        let mut inner = self.lock();
-        let Some(entry) = inner.objects.get_mut(&key.combined()) else {
-            return Ok(false);
-        };
-        let old = (entry.meta.0.len() + entry.meta.1.len()) as u64;
-        let new = (serialized.0.len() + serialized.1.len()) as u64;
-        entry.meta = serialized.clone();
-        entry.size = entry.size - old + new;
-        inner.total = inner.total - old + new;
-        drop(inner);
+        let hash = key.combined();
+        let idx = shard_index(&hash);
+        {
+            let mut guard = self.shards[idx].lock();
+            let Some(entry) = guard.objects.get_mut(&hash) else {
+                return Ok(false);
+            };
+            let old = (entry.meta.0.len() + entry.meta.1.len()) as u64;
+            let new = (serialized.0.len() + serialized.1.len()) as u64;
+            entry.meta = serialized.clone();
+            entry.size = entry.size - old + new;
+            guard.total = guard.total - old + new;
+            if new >= old {
+                self.total_bytes.fetch_add(new - old, Ordering::Relaxed);
+            } else {
+                self.total_bytes.fetch_sub(old - new, Ordering::Relaxed);
+            }
+        }
         if let Some(disk) = &self.disk {
-            disk.update_meta(&key.combined(), &serialized);
+            disk.update_meta(&hash, &serialized);
         }
         Ok(true)
     }

@@ -16,12 +16,16 @@ use dymini_panel_edge::http::{
 };
 use http::header::{self, HeaderValue};
 use http::{HeaderMap, Method, Request, Response, StatusCode, Uri};
+use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::access_log::{AccessLogger, AccessRecord};
 use crate::body::{bytes_response, empty_response, redirect_response, EdgeBody};
+use crate::cache::{
+    coalesce_chunks, response_freshness, set_x_cache, CachePlan, EdgeCache, LookupResult,
+};
 use crate::config::{GateTarget, Route, Snapshot};
 use crate::metrics::{EdgeMetrics, HostMetrics};
 use crate::pool::UpstreamPool;
@@ -35,6 +39,7 @@ pub struct Proxy {
     pub access_log: AccessLogger,
     pub metrics: Arc<EdgeMetrics>,
     pub metrics_enabled: bool,
+    pub cache: Option<Arc<EdgeCache>>,
     pool: Arc<UpstreamPool>,
     rate_limiter: RateLimiter,
     auth_slots: Arc<Semaphore>,
@@ -80,11 +85,22 @@ impl Peer {
 }
 
 impl Proxy {
+    #[cfg(test)]
     pub fn new(
         snapshot: Snapshot,
         access_log: AccessLogger,
         metrics: Arc<EdgeMetrics>,
         metrics_enabled: bool,
+    ) -> Self {
+        Self::with_cache(snapshot, access_log, metrics, metrics_enabled, None)
+    }
+
+    pub fn with_cache(
+        snapshot: Snapshot,
+        access_log: AccessLogger,
+        metrics: Arc<EdgeMetrics>,
+        metrics_enabled: bool,
+        cache: Option<Arc<EdgeCache>>,
     ) -> Self {
         Self {
             routes: ArcSwap::from_pointee(snapshot),
@@ -92,6 +108,7 @@ impl Proxy {
             access_log,
             metrics,
             metrics_enabled,
+            cache,
             pool: Arc::new(UpstreamPool::new()),
             rate_limiter: RateLimiter::new(),
             auth_slots: Arc::new(Semaphore::new(
@@ -304,6 +321,7 @@ impl Proxy {
                 uri,
                 grpc,
                 peer,
+                &host_name,
                 &host_header,
             )
             .await;
@@ -319,6 +337,7 @@ impl Proxy {
         uri: Uri,
         grpc: bool,
         peer: &Peer,
+        host_name: &Arc<str>,
         host_header: &HeaderValue,
     ) -> Response<EdgeBody> {
         let websocket = is_websocket(request.headers()).then(|| hyper::upgrade::on(&mut request));
@@ -372,9 +391,55 @@ impl Proxy {
             return response.map(EdgeBody::incoming);
         }
 
+        // Zero-hop in-process L1 HTTP cache (when --cache-rules is configured).
+        let mut target = &route.target;
+        let mut cache_bypass = None;
+        if let Some(cache) = self.cache.as_deref() {
+            if let Some(plan) = cache.plan(
+                host_name,
+                request.method().as_str(),
+                request.uri().path(),
+                request.uri().query(),
+                request.headers(),
+                websocket.is_some(),
+            ) {
+                match plan {
+                    CachePlan::Bypass { compiled, site_idx } => {
+                        cache_bypass = Some((compiled, site_idx));
+                    }
+                    CachePlan::Lookup {
+                        compiled,
+                        site_idx,
+                        policy_idx,
+                        rule_idx,
+                        key,
+                        encoding,
+                        max_store_bytes,
+                    } => {
+                        return self
+                            .serve_cached(
+                                cache,
+                                request,
+                                host_name,
+                                compiled.target(site_idx),
+                                key,
+                                encoding,
+                                max_store_bytes,
+                                compiled.rule(policy_idx, rule_idx),
+                            )
+                            .await;
+                    }
+                }
+            }
+        }
+        let mark_bypass = cache_bypass.is_some();
+        if let Some((compiled, site_idx)) = cache_bypass.as_ref() {
+            target = compiled.target(*site_idx);
+        }
+
         let Ok(mut response) = self
             .pool
-            .send_http1(&route.target, request, websocket.is_some())
+            .send_http1(target, request, websocket.is_some())
             .await
         else {
             return empty_response(StatusCode::BAD_GATEWAY);
@@ -383,6 +448,9 @@ impl Proxy {
         let upstream = (switched && is_websocket(response.headers()))
             .then(|| hyper::upgrade::on(&mut response));
         remove_hop_headers(response.headers_mut());
+        if mark_bypass && !switched {
+            set_x_cache(response.headers_mut(), "BYPASS");
+        }
         if switched {
             let (Some(downstream), Some(upstream)) = (websocket, upstream) else {
                 return empty_response(StatusCode::BAD_GATEWAY);
@@ -403,6 +471,147 @@ impl Proxy {
             });
         }
         response
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn serve_cached(
+        &self,
+        cache: &EdgeCache,
+        mut request: Request<EdgeBody>,
+        host_name: &Arc<str>,
+        origin: &crate::dns::UpstreamTarget,
+        key: String,
+        encoding: &'static str,
+        max_store_bytes: usize,
+        rule: &dymini_panel_core::CacheRule,
+    ) -> Response<EdgeBody> {
+        let stale = match cache.lookup(host_name, encoding, &key) {
+            LookupResult::Hit(obj) => {
+                self.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+                return obj.to_response("HIT", Instant::now());
+            }
+            LookupResult::Stale(obj) => Some(obj),
+            LookupResult::Miss => None,
+        };
+        let normalized_path = request.uri().path().to_owned();
+
+        // Normalize Accept-Encoding sent to origin so cached encodings match the key.
+        match encoding {
+            "identity" => {
+                request.headers_mut().remove(header::ACCEPT_ENCODING);
+            }
+            "br" => {
+                request
+                    .headers_mut()
+                    .insert(header::ACCEPT_ENCODING, HeaderValue::from_static("br"));
+            }
+            "gzip" => {
+                request
+                    .headers_mut()
+                    .insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+            }
+            other => {
+                if let Ok(val) = HeaderValue::from_str(other) {
+                    request.headers_mut().insert(header::ACCEPT_ENCODING, val);
+                }
+            }
+        }
+
+        let mut response = match self.pool.send_http1(origin, request, false).await {
+            Ok(resp) => resp,
+            Err(_) => {
+                let now = Instant::now();
+                if let Some(obj) = stale.as_ref().filter(|o| now < o.stale_error_until) {
+                    self.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+                    return obj.to_response("STALE", now);
+                }
+                return empty_response(StatusCode::BAD_GATEWAY);
+            }
+        };
+        remove_hop_headers(response.headers_mut());
+
+        if response.status().is_server_error() {
+            let now = Instant::now();
+            if let Some(obj) = stale.as_ref().filter(|o| now < o.stale_error_until) {
+                self.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+                return obj.to_response("STALE", now);
+            }
+        }
+
+        self.metrics.cache_misses.fetch_add(1, Ordering::Relaxed);
+        let miss_label = if stale.is_some() { "EXPIRED" } else { "MISS" };
+
+        let Some(freshness) = response_freshness(
+            rule,
+            &normalized_path,
+            response.status(),
+            response.headers(),
+        ) else {
+            set_x_cache(response.headers_mut(), miss_label);
+            return response;
+        };
+
+        let too_large = response
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<usize>().ok())
+            .is_some_and(|len| len > max_store_bytes);
+        if too_large {
+            set_x_cache(response.headers_mut(), miss_label);
+            return response;
+        }
+
+        let (mut parts, mut body) = response.into_parts();
+        let mut chunks: Vec<Bytes> = Vec::with_capacity(2);
+        let mut total_len = 0usize;
+        let mut overflowed = false;
+        let mut had_trailers = false;
+
+        while let Some(frame) = body.frame().await {
+            let Ok(frame) = frame else {
+                let now = Instant::now();
+                if let Some(obj) = stale.as_ref().filter(|o| now < o.stale_error_until) {
+                    self.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+                    return obj.to_response("STALE", now);
+                }
+                return empty_response(StatusCode::BAD_GATEWAY);
+            };
+            match frame.into_data() {
+                Ok(data) => {
+                    if !data.is_empty() {
+                        total_len = total_len.saturating_add(data.len());
+                        chunks.push(data);
+                        if total_len > max_store_bytes {
+                            overflowed = true;
+                            break;
+                        }
+                    }
+                }
+                Err(_) => {
+                    had_trailers = true;
+                    break;
+                }
+            }
+        }
+
+        if overflowed || had_trailers {
+            set_x_cache(&mut parts.headers, miss_label);
+            return Response::from_parts(parts, EdgeBody::prefixed(chunks, body));
+        }
+
+        let coalesced = coalesce_chunks(chunks, total_len);
+        cache.store(
+            host_name.clone(),
+            encoding,
+            key,
+            parts.status,
+            &parts.headers,
+            coalesced.clone(),
+            freshness,
+        );
+        set_x_cache(&mut parts.headers, miss_label);
+        Response::from_parts(parts, EdgeBody::from_bytes(coalesced))
     }
 
     /// Forward only the minimal headers inspected by the panel Access gate

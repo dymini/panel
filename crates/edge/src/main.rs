@@ -1,6 +1,7 @@
 mod access_log;
 mod acme;
 mod body;
+mod cache;
 mod config;
 mod dns;
 mod metrics;
@@ -27,6 +28,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_util::task::TaskTracker;
 
 use crate::access_log::{AccessLogMode, AccessLogger};
+use crate::cache::EdgeCache;
 use crate::config::{CertificateSources, Snapshot};
 use crate::metrics::EdgeMetrics;
 use crate::proxy::{Peer, Proxy};
@@ -77,6 +79,12 @@ struct Options {
     /// Optional internal HTTP listener serving Prometheus `/metrics` and JSON `/stats`.
     #[arg(long)]
     metrics_listen: Option<SocketAddr>,
+    /// Optional path to `cache/rules.json` enabling the zero-hop in-process L1 HTTP cache.
+    #[arg(long)]
+    cache_rules: Option<PathBuf>,
+    /// Override L1 HTTP cache memory ceiling in bytes (used with `--cache-rules`).
+    #[arg(long)]
+    cache_memory_bytes: Option<u64>,
 }
 
 #[tokio::main]
@@ -148,11 +156,33 @@ async fn main() -> Result<()> {
         net::bind_listeners(options.http, acceptors).context("bind cleartext listeners")?;
     let https_listeners =
         net::bind_listeners(options.https, acceptors).context("bind TLS listeners")?;
-    let proxy = Arc::new(Proxy::new(
+    let cache = match options.cache_rules.as_deref() {
+        Some(path) => {
+            let store = Arc::new(EdgeCache::empty(options.cache_memory_bytes));
+            match tokio::fs::read(path).await {
+                Ok(raw) => {
+                    store
+                        .reload_bytes(&raw)
+                        .with_context(|| format!("load cache rules from {}", path.display()))?;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    tracing::info!(path = %path.display(), "cache rules not present yet; watching");
+                }
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("read cache rules {}", path.display()));
+                }
+            }
+            Some(store)
+        }
+        None => None,
+    };
+    let proxy = Arc::new(Proxy::with_cache(
         snapshot,
         AccessLogger::new(access_mode),
         metrics.clone(),
         options.metrics_listen.is_some(),
+        cache.clone(),
     ));
     let (certificate_changed, certificate_revision) = watch::channel(());
     let acme = options.acme_state_dir.map(|directory| {
@@ -170,6 +200,10 @@ async fn main() -> Result<()> {
         proxy.clone(),
         certificate_revision,
     ));
+    let cache_reload = match (options.cache_rules, cache.clone()) {
+        (Some(path), Some(store)) => Some(tokio::spawn(reload_cache(path, store))),
+        _ => None,
+    };
     let (drain, receiver) = watch::channel(false);
     let metrics_task = options.metrics_listen.map(|addr| {
         let proxy_ref = proxy.clone();
@@ -178,6 +212,7 @@ async fn main() -> Result<()> {
         tokio::spawn(metrics::serve_metrics(
             addr,
             metrics.clone(),
+            cache.clone(),
             dropped_fn,
             receiver.clone(),
         ))
@@ -216,6 +251,9 @@ async fn main() -> Result<()> {
         result = shutdown_signal() => result,
     };
     reload.abort();
+    if let Some(cache_reload) = cache_reload {
+        cache_reload.abort();
+    }
     if let Some(acme) = acme {
         acme.abort();
     }
@@ -389,6 +427,35 @@ async fn reload(
                 }
             }
             Err(error) => tracing::warn!(%error, "edge reload task failed"),
+        }
+    }
+}
+
+async fn reload_cache(path: PathBuf, cache: Arc<EdgeCache>) {
+    let mut last_fp = fingerprint(&path).await;
+    let mut rejected: Option<Vec<u8>> = None;
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let current_fp = fingerprint(&path).await;
+        if current_fp.is_none() || current_fp == last_fp {
+            continue;
+        }
+        let Ok(bytes) = tokio::fs::read(&path).await else {
+            continue;
+        };
+        match cache.reload_bytes(&bytes) {
+            Ok(()) => {
+                tracing::info!(path = %path.display(), "edge cache rules reloaded");
+                last_fp = current_fp;
+                rejected = None;
+            }
+            Err(error) => {
+                last_fp = current_fp;
+                if rejected.as_ref() != Some(&bytes) {
+                    tracing::warn!(%error, "edge cache rules rejected");
+                    rejected = Some(bytes);
+                }
+            }
         }
     }
 }

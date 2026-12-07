@@ -3,12 +3,16 @@ use std::path::PathBuf;
 
 use dymini_panel_cache::{run, CacheConfig};
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> anyhow::Result<()> {
     let mut listen: SocketAddr = "0.0.0.0:8080".parse().expect("default listen");
     let mut admin_listen: SocketAddr = "127.0.0.1:9090".parse().expect("default admin");
     let mut rules = None;
     let mut token = None;
     let mut memory = None;
+    let mut threads = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = |flag: &str| {
@@ -29,6 +33,7 @@ fn main() -> anyhow::Result<()> {
             "--rules" => rules = Some(PathBuf::from(value("--rules")?)),
             "--token-file" => token = Some(PathBuf::from(value("--token-file")?)),
             "--memory-bytes" => memory = Some(value("--memory-bytes")?.parse::<u64>()?),
+            "--threads" => threads = Some(value("--threads")?.parse::<usize>()?),
             other => anyhow::bail!("unknown argument {other}"),
         }
     }
@@ -56,6 +61,7 @@ fn main() -> anyhow::Result<()> {
         rules_path,
         token_path,
         memory_max_bytes: memory,
+        threads,
     })
 }
 

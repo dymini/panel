@@ -4,11 +4,14 @@ use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 
+use arc_swap::ArcSwap;
 use dymini_panel_core::{
     CacheDocument, CacheHostStats, CachePurge, CacheStats, DEFAULT_MEMORY_BYTES,
 };
+use parking_lot::RwLock;
+use rustc_hash::FxHashMap;
 
 use crate::storage::MemoryStore;
 
@@ -35,23 +38,23 @@ impl Outcome {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct Counters {
-    hits: u64,
-    misses: u64,
-    stale: u64,
-    bypass: u64,
-    bytes_served: u64,
+#[derive(Default)]
+struct AtomicCounters {
+    hits: AtomicU64,
+    misses: AtomicU64,
+    stale: AtomicU64,
+    bypass: AtomicU64,
+    bytes_served: AtomicU64,
 }
 
 pub struct Shared {
-    rules: RwLock<Arc<CacheDocument>>,
+    rules: ArcSwap<CacheDocument>,
     rules_hash: Mutex<Option<u64>>,
     pub rules_path: PathBuf,
     pub memory_override: Option<u64>,
     pub store: &'static MemoryStore,
     pub token: String,
-    counters: Mutex<BTreeMap<String, Counters>>,
+    counters: RwLock<FxHashMap<String, Arc<AtomicCounters>>>,
     reloads: AtomicU64,
     /// Unix second and how many purge or reload calls landed in it.
     admin_hits: Mutex<(u64, u32)>,
@@ -68,13 +71,13 @@ impl Shared {
             &disk_dir,
         )));
         Box::leak(Box::new(Self {
-            rules: RwLock::new(Arc::new(CacheDocument::default())),
+            rules: ArcSwap::from_pointee(CacheDocument::default()),
             rules_hash: Mutex::new(None),
             rules_path,
             memory_override,
             store,
             token,
-            counters: Mutex::default(),
+            counters: RwLock::new(FxHashMap::default()),
             reloads: AtomicU64::new(0),
             admin_hits: Mutex::new((0, 0)),
         }))
@@ -103,10 +106,7 @@ impl Shared {
     }
 
     pub fn rules(&self) -> Arc<CacheDocument> {
-        self.rules
-            .read()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone()
+        self.rules.load_full()
     }
 
     /// Load the rules file when it changed. A missing file means no sites; a bad file keeps
@@ -146,27 +146,30 @@ impl Shared {
         self.store
             .set_disk_budget(document.disk_max_bytes.unwrap_or(0));
         self.store.retain_hosts(|host| hosts.contains(host));
-        *self
-            .rules
-            .write()
-            .unwrap_or_else(|poison| poison.into_inner()) = Arc::new(document);
+        self.rules.store(Arc::new(document));
         self.reloads.fetch_add(1, Ordering::Relaxed);
         Ok(true)
     }
 
     pub fn record(&self, host: &str, outcome: Outcome, bytes: u64) {
-        let mut counters = self
-            .counters
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let entry = counters.entry(host.to_owned()).or_default();
+        let entry = {
+            let read = self.counters.read();
+            read.get(host).cloned()
+        };
+        let entry = match entry {
+            Some(e) => e,
+            None => {
+                let mut write = self.counters.write();
+                write.entry(host.to_owned()).or_default().clone()
+            }
+        };
         match outcome {
-            Outcome::Hit | Outcome::Revalidated => entry.hits += 1,
-            Outcome::Miss | Outcome::Expired => entry.misses += 1,
-            Outcome::Stale => entry.stale += 1,
-            Outcome::Bypass => entry.bypass += 1,
-        }
-        entry.bytes_served += bytes;
+            Outcome::Hit | Outcome::Revalidated => entry.hits.fetch_add(1, Ordering::Relaxed),
+            Outcome::Miss | Outcome::Expired => entry.misses.fetch_add(1, Ordering::Relaxed),
+            Outcome::Stale => entry.stale.fetch_add(1, Ordering::Relaxed),
+            Outcome::Bypass => entry.bypass.fetch_add(1, Ordering::Relaxed),
+        };
+        entry.bytes_served.fetch_add(bytes, Ordering::Relaxed);
     }
 
     pub fn purge(&self, request: &CachePurge) -> u64 {
@@ -185,11 +188,12 @@ impl Shared {
 
     pub fn stats(&self) -> CacheStats {
         let usage = self.store.usage_by_host();
-        let counters = self
+        let counters: Vec<(String, Arc<AtomicCounters>)> = self
             .counters
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone();
+            .read()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         let mut hosts: BTreeMap<String, CacheHostStats> = BTreeMap::new();
         for site in &self.rules().sites {
             hosts
@@ -204,11 +208,11 @@ impl Shared {
                 host,
                 ..CacheHostStats::default()
             });
-            entry.hits = counter.hits;
-            entry.misses = counter.misses;
-            entry.stale = counter.stale;
-            entry.bypass = counter.bypass;
-            entry.bytes_served = counter.bytes_served;
+            entry.hits = counter.hits.load(Ordering::Relaxed);
+            entry.misses = counter.misses.load(Ordering::Relaxed);
+            entry.stale = counter.stale.load(Ordering::Relaxed);
+            entry.bypass = counter.bypass.load(Ordering::Relaxed);
+            entry.bytes_served = counter.bytes_served.load(Ordering::Relaxed);
         }
         for (host, used) in usage {
             let entry = hosts.entry(host.clone()).or_insert_with(|| CacheHostStats {

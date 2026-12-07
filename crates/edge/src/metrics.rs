@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use bytes::Bytes;
+use dymini_panel_core::CachePurge;
 use http::{Method, Request, Response, StatusCode};
+use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
@@ -20,6 +22,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::body::{bytes_response, empty_response, EdgeBody};
+use crate::cache::EdgeCache;
 
 /// 128 log-linear buckets spanning 0 .. ~134s with 8 sub-buckets per power of 2
 /// (< 6.25% max relative error, 1 KiB fixed RAM, ~5 ns per observation).
@@ -200,7 +203,7 @@ impl EdgeMetrics {
         }
     }
 
-    pub fn render_prometheus(&self, dropped_logs: u64) -> String {
+    pub fn render_prometheus(&self, dropped_logs: u64, cache: Option<&EdgeCache>) -> String {
         let mut out = String::with_capacity(2048);
         let _ = writeln!(
             out,
@@ -247,6 +250,19 @@ impl EdgeMetrics {
             self.latency.sum_seconds() * 1000.0,
             self.latency.count(),
         );
+        if let Some(cache) = cache {
+            let stats = cache.stats();
+            let _ = writeln!(
+                out,
+                "# TYPE dymini_edge_cache_objects gauge\n\
+                 dymini_edge_cache_objects {}\n\
+                 # TYPE dymini_edge_cache_bytes gauge\n\
+                 dymini_edge_cache_bytes {}\n\
+                 # TYPE dymini_edge_cache_budget_bytes gauge\n\
+                 dymini_edge_cache_budget_bytes {}",
+                stats.objects, stats.bytes, stats.budget_bytes
+            );
+        }
         let snapshot: Vec<(Arc<str>, Arc<HostMetrics>)> = self
             .hosts
             .read()
@@ -275,7 +291,7 @@ impl EdgeMetrics {
         out
     }
 
-    pub fn render_json(&self, dropped_logs: u64) -> Vec<u8> {
+    pub fn render_json(&self, dropped_logs: u64, cache: Option<&EdgeCache>) -> Vec<u8> {
         let hosts: serde_json::Map<String, serde_json::Value> = self
             .hosts
             .read()
@@ -294,6 +310,14 @@ impl EdgeMetrics {
                 )
             })
             .collect();
+        let cache_stats = cache.map(|c| {
+            let s = c.stats();
+            serde_json::json!({
+                "objects": s.objects,
+                "bytes": s.bytes,
+                "budget_bytes": s.budget_bytes,
+            })
+        });
         serde_json::to_vec(&serde_json::json!({
             "requests": self.requests_total.load(Ordering::Relaxed),
             "http_2xx": self.http_2xx.load(Ordering::Relaxed),
@@ -304,6 +328,7 @@ impl EdgeMetrics {
             "gate_denied": self.gate_denied.load(Ordering::Relaxed),
             "cache_hits": self.cache_hits.load(Ordering::Relaxed),
             "cache_misses": self.cache_misses.load(Ordering::Relaxed),
+            "cache": cache_stats,
             "active_connections": self.active_connections.load(Ordering::Relaxed),
             "access_logs_dropped": dropped_logs,
             "latency_p50_ms": self.latency.percentile_ms(0.50),
@@ -318,6 +343,7 @@ impl EdgeMetrics {
 pub async fn serve_metrics(
     addr: SocketAddr,
     metrics: Arc<EdgeMetrics>,
+    cache: Option<Arc<EdgeCache>>,
     dropped_fn: Arc<dyn Fn() -> u64 + Send + Sync>,
     mut drain: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
@@ -330,15 +356,18 @@ pub async fn serve_metrics(
             accepted = listener.accept() => {
                 let Ok((stream, _)) = accepted else { break };
                 let metrics = metrics.clone();
+                let cache = cache.clone();
                 let dropped_fn = dropped_fn.clone();
                 tokio::spawn(async move {
                     let svc = service_fn(move |req: Request<Incoming>| {
                         let metrics = metrics.clone();
+                        let cache = cache.clone();
                         let dropped_fn = dropped_fn.clone();
                         async move {
                             let resp: Response<EdgeBody> = match (req.method(), req.uri().path()) {
                                 (&Method::GET, "/metrics") => {
-                                    let body = metrics.render_prometheus(dropped_fn());
+                                    let body =
+                                        metrics.render_prometheus(dropped_fn(), cache.as_deref());
                                     let mut r = bytes_response(StatusCode::OK, Bytes::from(body));
                                     r.headers_mut().insert(
                                         http::header::CONTENT_TYPE,
@@ -349,13 +378,16 @@ pub async fn serve_metrics(
                                     r
                                 }
                                 (&Method::GET, "/stats") => {
-                                    let body = metrics.render_json(dropped_fn());
+                                    let body = metrics.render_json(dropped_fn(), cache.as_deref());
                                     let mut r = bytes_response(StatusCode::OK, Bytes::from(body));
                                     r.headers_mut().insert(
                                         http::header::CONTENT_TYPE,
                                         http::header::HeaderValue::from_static("application/json"),
                                     );
                                     r
+                                }
+                                (&Method::POST, "/cache/purge") => {
+                                    handle_cache_purge(req, cache.as_deref()).await
                                 }
                                 _ => empty_response(StatusCode::NOT_FOUND),
                             };
@@ -370,6 +402,40 @@ pub async fn serve_metrics(
         }
     }
     Ok(())
+}
+
+async fn handle_cache_purge(
+    req: Request<Incoming>,
+    cache: Option<&EdgeCache>,
+) -> Response<EdgeBody> {
+    let Some(cache) = cache else {
+        return empty_response(StatusCode::NOT_FOUND);
+    };
+    let mut body = req.into_body();
+    let mut buf = Vec::new();
+    while let Some(frame) = body.frame().await {
+        let Ok(frame) = frame else {
+            return empty_response(StatusCode::BAD_REQUEST);
+        };
+        if let Some(data) = frame.data_ref() {
+            if buf.len() + data.len() > 64 * 1024 {
+                return empty_response(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            buf.extend_from_slice(data);
+        }
+    }
+    let Ok(purge) = serde_json::from_slice::<CachePurge>(&buf) else {
+        return empty_response(StatusCode::BAD_REQUEST);
+    };
+    let removed = cache.purge(&purge);
+    let payload = serde_json::to_vec(&serde_json::json!({ "removed": removed }))
+        .unwrap_or_else(|_| b"{}".to_vec());
+    let mut r = bytes_response(StatusCode::OK, Bytes::from(payload));
+    r.headers_mut().insert(
+        http::header::CONTENT_TYPE,
+        http::header::HeaderValue::from_static("application/json"),
+    );
+    r
 }
 
 #[cfg(test)]

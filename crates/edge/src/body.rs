@@ -1,6 +1,7 @@
 //! Zero-allocation HTTP body type avoiding `Box<dyn Body>` dynamic dispatch,
 //! with automatic HTTP/1.1 connection pool return on EOF.
 
+use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -46,11 +47,17 @@ impl Drop for PooledIncoming {
     }
 }
 
+pub struct PrefixedBody {
+    prefix: VecDeque<Bytes>,
+    rest: Box<EdgeBody>,
+}
+
 pub enum EdgeBody {
     Incoming(Incoming),
     Pooled(PooledIncoming),
     Empty,
     Bytes(Option<Bytes>),
+    Prefixed(Box<PrefixedBody>),
 }
 
 impl EdgeBody {
@@ -76,6 +83,13 @@ impl EdgeBody {
     #[inline]
     pub fn pooled(body: PooledIncoming) -> Self {
         Self::Pooled(body)
+    }
+
+    pub fn prefixed(prefix: Vec<Bytes>, rest: EdgeBody) -> Self {
+        Self::Prefixed(Box::new(PrefixedBody {
+            prefix: VecDeque::from(prefix),
+            rest: Box::new(rest),
+        }))
     }
 }
 
@@ -112,6 +126,13 @@ impl Body for EdgeBody {
             }
             Self::Empty => Poll::Ready(None),
             Self::Bytes(slot) => Poll::Ready(slot.take().map(|bytes| Ok(Frame::data(bytes)))),
+            Self::Prefixed(prefixed) => {
+                if let Some(chunk) = prefixed.prefix.pop_front() {
+                    Poll::Ready(Some(Ok(Frame::data(chunk))))
+                } else {
+                    Pin::new(prefixed.rest.as_mut()).poll_frame(cx)
+                }
+            }
         }
     }
 
@@ -122,6 +143,7 @@ impl Body for EdgeBody {
             Self::Pooled(pooled) => pooled.inner.is_end_stream(),
             Self::Empty => true,
             Self::Bytes(slot) => slot.is_none(),
+            Self::Prefixed(prefixed) => prefixed.prefix.is_empty() && prefixed.rest.is_end_stream(),
         }
     }
 
@@ -133,6 +155,16 @@ impl Body for EdgeBody {
             Self::Empty => SizeHint::with_exact(0),
             Self::Bytes(Some(bytes)) => SizeHint::with_exact(bytes.len() as u64),
             Self::Bytes(None) => SizeHint::with_exact(0),
+            Self::Prefixed(prefixed) => {
+                let buffered: u64 = prefixed.prefix.iter().map(|b| b.len() as u64).sum();
+                let rest = prefixed.rest.size_hint();
+                let mut hint = SizeHint::new();
+                hint.set_lower(buffered.saturating_add(rest.lower()));
+                if let Some(upper) = rest.upper() {
+                    hint.set_upper(buffered.saturating_add(upper));
+                }
+                hint
+            }
         }
     }
 }

@@ -711,7 +711,8 @@ async fn in_process_rate_limit_and_access_bypass_avoid_gate_roundtrip() {
     // Non-bypass path still enforces Access gate (502 against dead gate).
     assert_eq!(call("/private").await.status(), 502);
 
-    let stats: serde_json::Value = serde_json::from_slice(&proxy.metrics.render_json(0)).unwrap();
+    let stats: serde_json::Value =
+        serde_json::from_slice(&proxy.metrics.render_json(0, None)).unwrap();
     assert_eq!(stats["requests"], 4);
     assert_eq!(stats["http_2xx"], 2);
     assert_eq!(stats["rate_limited"], 1);
@@ -719,4 +720,249 @@ async fn in_process_rate_limit_and_access_bypass_avoid_gate_roundtrip() {
 
     edge_task.abort();
     backend_task.abort();
+}
+
+#[tokio::test]
+async fn in_process_l1_cache_hits_bypasses_and_purges_zero_hop() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use dymini_panel_core::{
+        CacheDocument, CachePolicy, CachePurge, CacheRule, CacheSite, RuleAction, RuleMatch,
+        RuleMode,
+    };
+
+    let origin_hits = Arc::new(AtomicUsize::new(0));
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_port = origin.local_addr().unwrap().port();
+    let origin_hits_bg = origin_hits.clone();
+    let origin_task = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = origin.accept().await else {
+                break;
+            };
+            let origin_hits = origin_hits_bg.clone();
+            tokio::spawn(async move {
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .keep_alive(true)
+                    .serve_connection(
+                        TokioIo::new(stream),
+                        service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+                            let hits = origin_hits.fetch_add(1, Ordering::SeqCst) + 1;
+                            async move {
+                                let enc = req
+                                    .headers()
+                                    .get(http::header::ACCEPT_ENCODING)
+                                    .and_then(|v| v.to_str().ok())
+                                    .unwrap_or("identity")
+                                    .to_owned();
+                                let mut resp = hyper::Response::new(Full::new(Bytes::from(
+                                    format!("hit={hits};enc={enc}"),
+                                )));
+                                resp.headers_mut().insert(
+                                    http::header::CONTENT_TYPE,
+                                    http::header::HeaderValue::from_static("text/plain"),
+                                );
+                                if req.uri().path() == "/assets/session.txt" {
+                                    resp.headers_mut().insert(
+                                        http::header::SET_COOKIE,
+                                        http::header::HeaderValue::from_static("sid=1"),
+                                    );
+                                }
+                                Ok::<_, Infallible>(resp)
+                            }
+                        }),
+                    )
+                    .await;
+            });
+        }
+    });
+
+    // Deliberately point the edge route at a closed port (simulating bypassing the
+    // external cache container) to prove L1 cache talks directly to `site.upstream`!
+    let dead_port = {
+        let sock = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        sock.local_addr().unwrap().port()
+    };
+    let config = document(dead_port);
+    let cache_doc = CacheDocument {
+        version: 1,
+        memory_max_bytes: Some(4 * 1024 * 1024),
+        disk_max_bytes: None,
+        sites: vec![CacheSite {
+            host: "app.example.com".into(),
+            path_prefix: "/".into(),
+            upstream: format!("127.0.0.1:{origin_port}"),
+            policy: "assets".into(),
+        }],
+        policies: vec![CachePolicy {
+            id: "assets".into(),
+            name: "Assets".into(),
+            max_object_bytes: Some(1024 * 1024),
+            rules: vec![CacheRule {
+                name: "assets".into(),
+                matcher: RuleMatch {
+                    path_prefixes: vec!["/assets/".into()],
+                    extensions: vec![],
+                    path_glob: None,
+                },
+                action: RuleAction {
+                    mode: RuleMode::Cache,
+                    ttl_secs: 60,
+                    respect_origin: true,
+                    ..Default::default()
+                },
+            }],
+        }],
+    };
+    let cache = Arc::new(EdgeCache::from_document(cache_doc, None));
+
+    let metrics = Arc::new(EdgeMetrics::new());
+    let directory = tempfile::tempdir().unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let sources = CertificateSources::new(
+        directory.path().into(),
+        None,
+        None,
+        provider,
+        metrics.clone(),
+    )
+    .unwrap();
+    let snapshot = Snapshot::load(&serde_json::to_vec(&config).unwrap(), &sources).unwrap();
+    let proxy = Arc::new(Proxy::with_cache(
+        snapshot,
+        AccessLogger::disabled(),
+        metrics,
+        true,
+        Some(cache.clone()),
+    ));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (_drain, receiver) = watch::channel(false);
+    let edge_task = tokio::spawn(accept(
+        listener,
+        false,
+        proxy.clone(),
+        Arc::new(Semaphore::new(32)),
+        receiver,
+    ));
+
+    let client =
+        Client::builder(TokioExecutor::new()).build::<_, Empty<Bytes>>(HttpConnector::new());
+
+    // 1. First GET -> MISS from origin (hit=1, identity).
+    let r1 = client
+        .request(
+            hyper::Request::get(format!("http://{address}/assets/app.txt"))
+                .header("Host", "app.example.com")
+                .body(Empty::new())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), 200);
+    assert_eq!(r1.headers()["x-cache"], "MISS");
+    assert_eq!(
+        r1.into_body().collect().await.unwrap().to_bytes(),
+        "hit=1;enc=identity"
+    );
+
+    // 2. Second GET -> HIT from L1 cache (origin still at 1!).
+    let r2 = client
+        .request(
+            hyper::Request::get(format!("http://{address}/assets/app.txt"))
+                .header("Host", "app.example.com")
+                .body(Empty::new())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), 200);
+    assert_eq!(r2.headers()["x-cache"], "HIT");
+    assert_eq!(
+        r2.into_body().collect().await.unwrap().to_bytes(),
+        "hit=1;enc=identity"
+    );
+    assert_eq!(origin_hits.load(Ordering::SeqCst), 1);
+
+    // 3. Accept-Encoding: gzip, deflate -> separate variant (normalized to `gzip`).
+    let r3 = client
+        .request(
+            hyper::Request::get(format!("http://{address}/assets/app.txt"))
+                .header("Host", "app.example.com")
+                .header("Accept-Encoding", "gzip, deflate")
+                .body(Empty::new())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r3.headers()["x-cache"], "MISS");
+    assert_eq!(
+        r3.into_body().collect().await.unwrap().to_bytes(),
+        "hit=2;enc=gzip"
+    );
+
+    // 4. Request with Cookie -> BYPASS directly to origin!
+    let r4 = client
+        .request(
+            hyper::Request::get(format!("http://{address}/assets/app.txt"))
+                .header("Host", "app.example.com")
+                .header("Cookie", "session=abc")
+                .body(Empty::new())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r4.status(), 200);
+    assert_eq!(r4.headers()["x-cache"], "BYPASS");
+    assert_eq!(origin_hits.load(Ordering::SeqCst), 3);
+
+    // 5. Response with Set-Cookie is never cached.
+    let r5 = client
+        .request(
+            hyper::Request::get(format!("http://{address}/assets/session.txt"))
+                .header("Host", "app.example.com")
+                .body(Empty::new())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r5.headers()["x-cache"], "MISS");
+    let r6 = client
+        .request(
+            hyper::Request::get(format!("http://{address}/assets/session.txt"))
+                .header("Host", "app.example.com")
+                .body(Empty::new())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r6.headers()["x-cache"], "MISS");
+    assert_eq!(origin_hits.load(Ordering::SeqCst), 5);
+
+    // 6. Purge clears cached objects -> next GET hits origin again.
+    let removed = cache.purge(&CachePurge {
+        host: "app.example.com".into(),
+        paths: vec![],
+        prefix: None,
+        all: true,
+    });
+    assert_eq!(removed, 2);
+    let r7 = client
+        .request(
+            hyper::Request::get(format!("http://{address}/assets/app.txt"))
+                .header("Host", "app.example.com")
+                .body(Empty::new())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r7.headers()["x-cache"], "MISS");
+    assert_eq!(origin_hits.load(Ordering::SeqCst), 6);
+
+    assert_eq!(proxy.metrics.cache_hits.load(Ordering::Relaxed), 1);
+    assert_eq!(proxy.metrics.cache_misses.load(Ordering::Relaxed), 5);
+
+    edge_task.abort();
+    origin_task.abort();
 }
