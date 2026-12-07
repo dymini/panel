@@ -43,7 +43,7 @@ We compared the optimized Linux x86-64 Dymini Edge binary (Thread-per-Core + PGO
 
 ### Proxy throughput (2 pinned CPU threads, 64 B HTTPS payload)
 
-| Workload | Traefik v3.3 | Dymini Edge v0.25.1 | Dymini Edge (optimized) |
+| Workload | Traefik v3.3 | Dymini Edge v0.25.1 | Dymini Edge v0.26.0 |
 | --- | ---: | ---: | ---: |
 | HTTPS HTTP/1.1 (`c=32`, logs off) | 22,124 req/s (p99 4.37 ms) | 38,215 req/s (p99 1.18 ms) | **62,886 req/s (p99 0.65 ms)** |
 | HTTPS HTTP/1.1 (`c=32`, piped JSON logs) | — | 31,755 req/s (p99 1.43 ms) | **60,820 req/s (p99 0.87 ms)** |

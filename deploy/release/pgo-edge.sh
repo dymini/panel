@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Build a Profile-Guided Optimization (PGO) release binary for `dymini-edge`.
 #
 # Usage:
@@ -7,7 +7,7 @@
 # Requires Rust `llvm-tools` component (`rustup component add llvm-tools`) and
 # `python3` (used to drive the local HTTP/HTTPS training workload).
 
-set -euo pipefail
+set -eu
 
 TARGET=""
 BUILDER="cargo"
@@ -46,11 +46,7 @@ else
 fi
 
 WORK_DIR="$(mktemp -d)"
-ORIGIN_PID=""
-EDGE_PID=""
 cleanup() {
-  [ -n "$EDGE_PID" ] && kill -TERM "$EDGE_PID" 2>/dev/null || true
-  [ -n "$ORIGIN_PID" ] && kill -TERM "$ORIGIN_PID" 2>/dev/null || true
   rm -rf "$WORK_DIR"
 }
 trap cleanup EXIT
@@ -59,24 +55,29 @@ PROF_DIR="$WORK_DIR/profraw"
 PROF_DATA="$WORK_DIR/merged.profdata"
 mkdir -p "$PROF_DIR" "$WORK_DIR/certs"
 
-CARGO_ARGS=(--profile release-edge -p dymini-panel-edge --bin dymini-edge)
 BIN_PATH="target/release-edge/dymini-edge"
 if [ -n "$TARGET" ]; then
-  CARGO_ARGS+=(--target "$TARGET")
   BIN_PATH="target/$TARGET/release-edge/dymini-edge"
 fi
 
 run_cargo() {
   if [ "$BUILDER" = "zigbuild" ]; then
-    cargo zigbuild "$@"
+    if [ -n "$TARGET" ]; then
+      cargo zigbuild --profile release-edge -p dymini-panel-edge --bin dymini-edge --target "$TARGET"
+    else
+      cargo zigbuild --profile release-edge -p dymini-panel-edge --bin dymini-edge
+    fi
   else
-    cargo build "$@"
+    if [ -n "$TARGET" ]; then
+      cargo build --profile release-edge -p dymini-panel-edge --bin dymini-edge --target "$TARGET"
+    else
+      cargo build --profile release-edge -p dymini-panel-edge --bin dymini-edge
+    fi
   fi
 }
 
 echo "==> [1/4] Building PGO-instrumented dymini-edge..."
-RUSTFLAGS="${RUSTFLAGS:-} -Cprofile-generate=$PROF_DIR" \
-  run_cargo "${CARGO_ARGS[@]}"
+RUSTFLAGS="${RUSTFLAGS:-} -Cprofile-generate=$PROF_DIR" run_cargo
 
 echo "==> [2/4] Running representative training workload (${TRAIN_SECS}s)..."
 python3 - "$WORK_DIR" "$BIN_PATH" "$TRAIN_SECS" <<'PY'
@@ -236,7 +237,6 @@ edge = subprocess.Popen(
 )
 
 try:
-    # Wait for edge to accept connections (fail fast if process exited).
     ready = False
     for _ in range(50):
         if edge.poll() is not None:
@@ -291,7 +291,6 @@ try:
             ok_requests[0] += local_ok
 
     def h2_worker():
-        # Drive multiplexed HTTP/2 over TLS using curl if HTTP/2 is compiled in.
         urls = [
             f"https://pgo.example.com:{https_port}/api/ping",
             f"https://pgo.example.com:{https_port}/assets/app.txt",
@@ -336,7 +335,6 @@ try:
         raise RuntimeError(f"PGO training completed too few successful requests ({ok_requests[0]})")
     print(f"    PGO training completed {ok_requests[0]} HTTP/HTTPS/H2 requests", flush=True)
 
-    # Exercise metrics endpoint too.
     try:
         m = http.client.HTTPConnection("127.0.0.1", metrics_port, timeout=2)
         m.request("GET", "/metrics")
@@ -356,18 +354,16 @@ finally:
     server.shutdown()
 PY
 
-shopt -s nullglob
-PROFRAW_FILES=("$PROF_DIR"/*.profraw)
-if [ "${#PROFRAW_FILES[@]}" -eq 0 ]; then
+set -- "$PROF_DIR"/*.profraw
+if [ ! -f "$1" ]; then
   echo "error: no .profraw files produced during PGO training" >&2
   exit 1
 fi
 
-echo "==> [3/4] Merging ${#PROFRAW_FILES[@]} PGO profile(s)..."
-"$LLVM_PROFDATA" merge -o "$PROF_DATA" "${PROFRAW_FILES[@]}"
+echo "==> [3/4] Merging $# PGO profile(s)..."
+"$LLVM_PROFDATA" merge -o "$PROF_DATA" "$@"
 
 echo "==> [4/4] Building final PGO-optimized dymini-edge..."
-RUSTFLAGS="${RUSTFLAGS:-} -Cprofile-use=$PROF_DATA -Cllvm-args=-pgo-warn-missing-function=false" \
-  run_cargo "${CARGO_ARGS[@]}"
+RUSTFLAGS="${RUSTFLAGS:-} -Cprofile-use=$PROF_DATA -Cllvm-args=-pgo-warn-missing-function=false" run_cargo
 
 ls -lh "$BIN_PATH"

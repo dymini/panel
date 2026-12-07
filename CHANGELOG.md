@@ -8,6 +8,8 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-07
+
 ### Changed
 
 - **Faster Dymini Edge hot path, TLS session resumption, and async access logging.** Dymini Edge now uses `mimalloc`, zero-allocation request/body dispatch, direct ALPN HTTP/1.1 and HTTP/2 handling with tuned flow-control windows, persistent TLS 1.3/1.2 session tickets across route reloads, non-blocking batched JSON access logging (with `--access-log all|errors|sample:N|off`), a bounded keyed-HMAC Basic Auth verification cache (also shared with the Cloudflare Tunnel proxy), and a separate `dymini-edge-switch` helper binary for a smaller proxy footprint.

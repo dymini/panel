@@ -31,7 +31,7 @@ Dymini Edge sử dụng kiến trúc **Thread-per-Core**: mỗi luồng CPU đư
 
 So sánh bản Linux x86-64 tối ưu của Dymini Edge (Thread-per-Core + PGO, cấu hình `release-edge`) trên Ryzen 5 5500U với bản `v0.25.1` trước đó và Traefik v3.3 trên cùng 2 luồng CPU ghim cứng. Mọi phép đo HTTPS chạy TLS 1.3 với 100% phản hồi HTTP 200 (`err=0`).
 
-| Kịch bản (2 luồng CPU, payload 64 B) | Traefik v3.3 | Dymini Edge v0.25.1 | Dymini Edge (tối ưu) |
+| Kịch bản (2 luồng CPU, payload 64 B) | Traefik v3.3 | Dymini Edge v0.25.1 | Dymini Edge v0.26.0 |
 | --- | ---: | ---: | ---: |
 | HTTPS HTTP/1.1 (`c=32`, tắt log) | 22.124 req/s (p99 4,37 ms) | 38.215 req/s (p99 1,18 ms) | **62.886 req/s (p99 0,65 ms)** |
 | HTTPS HTTP/1.1 (`c=32`, bật JSON log pipe) | — | 31.755 req/s (p99 1,43 ms) | **60.820 req/s (p99 0,87 ms)** |
