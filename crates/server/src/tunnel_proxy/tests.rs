@@ -53,6 +53,8 @@ fn route(host: &str, prefix: &str, upstream: SocketAddr) -> ProxyRoute {
         basic_auth_hash: None,
         gate: false,
         access_handoff: false,
+        access_required: None,
+        access_bypass_paths: Vec::new(),
     }
 }
 

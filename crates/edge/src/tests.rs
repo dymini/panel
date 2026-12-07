@@ -24,10 +24,13 @@ fn document(port: u16) -> EdgeConfig {
             basic_auth_hash: None,
             gate: false,
             access_handoff: false,
+            access_required: None,
+            access_bypass_paths: vec![],
         }],
         certificates: vec![],
         gate: None,
         tunnel_hosts: vec![],
+        rate_limits: vec![],
     }
 }
 
@@ -112,14 +115,25 @@ async fn serve_test(legacy: bool) {
             .unwrap();
     });
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let sources =
-        CertificateSources::new(directory.path().into(), legacy_acme, None, provider.clone())
-            .unwrap();
+    let metrics = Arc::new(EdgeMetrics::new());
+    let sources = CertificateSources::new(
+        directory.path().into(),
+        legacy_acme,
+        None,
+        provider.clone(),
+        metrics.clone(),
+    )
+    .unwrap();
     let bytes = serde_json::to_vec(&config).unwrap();
     let snapshot = Snapshot::load(&bytes, &sources).unwrap();
     assert!(snapshot.missing_tls.is_empty());
     assert_eq!(snapshot.acme_hosts.contains_key("app.example.com"), legacy);
-    let proxy = Arc::new(Proxy::new(snapshot, AccessLogger::disabled()));
+    let proxy = Arc::new(Proxy::new(
+        snapshot,
+        AccessLogger::disabled(),
+        metrics,
+        false,
+    ));
     let cleartext = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let https = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let cleartext_address = cleartext.local_addr().unwrap();
@@ -315,9 +329,16 @@ async fn grpc_uses_h2_upstream_and_preserves_response_trailers() {
 
 fn test_proxy(config: EdgeConfig) -> Arc<Proxy> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let sources = CertificateSources::new(PathBuf::new(), None, None, provider).unwrap();
+    let metrics = Arc::new(EdgeMetrics::new());
+    let sources =
+        CertificateSources::new(PathBuf::new(), None, None, provider, metrics.clone()).unwrap();
     let snapshot = Snapshot::load(&serde_json::to_vec(&config).unwrap(), &sources).unwrap();
-    Arc::new(Proxy::new(snapshot, AccessLogger::disabled()))
+    Arc::new(Proxy::new(
+        snapshot,
+        AccessLogger::disabled(),
+        metrics,
+        true,
+    ))
 }
 
 #[tokio::test]
@@ -341,6 +362,8 @@ async fn check_upstreams_honors_explicit_required_list_and_skips_unreachable_rou
         basic_auth_hash: None,
         gate: false,
         access_handoff: false,
+        access_required: None,
+        access_bypass_paths: vec![],
     });
     let proxy = test_proxy(config);
     let snapshot = proxy.routes.load();
@@ -511,7 +534,8 @@ async fn basic_auth_caches_valid_credentials_and_rejects_wrong_ones() {
 #[tokio::test]
 async fn tls_tickets_persist_across_snapshot_reload() {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let sources = CertificateSources::new(PathBuf::new(), None, None, provider).unwrap();
+    let metrics = Arc::new(EdgeMetrics::new());
+    let sources = CertificateSources::new(PathBuf::new(), None, None, provider, metrics).unwrap();
     let cfg = serde_json::to_vec(&document(8080)).unwrap();
     let s1 = Snapshot::load(&cfg, &sources).unwrap();
     let s2 = Snapshot::load(&cfg, &sources).unwrap();
@@ -591,6 +615,108 @@ async fn sharded_pool_reuses_upstream_connections_across_requests() {
         accepts.load(Ordering::Relaxed)
     );
     conn_task.abort();
+    edge_task.abort();
+    backend_task.abort();
+}
+
+#[tokio::test]
+async fn in_process_rate_limit_and_access_bypass_avoid_gate_roundtrip() {
+    use dymini_panel_core::{EdgeGate, RateKey, RateRule};
+
+    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_port = backend.local_addr().unwrap().port();
+    let backend_task = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = backend.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .keep_alive(true)
+                    .serve_connection(
+                        TokioIo::new(stream),
+                        service_fn(|_req: hyper::Request<hyper::body::Incoming>| async move {
+                            Ok::<_, Infallible>(hyper::Response::new(Full::new(
+                                Bytes::from_static(b"ok"),
+                            )))
+                        }),
+                    )
+                    .await;
+            });
+        }
+    });
+
+    // Deliberately point gate at a closed port to prove neither rate-limited requests
+    // nor Access bypass paths touch the remote HTTP gate!
+    let dead_gate = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_gate_port = dead_gate.local_addr().unwrap().port();
+    drop(dead_gate);
+
+    let mut config = document(backend_port);
+    config.routes[0].gate = true;
+    config.routes[0].access_required = Some(true);
+    config.routes[0].access_bypass_paths = vec!["/public".into()];
+    config.gate = Some(EdgeGate {
+        secret: "ab".repeat(16),
+        panel_container: "localhost".into(),
+        panel_port: dead_gate_port,
+    });
+    config.rate_limits.push(RateRule {
+        id: "rule-1".into(),
+        host: "app.example.com".into(),
+        path_prefix: "/public".into(),
+        methods: vec!["GET".into()],
+        limit: 2,
+        window_secs: 60,
+        burst: 0,
+        key: RateKey::Ip,
+        header_name: String::new(),
+    });
+
+    let proxy = test_proxy(config);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (_drain, receiver) = watch::channel(false);
+    let edge_task = tokio::spawn(accept(
+        listener,
+        false,
+        proxy.clone(),
+        Arc::new(Semaphore::new(32)),
+        receiver,
+    ));
+
+    let client =
+        Client::builder(TokioExecutor::new()).build::<_, Empty<Bytes>>(HttpConnector::new());
+    let call = |path: &str| {
+        let client = client.clone();
+        let uri = format!("http://{address}{path}");
+        async move {
+            client
+                .request(
+                    hyper::Request::get(uri)
+                        .header("Host", "app.example.com")
+                        .body(Empty::new())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        }
+    };
+
+    assert_eq!(call("/public/asset.js").await.status(), 200);
+    assert_eq!(call("/public/style.css").await.status(), 200);
+    let blocked = call("/public/img.png").await;
+    assert_eq!(blocked.status(), 429);
+    assert_eq!(blocked.headers()["retry-after"], "60");
+    // Non-bypass path still enforces Access gate (502 against dead gate).
+    assert_eq!(call("/private").await.status(), 502);
+
+    let stats: serde_json::Value = serde_json::from_slice(&proxy.metrics.render_json(0)).unwrap();
+    assert_eq!(stats["requests"], 4);
+    assert_eq!(stats["http_2xx"], 2);
+    assert_eq!(stats["rate_limited"], 1);
+    assert_eq!(stats["http_5xx"], 1);
+
     edge_task.abort();
     backend_task.abort();
 }

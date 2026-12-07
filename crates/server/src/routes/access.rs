@@ -1717,9 +1717,11 @@ pub(crate) async fn apply_edge_gate(
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     let mut header_map = HashMap::new();
-    for (name, value) in headers.iter() {
-        if let Ok(text) = value.to_str() {
-            header_map.insert(name.as_str().to_ascii_lowercase(), text.to_owned());
+    if state.edge.has_header_rules() {
+        for (name, value) in headers.iter() {
+            if let Ok(text) = value.to_str() {
+                header_map.insert(name.as_str().to_ascii_lowercase(), text.to_owned());
+            }
         }
     }
     let decision = match state
@@ -1738,18 +1740,9 @@ pub(crate) async fn apply_edge_gate(
             .as_deref()
             .and_then(|id| Uuid::parse_str(id).ok())
         {
-            let _ = sqlx::query!(
-                r#"
-                INSERT INTO rate_limit_blocks (rule_id, host, path, ip)
-                VALUES ($1, $2, $3, $4)
-                "#,
-                id,
-                host,
-                path,
-                ip,
-            )
-            .execute(&state.pool)
-            .await;
+            state
+                .edge
+                .record_block(id, host.clone(), path.to_owned(), ip.clone());
         }
         let mut response = StatusCode::TOO_MANY_REQUESTS.into_response();
         response.headers_mut().insert(
@@ -1832,12 +1825,17 @@ pub(crate) async fn apply_edge_gate(
 }
 
 pub(crate) async fn gate_secret(state: &AppState) -> Result<String, ApiError> {
+    if let Some(cached) = state.edge.cached_gate_secret() {
+        return Ok(cached);
+    }
     let current = sqlx::query!(r#"SELECT gate_secret_enc FROM access_settings WHERE id = TRUE"#)
         .fetch_one(&state.pool)
         .await
         .map_err(ApiError::database)?;
     if let Some(bytes) = current.gate_secret_enc {
-        return decrypt_string(state, &bytes);
+        let secret = decrypt_string(state, &bytes)?;
+        state.edge.store_gate_secret(secret.clone());
+        return Ok(secret);
     }
     let secret = hex::encode(dymini_panel_core::random_bytes::<32>());
     let encrypted = encrypt(state, secret.as_bytes())?;
@@ -1852,7 +1850,9 @@ pub(crate) async fn gate_secret(state: &AppState) -> Result<String, ApiError> {
         .fetch_one(&state.pool)
         .await
         .map_err(ApiError::database)?;
-    decrypt_string(state, stored.gate_secret_enc.as_deref().unwrap_or_default())
+    let secret = decrypt_string(state, stored.gate_secret_enc.as_deref().unwrap_or_default())?;
+    state.edge.store_gate_secret(secret.clone());
+    Ok(secret)
 }
 
 pub(crate) async fn service_token(

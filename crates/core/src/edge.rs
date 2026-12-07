@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::traefik::{validate_cert_path, validate_gate, validate_route};
-use crate::{validate_host, EdgeGate, Error, ProxyRoute, TlsMaterial};
+use crate::{
+    validate_host, validate_rate_rule, EdgeGate, Error, ProxyRoute, RateRule, TlsMaterial,
+};
 
 pub const EDGE_CONTAINER: &str = "dymini-edge";
 pub const EDGE_ROUTES_FILE: &str = "edge/routes.json";
@@ -17,6 +19,9 @@ pub struct EdgeConfig {
     pub certificates: Vec<TlsMaterial>,
     pub gate: Option<EdgeGate>,
     pub tunnel_hosts: Vec<String>,
+    /// Rate-limit rules evaluated directly in-process by Dymini Edge.
+    #[serde(default)]
+    pub rate_limits: Vec<RateRule>,
 }
 
 impl EdgeConfig {
@@ -45,6 +50,9 @@ impl EdgeConfig {
         }
         for host in &self.tunnel_hosts {
             validate_host(host)?;
+        }
+        for rule in &self.rate_limits {
+            validate_rate_rule(rule)?;
         }
         Ok(())
     }

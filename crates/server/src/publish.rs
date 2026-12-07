@@ -100,7 +100,7 @@ pub(crate) async fn publish_server_routes(
         return Ok(false);
     };
     let secret = crate::routes::access::gate_secret(state).await?;
-    let (routes, note, sites, gate) = render_for_server(
+    let (routes, note, sites, gate, rate_limits) = render_for_server(
         &state.pool,
         server_id,
         state.config.bind.port(),
@@ -156,6 +156,7 @@ pub(crate) async fn publish_server_routes(
         certificates: materials,
         gate,
         tunnel_hosts,
+        rate_limits,
     };
     let bytes = serde_json::to_vec(&edge_config).map_err(|_| {
         ApiError::new(
@@ -249,6 +250,7 @@ async fn render_for_server(
         String,
         Vec<crate::cache::SiteSource>,
         Option<EdgeGate>,
+        Vec<dymini_panel_core::RateRule>,
     ),
     ApiError,
 > {
@@ -316,6 +318,65 @@ async fn render_for_server(
             .fetch_one(pool)
             .await
             .map_err(ApiError::database)?;
+    let bypass_rows: Vec<(String, Vec<String>)> = sqlx::query_as(
+        "SELECT d.host, p.bypass_paths FROM access_policies p \
+         JOIN domains d ON d.service_id = p.service_id \
+         JOIN services s ON s.id = d.service_id \
+         WHERE s.server_id = $1 AND p.enabled",
+    )
+    .bind(server_id)
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::database)?;
+    let mut bypass_by_host: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for (host, paths) in bypass_rows {
+        let entry = bypass_by_host.entry(host.to_ascii_lowercase()).or_default();
+        for p in paths {
+            if !entry.contains(&p) {
+                entry.push(p);
+            }
+        }
+    }
+    let rate_rows: Vec<(
+        Uuid,
+        Option<String>,
+        String,
+        Vec<String>,
+        i32,
+        i32,
+        i32,
+        String,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT id, host, path_prefix, methods, limit_count, window_secs, burst, key_kind, header_name \
+         FROM rate_limit_rules WHERE enabled ORDER BY created_at",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::database)?;
+    let rate_limits: Vec<dymini_panel_core::RateRule> = rate_rows
+        .into_iter()
+        .map(
+            |(id, host, path_prefix, methods, limit, window_secs, burst, key_kind, header_name)| {
+                dymini_panel_core::RateRule {
+                    id: id.to_string(),
+                    host: host.unwrap_or_default(),
+                    path_prefix,
+                    methods,
+                    limit: u32::try_from(limit).unwrap_or(1),
+                    window_secs: u32::try_from(window_secs).unwrap_or(60),
+                    burst: u32::try_from(burst).unwrap_or(0),
+                    key: if key_kind == "header" {
+                        dymini_panel_core::RateKey::Header
+                    } else {
+                        dymini_panel_core::RateKey::Ip
+                    },
+                    header_name: header_name.unwrap_or_default(),
+                }
+            },
+        )
+        .collect();
     let mut routes = Vec::new();
     let mut sites = Vec::new();
     for row in rows {
@@ -329,6 +390,12 @@ async fn render_for_server(
                 .any(|item| item.eq_ignore_ascii_case(&route.host));
         route.access_handoff = access && !portal;
         route.gate = (access || limited) && !portal;
+        route.access_required = Some(access && !portal);
+        if access && !portal {
+            if let Some(paths) = bypass_by_host.get(&route.host.to_ascii_lowercase()) {
+                route.access_bypass_paths = paths.clone();
+            }
+        }
         if let Some(policy_id) = cache {
             sites.push(crate::cache::SiteSource {
                 host: route.host.clone(),
@@ -374,11 +441,15 @@ async fn render_for_server(
                 basic_auth_hash: None,
                 gate: false,
                 access_handoff: false,
+                access_required: Some(false),
+                access_bypass_paths: Vec::new(),
             });
             for route in &mut routes {
                 if route.host == host {
                     route.gate = false;
                     route.access_handoff = false;
+                    route.access_required = Some(false);
+                    route.access_bypass_paths.clear();
                 }
             }
         }
@@ -397,6 +468,8 @@ async fn render_for_server(
                 basic_auth_hash: None,
                 gate: false,
                 access_handoff: false,
+                access_required: Some(false),
+                access_bypass_paths: Vec::new(),
             });
         }
     }
@@ -408,7 +481,7 @@ async fn render_for_server(
             panel_container: panel_container.to_owned(),
             panel_port,
         });
-    Ok((routes, note, sites, gate))
+    Ok((routes, note, sites, gate, rate_limits))
 }
 
 fn route_from_row(row: RouteRow) -> Result<ProxyRoute, ApiError> {
@@ -431,6 +504,8 @@ fn route_from_row(row: RouteRow) -> Result<ProxyRoute, ApiError> {
         basic_auth_hash: row.basic_auth_hash,
         gate: false,
         access_handoff: false,
+        access_required: None,
+        access_bypass_paths: Vec::new(),
     })
 }
 

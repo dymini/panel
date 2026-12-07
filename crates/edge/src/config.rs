@@ -21,6 +21,8 @@ use x509_parser::extensions::GeneralName;
 use x509_parser::prelude::parse_x509_certificate;
 
 use crate::dns::UpstreamTarget;
+use crate::metrics::{EdgeMetrics, HostMetrics};
+use crate::ratelimit::CompiledRule;
 
 #[derive(Clone)]
 pub struct GateTarget {
@@ -32,6 +34,7 @@ pub struct Snapshot {
     pub hosts: FxHashMap<Arc<str>, HostRoutes>,
     pub tls: Arc<ServerConfig>,
     pub gate: Option<GateTarget>,
+    pub rate_limits: Arc<[CompiledRule]>,
     pub acme_hosts: FxHashMap<String, Option<i64>>,
     pub missing_tls: Vec<String>,
 }
@@ -39,6 +42,7 @@ pub struct Snapshot {
 pub struct HostRoutes {
     pub host_name: Arc<str>,
     pub host_header: HeaderValue,
+    pub metrics: Arc<HostMetrics>,
     pub paths: Vec<Route>,
     pub handoff: Option<Route>,
     pub https_routes: Vec<Route>,
@@ -47,10 +51,11 @@ pub struct HostRoutes {
 }
 
 impl HostRoutes {
-    fn new(host_name: Arc<str>, host_header: HeaderValue) -> Self {
+    fn new(host_name: Arc<str>, host_header: HeaderValue, metrics: Arc<HostMetrics>) -> Self {
         Self {
             host_name,
             host_header,
+            metrics,
             paths: Vec::new(),
             handoff: None,
             https_routes: Vec::new(),
@@ -67,7 +72,12 @@ pub struct Route {
     pub target: UpstreamTarget,
     pub tls: TlsMode,
     pub redirect: bool,
-    pub gate: bool,
+    /// Whether this route participates in in-process rate limiting (false for panel/portal).
+    pub apply_rate_limits: bool,
+    /// Whether Dymini Panel Access HTTP forward-auth is required for this route.
+    pub access_gate: bool,
+    /// Pre-validated Access bypass path prefixes for zero-hop short-circuiting.
+    pub access_bypass_paths: Arc<[String]>,
     pub basic_auth: Option<(Arc<str>, Arc<str>)>,
 }
 
@@ -82,6 +92,8 @@ pub struct CertificateSources {
     pub ticketer: Arc<dyn ProducesTickets>,
     /// Preserved across snapshot reloads for stateful TLS session resumption.
     pub session_storage: Arc<dyn StoresServerSessions>,
+    /// Shared lock-free metrics registry so per-host counters survive reloads.
+    pub metrics: Arc<EdgeMetrics>,
 }
 
 impl CertificateSources {
@@ -90,6 +102,7 @@ impl CertificateSources {
         legacy_acme: Option<PathBuf>,
         edge_acme: Option<PathBuf>,
         provider: Arc<CryptoProvider>,
+        metrics: Arc<EdgeMetrics>,
     ) -> Result<Self> {
         let tunnel_cert = tunnel_certificate(&provider)?;
         let ticketer = rustls::crypto::aws_lc_rs::Ticketer::new()
@@ -103,6 +116,7 @@ impl CertificateSources {
             tunnel_cert,
             ticketer,
             session_storage,
+            metrics,
         })
     }
 }
@@ -114,12 +128,20 @@ impl Snapshot {
             serde_json::from_slice(bytes).context("parse edge configuration")?;
         config.validate()?;
         let tunnel_hosts: HashSet<_> = config.tunnel_hosts.iter().map(String::as_str).collect();
+        let empty_bypass: Arc<[String]> = Arc::from([]);
+        let rate_limits: Arc<[CompiledRule]> = config
+            .rate_limits
+            .iter()
+            .map(CompiledRule::compile)
+            .collect::<Vec<_>>()
+            .into();
         let mut hosts: FxHashMap<Arc<str>, HostRoutes> = FxHashMap::default();
         for route in config.routes {
             let lower: Arc<str> = Arc::from(route.host.to_ascii_lowercase());
             let host = hosts.entry(lower.clone()).or_insert_with(|| {
                 let header = HeaderValue::from_str(&lower).expect("validated host header");
-                HostRoutes::new(lower, header)
+                let host_metrics = sources.metrics.host_handle(&lower);
+                HostRoutes::new(lower, header, host_metrics)
             });
             host.tunnel = tunnel_hosts.contains(route.host.as_str());
             if route.access_handoff && host.handoff.is_none() {
@@ -131,18 +153,28 @@ impl Snapshot {
                     target,
                     tls: route.tls,
                     redirect: route.https_redirect,
-                    gate: false,
+                    apply_rate_limits: false,
+                    access_gate: false,
+                    access_bypass_paths: empty_bypass.clone(),
                     basic_auth: None,
                 });
             }
             let target = UpstreamTarget::new(&route.container, route.port)?;
+            let access_gate = route.access_required.unwrap_or(route.gate);
+            let bypass: Arc<[String]> = if route.access_bypass_paths.is_empty() {
+                empty_bypass.clone()
+            } else {
+                route.access_bypass_paths.into()
+            };
             host.paths.push(Route {
                 prefix: route.path_prefix.into_boxed_str(),
                 upstream: target.authority_string().parse()?,
                 target,
                 tls: route.tls,
                 redirect: route.https_redirect,
-                gate: route.gate,
+                apply_rate_limits: route.gate,
+                access_gate,
+                access_bypass_paths: bypass,
                 basic_auth: route
                     .basic_auth_user
                     .zip(route.basic_auth_hash)
@@ -234,6 +266,7 @@ impl Snapshot {
             hosts,
             tls: Arc::new(tls),
             gate,
+            rate_limits,
             acme_hosts,
             missing_tls,
         })

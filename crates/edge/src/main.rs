@@ -3,9 +3,11 @@ mod acme;
 mod body;
 mod config;
 mod dns;
+mod metrics;
 mod net;
 mod pool;
 mod proxy;
+mod ratelimit;
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -26,6 +28,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::access_log::{AccessLogMode, AccessLogger};
 use crate::config::{CertificateSources, Snapshot};
+use crate::metrics::EdgeMetrics;
 use crate::proxy::{Peer, Proxy};
 
 #[global_allocator]
@@ -71,6 +74,9 @@ struct Options {
     /// Defaults to `all` when `RUST_LOG` enables `edge_access=info`, else `off`.
     #[arg(long)]
     access_log: Option<String>,
+    /// Optional internal HTTP listener serving Prometheus `/metrics` and JSON `/stats`.
+    #[arg(long)]
+    metrics_listen: Option<SocketAddr>,
 }
 
 #[tokio::main]
@@ -105,11 +111,13 @@ async fn main() -> Result<()> {
 
     let config = options.config.expect("required Edge config");
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let metrics = Arc::new(EdgeMetrics::new());
     let sources = CertificateSources::new(
         options.certificate_dir,
         options.legacy_acme,
         options.acme_state_dir.clone(),
         provider,
+        metrics.clone(),
     )?;
     let bytes = tokio::fs::read(&config)
         .await
@@ -140,7 +148,12 @@ async fn main() -> Result<()> {
         net::bind_listeners(options.http, acceptors).context("bind cleartext listeners")?;
     let https_listeners =
         net::bind_listeners(options.https, acceptors).context("bind TLS listeners")?;
-    let proxy = Arc::new(Proxy::new(snapshot, AccessLogger::new(access_mode)));
+    let proxy = Arc::new(Proxy::new(
+        snapshot,
+        AccessLogger::new(access_mode),
+        metrics.clone(),
+        options.metrics_listen.is_some(),
+    ));
     let (certificate_changed, certificate_revision) = watch::channel(());
     let acme = options.acme_state_dir.map(|directory| {
         tokio::spawn(acme::maintain(
@@ -158,6 +171,17 @@ async fn main() -> Result<()> {
         certificate_revision,
     ));
     let (drain, receiver) = watch::channel(false);
+    let metrics_task = options.metrics_listen.map(|addr| {
+        let proxy_ref = proxy.clone();
+        let dropped_fn: Arc<dyn Fn() -> u64 + Send + Sync> =
+            Arc::new(move || proxy_ref.access_log.dropped());
+        tokio::spawn(metrics::serve_metrics(
+            addr,
+            metrics.clone(),
+            dropped_fn,
+            receiver.clone(),
+        ))
+    });
     let slots = Arc::new(Semaphore::new(16_384));
     let mut listener_tasks = tokio::task::JoinSet::new();
     for listener in http_listeners {
@@ -194,6 +218,9 @@ async fn main() -> Result<()> {
     reload.abort();
     if let Some(acme) = acme {
         acme.abort();
+    }
+    if let Some(metrics_task) = metrics_task {
+        metrics_task.abort();
     }
     let _ = drain.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(15), async {
@@ -387,6 +414,19 @@ async fn accept(
                 let drain = drain.clone();
                 let ip = address.ip().to_canonical();
                 tracker.spawn(async move {
+                    proxy
+                        .metrics
+                        .active_connections
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    struct ConnGuard(Arc<EdgeMetrics>);
+                    impl Drop for ConnGuard {
+                        fn drop(&mut self) {
+                            self.0
+                                .active_connections
+                                .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    let _conn_guard = ConnGuard(proxy.metrics.clone());
                     net::configure_tcp_stream(&stream);
                     if tls {
                         serve_tls(stream, ip, permit, proxy, drain).await;

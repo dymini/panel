@@ -37,6 +37,14 @@ pub struct ProxyRoute {
     pub gate: bool,
     /// Also publish `/_dymini_panel` on this host so Access can set a cookie.
     pub access_handoff: bool,
+    /// Explicitly distinguishes Dymini Panel Access enforcement from rate-limit-only
+    /// gating so Dymini Edge can evaluate rate limits in-process without an HTTP gate hop.
+    /// `None` preserves legacy behavior (falling back to `gate`).
+    #[serde(default)]
+    pub access_required: Option<bool>,
+    /// Access bypass path prefixes for in-process short-circuiting in Dymini Edge.
+    #[serde(default)]
+    pub access_bypass_paths: Vec<String>,
 }
 
 /// How Traefik reaches the panel for the shared gate.
@@ -381,6 +389,9 @@ pub(crate) fn validate_route(route: &ProxyRoute) -> Result<(), Error> {
             return Err(Error::Validation("invalid basic auth hash".into()));
         }
     }
+    for prefix in &route.access_bypass_paths {
+        crate::validate_access_path(prefix)?;
+    }
     Ok(())
 }
 
@@ -416,6 +427,8 @@ mod tests {
             basic_auth_hash: None,
             gate: false,
             access_handoff: false,
+            access_required: None,
+            access_bypass_paths: Vec::new(),
         }
     }
 

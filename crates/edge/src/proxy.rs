@@ -1,11 +1,12 @@
 use std::net::IpAddr;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use base64::Engine;
 use bytes::Bytes;
-use dymini_panel_core::TlsMode;
+use dymini_panel_core::{access_path_bypasses, TlsMode};
 use dymini_panel_edge::auth_cache::BasicAuthCache;
 use dymini_panel_edge::http::{
     is_websocket, normalize_path, origin_uri, parse_host_into, remove_hop_headers, routing_path,
@@ -22,7 +23,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::access_log::{AccessLogger, AccessRecord};
 use crate::body::{bytes_response, empty_response, redirect_response, EdgeBody};
 use crate::config::{GateTarget, Route, Snapshot};
+use crate::metrics::{EdgeMetrics, HostMetrics};
 use crate::pool::UpstreamPool;
+use crate::ratelimit::RateLimiter;
 
 const WS_RELAY_BUF_BYTES: usize = 32 * 1024;
 
@@ -30,7 +33,10 @@ pub struct Proxy {
     pub routes: ArcSwap<Snapshot>,
     pub challenge: ArcSwapOption<crate::acme::Challenge>,
     pub access_log: AccessLogger,
+    pub metrics: Arc<EdgeMetrics>,
+    pub metrics_enabled: bool,
     pool: Arc<UpstreamPool>,
+    rate_limiter: RateLimiter,
     auth_slots: Arc<Semaphore>,
     auth_cache: BasicAuthCache,
 }
@@ -74,12 +80,20 @@ impl Peer {
 }
 
 impl Proxy {
-    pub fn new(snapshot: Snapshot, access_log: AccessLogger) -> Self {
+    pub fn new(
+        snapshot: Snapshot,
+        access_log: AccessLogger,
+        metrics: Arc<EdgeMetrics>,
+        metrics_enabled: bool,
+    ) -> Self {
         Self {
             routes: ArcSwap::from_pointee(snapshot),
             challenge: ArcSwapOption::empty(),
             access_log,
+            metrics,
+            metrics_enabled,
             pool: Arc::new(UpstreamPool::new()),
+            rate_limiter: RateLimiter::new(),
             auth_slots: Arc::new(Semaphore::new(
                 std::thread::available_parallelism().map_or(1, |cpus| cpus.get().clamp(1, 8)),
             )),
@@ -89,7 +103,8 @@ impl Proxy {
 
     pub async fn serve(&self, request: Request<Incoming>, peer: &Peer) -> Response<EdgeBody> {
         let logging = self.access_log.is_enabled();
-        let started = logging.then(Instant::now);
+        let timing = logging || self.metrics_enabled;
+        let started = timing.then(Instant::now);
         if request.method() == Method::CONNECT {
             return empty_response(StatusCode::METHOD_NOT_ALLOWED);
         }
@@ -127,19 +142,26 @@ impl Proxy {
             )
         });
 
-        let (response, host_arc) = self.dispatch(request, peer, host).await;
+        let (response, host_arc, host_metrics) = self.dispatch(request, peer, host).await;
 
-        if let (Some(started), Some((method, path))) = (started, log_meta) {
+        if let Some(started) = started {
             let status = response.status().as_u16();
-            if self.access_log.should_log(status) {
-                self.access_log.record(AccessRecord {
-                    host: host_arc.unwrap_or_else(|| Arc::from(host)),
-                    path,
-                    method,
-                    client_ip: peer.address,
-                    status,
-                    duration_ns: started.elapsed().as_nanos() as u64,
-                });
+            let duration_ns = started.elapsed().as_nanos() as u64;
+            if self.metrics_enabled {
+                self.metrics
+                    .record_request(host_metrics.as_deref(), status, duration_ns);
+            }
+            if let Some((method, path)) = log_meta {
+                if self.access_log.should_log(status) {
+                    self.access_log.record(AccessRecord {
+                        host: host_arc.unwrap_or_else(|| Arc::from(host)),
+                        path,
+                        method,
+                        client_ip: peer.address,
+                        status,
+                        duration_ns,
+                    });
+                }
             }
         }
         response
@@ -150,19 +172,23 @@ impl Proxy {
         request: Request<Incoming>,
         peer: &Peer,
         host: &str,
-    ) -> (Response<EdgeBody>, Option<Arc<str>>) {
+    ) -> (
+        Response<EdgeBody>,
+        Option<Arc<str>>,
+        Option<Arc<HostMetrics>>,
+    ) {
         let Ok(path) = normalize_path(request.uri().path()) else {
-            return (empty_response(StatusCode::BAD_REQUEST), None);
+            return (empty_response(StatusCode::BAD_REQUEST), None, None);
         };
         let Some(matched_path) = routing_path(&path) else {
-            return (empty_response(StatusCode::BAD_REQUEST), None);
+            return (empty_response(StatusCode::BAD_REQUEST), None, None);
         };
 
         let https = peer.server_name.is_some();
         let matched = {
             let snapshot = self.routes.load();
             let Some(routes) = snapshot.hosts.get(host) else {
-                return (empty_response(StatusCode::NOT_FOUND), None);
+                return (empty_response(StatusCode::NOT_FOUND), None, None);
             };
             let list = if https {
                 &routes.https_routes
@@ -176,28 +202,71 @@ impl Proxy {
                 return (
                     empty_response(StatusCode::NOT_FOUND),
                     Some(routes.host_name.clone()),
+                    Some(routes.metrics.clone()),
                 );
             };
-            let gate = route
-                .gate
+
+            // Fast-path in-process GCRA rate limiting (~40ns, zero network hop, bounded RAM).
+            if route.apply_rate_limits && !snapshot.rate_limits.is_empty() {
+                if let Err(retry_after) = self.rate_limiter.check(
+                    &snapshot.rate_limits,
+                    host,
+                    &matched_path,
+                    request.method(),
+                    peer.address,
+                    request.headers(),
+                ) {
+                    self.metrics.rate_limited.fetch_add(1, Ordering::Relaxed);
+                    let mut resp = empty_response(StatusCode::TOO_MANY_REQUESTS);
+                    let mut buf = itoa::Buffer::new();
+                    if let Ok(val) = HeaderValue::from_str(buf.format(retry_after)) {
+                        resp.headers_mut().insert(header::RETRY_AFTER, val);
+                    }
+                    return (
+                        resp,
+                        Some(routes.host_name.clone()),
+                        Some(routes.metrics.clone()),
+                    );
+                }
+            }
+
+            // Short-circuit Access bypass paths in-process without an HTTP gate hop.
+            let bypass = !route.access_bypass_paths.is_empty()
+                && access_path_bypasses(&path, &route.access_bypass_paths)
+                && (path.as_ref() == matched_path.as_ref()
+                    || access_path_bypasses(&matched_path, &route.access_bypass_paths));
+            let gate = (route.access_gate && !bypass)
                 .then(|| snapshot.gate.as_ref().expect("validated gate").clone());
             (
                 routes.host_name.clone(),
                 routes.host_header.clone(),
+                routes.metrics.clone(),
                 route.clone(),
                 gate,
             )
         };
-        let (host_name, host_header, route, gate) = matched;
+        let (host_name, host_header, host_metrics, route, gate) = matched;
 
         if !https && route.tls != TlsMode::None {
             let Some(pq) = request.uri().path_and_query() else {
-                return (empty_response(StatusCode::BAD_REQUEST), Some(host_name));
+                return (
+                    empty_response(StatusCode::BAD_REQUEST),
+                    Some(host_name),
+                    Some(host_metrics),
+                );
             };
             let Ok(location) = HeaderValue::from_str(&format!("https://{host}{pq}")) else {
-                return (empty_response(StatusCode::BAD_REQUEST), Some(host_name));
+                return (
+                    empty_response(StatusCode::BAD_REQUEST),
+                    Some(host_name),
+                    Some(host_metrics),
+                );
             };
-            return (redirect_response(location), Some(host_name));
+            return (
+                redirect_response(location),
+                Some(host_name),
+                Some(host_metrics),
+            );
         }
 
         let grpc = request
@@ -207,15 +276,22 @@ impl Proxy {
             .and_then(|value| value.strip_prefix("application/grpc"))
             .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(['+', ';']));
 
-        // Zero-allocation origin-form URI for HTTP/1.1 upstreams; full URI only for HTTP/2 (gRPC).
         let uri = if grpc {
             let Ok(uri) = upstream_uri(&route.upstream, request.uri(), &path) else {
-                return (empty_response(StatusCode::BAD_REQUEST), Some(host_name));
+                return (
+                    empty_response(StatusCode::BAD_REQUEST),
+                    Some(host_name),
+                    Some(host_metrics),
+                );
             };
             uri
         } else {
             let Ok(uri) = origin_uri(request.uri(), &path) else {
-                return (empty_response(StatusCode::BAD_REQUEST), Some(host_name));
+                return (
+                    empty_response(StatusCode::BAD_REQUEST),
+                    Some(host_name),
+                    Some(host_metrics),
+                );
             };
             uri
         };
@@ -231,7 +307,7 @@ impl Proxy {
                 &host_header,
             )
             .await;
-        (response, Some(host_name))
+        (response, Some(host_name), Some(host_metrics))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -249,9 +325,17 @@ impl Proxy {
         clean_request_headers(request.headers_mut(), host_header, peer);
         if let Some(gate) = gate {
             let decision = self
-                .authorize(gate, request.headers(), request.method(), &uri)
+                .authorize(
+                    gate,
+                    request.headers(),
+                    request.method(),
+                    &uri,
+                    host_header,
+                    peer,
+                )
                 .await;
             if !decision.status().is_success() {
+                self.metrics.gate_denied.fetch_add(1, Ordering::Relaxed);
                 return decision;
             }
             for name in &IDENTITY_HEADER_NAMES {
@@ -321,20 +405,24 @@ impl Proxy {
         response
     }
 
+    /// Forward only the minimal headers inspected by the panel Access gate
+    /// instead of cloning the visitor's entire `HeaderMap`.
     async fn authorize(
         &self,
         gate: &GateTarget,
         request_headers: &HeaderMap,
         method: &Method,
         upstream: &Uri,
+        host_header: &HeaderValue,
+        peer: &Peer,
     ) -> Response<EdgeBody> {
         let mut call = Request::new(EdgeBody::empty());
         *call.uri_mut() = gate.uri.clone();
         let headers = call.headers_mut();
-        *headers = request_headers.clone();
         headers.insert(header::HOST, gate.upstream.host_header.clone());
-        headers.remove(header::CONTENT_LENGTH);
-        headers.remove(header::EXPECT);
+        headers.insert(HEADER_X_FORWARDED_HOST, host_header.clone());
+        headers.insert(HEADER_X_FORWARDED_FOR, peer.ip_header.clone());
+        headers.insert(HEADER_X_FORWARDED_PROTO, peer.proto_header.clone());
         headers.insert(
             HEADER_X_FORWARDED_URI,
             HeaderValue::from_str(upstream.path_and_query().expect("origin URI").as_str())
@@ -344,6 +432,12 @@ impl Proxy {
             HEADER_X_FORWARDED_METHOD,
             HeaderValue::from_str(method.as_str()).expect("valid method"),
         );
+        for cookie in request_headers.get_all(header::COOKIE) {
+            headers.append(header::COOKIE, cookie.clone());
+        }
+        if let Some(auth) = request_headers.get(header::AUTHORIZATION) {
+            headers.insert(header::AUTHORIZATION, auth.clone());
+        }
         match tokio::time::timeout(
             Duration::from_secs(10),
             self.pool.send_http1(&gate.upstream, call, false),
