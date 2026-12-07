@@ -1,7 +1,9 @@
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 
+use bytes::Bytes;
 use dymini_panel_core::{EdgeConfig, ProxyRoute, TlsMode};
+use http_body_util::{BodyExt, Empty, Full};
 use hyper_util::client::legacy::{connect::HttpConnector, Client};
 use rustls::pki_types::ServerName;
 use tokio_rustls::TlsConnector;
@@ -110,22 +112,14 @@ async fn serve_test(legacy: bool) {
             .unwrap();
     });
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let tunnel_cert = config::tunnel_certificate(&provider).unwrap();
+    let sources =
+        CertificateSources::new(directory.path().into(), legacy_acme, None, provider.clone())
+            .unwrap();
     let bytes = serde_json::to_vec(&config).unwrap();
-    let snapshot = Snapshot::load(
-        &bytes,
-        &CertificateSources {
-            custom_dir: directory.path().into(),
-            legacy_acme,
-            edge_acme: None,
-            provider: provider.clone(),
-            tunnel_cert,
-        },
-    )
-    .unwrap();
+    let snapshot = Snapshot::load(&bytes, &sources).unwrap();
     assert!(snapshot.missing_tls.is_empty());
     assert_eq!(snapshot.acme_hosts.contains_key("app.example.com"), legacy);
-    let proxy = Arc::new(Proxy::new(snapshot));
+    let proxy = Arc::new(Proxy::new(snapshot, AccessLogger::disabled()));
     let cleartext = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let https = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let cleartext_address = cleartext.local_addr().unwrap();
@@ -142,12 +136,12 @@ async fn serve_test(legacy: bool) {
     let tls_task = tokio::spawn(accept(https, true, proxy, slots, receiver));
 
     let client =
-        Client::builder(TokioExecutor::new()).build::<_, axum::body::Body>(HttpConnector::new());
+        Client::builder(TokioExecutor::new()).build::<_, Empty<Bytes>>(HttpConnector::new());
     let redirect = client
         .request(
             hyper::Request::get(format!("http://{cleartext_address}/some/path?q=1"))
                 .header("Host", "app.example.com")
-                .body(axum::body::Body::empty())
+                .body(Empty::new())
                 .unwrap(),
         )
         .await
@@ -184,16 +178,14 @@ async fn serve_test(legacy: bool) {
                 .header("x-forwarded-for", "192.0.2.10")
                 .header("cf-connecting-ip", "192.0.2.10")
                 .header("x-dymini-panel-access-email", "spoofed@example.com")
-                .body(axum::body::Body::from(vec![b'a'; 512 * 1024]))
+                .body(Full::new(Bytes::from(vec![b'a'; 512 * 1024])))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
-    let bytes = axum::body::to_bytes(axum::body::Body::new(response.into_body()), 1024 * 1024)
-        .await
-        .unwrap();
-    assert_eq!(bytes, vec![b'a'; 512 * 1024]);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(bytes.as_ref(), vec![b'a'; 512 * 1024].as_slice());
     drop(client);
     drain.send(true).unwrap();
     http_task.await.unwrap().unwrap();
@@ -307,7 +299,7 @@ async fn grpc_uses_h2_upstream_and_preserves_response_trailers() {
         .send_request(
             hyper::Request::post("http://app.example.com/service/call")
                 .header("content-type", "application/grpc")
-                .body(axum::body::Body::empty())
+                .body(Empty::<Bytes>::new())
                 .unwrap(),
         )
         .await
@@ -323,16 +315,9 @@ async fn grpc_uses_h2_upstream_and_preserves_response_trailers() {
 
 fn test_proxy(config: EdgeConfig) -> Arc<Proxy> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let tunnel_cert = config::tunnel_certificate(&provider).unwrap();
-    let sources = CertificateSources {
-        custom_dir: PathBuf::new(),
-        legacy_acme: None,
-        edge_acme: None,
-        provider,
-        tunnel_cert,
-    };
+    let sources = CertificateSources::new(PathBuf::new(), None, None, provider).unwrap();
     let snapshot = Snapshot::load(&serde_json::to_vec(&config).unwrap(), &sources).unwrap();
-    Arc::new(Proxy::new(snapshot))
+    Arc::new(Proxy::new(snapshot, AccessLogger::disabled()))
 }
 
 #[tokio::test]
@@ -371,4 +356,169 @@ async fn check_upstreams_honors_explicit_required_list_and_skips_unreachable_rou
             .await
             .is_err()
     );
+}
+
+#[test]
+fn zero_alloc_host_parser_matches_validation_rules() {
+    use dymini_panel_edge::http::parse_host_into;
+    let mut buf = [0u8; 253];
+    assert_eq!(
+        parse_host_into("APP.Example.COM:443", &mut buf),
+        Some("app.example.com")
+    );
+    assert_eq!(
+        parse_host_into("sub.example.com.", &mut buf),
+        Some("sub.example.com")
+    );
+    assert_eq!(parse_host_into("localhost", &mut buf), None);
+    assert_eq!(parse_host_into("-bad.example.com", &mut buf), None);
+    assert_eq!(parse_host_into("bad-.example.com", &mut buf), None);
+    assert_eq!(parse_host_into("user@app.example.com", &mut buf), None);
+    assert_eq!(parse_host_into("app.example.com:99999", &mut buf), None);
+    assert_eq!(parse_host_into("*.example.com", &mut buf), None);
+}
+
+#[test]
+fn remove_hop_headers_fast_path_and_custom_connection_tokens() {
+    use dymini_panel_edge::http::remove_hop_headers;
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::CONNECTION,
+        "keep-alive, x-custom-hop".parse().unwrap(),
+    );
+    headers.insert("x-custom-hop", "drop-me".parse().unwrap());
+    headers.insert("x-keep", "stay".parse().unwrap());
+    headers.insert("keep-alive", "timeout=5".parse().unwrap());
+    remove_hop_headers(&mut headers);
+    assert!(!headers.contains_key(http::header::CONNECTION));
+    assert!(!headers.contains_key("x-custom-hop"));
+    assert!(!headers.contains_key("keep-alive"));
+    assert_eq!(headers["x-keep"], "stay");
+}
+
+#[tokio::test]
+async fn basic_auth_caches_valid_credentials_and_rejects_wrong_ones() {
+    use base64::Engine;
+    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = document(backend.local_addr().unwrap().port());
+    config.routes[0].basic_auth_user = Some("owner".into());
+    config.routes[0].basic_auth_hash = Some(bcrypt::hash("correct-pass", 4).unwrap());
+
+    let backend_task = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = backend.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .keep_alive(true)
+                    .serve_connection(
+                        TokioIo::new(stream),
+                        service_fn(|_req: hyper::Request<hyper::body::Incoming>| async move {
+                            Ok::<_, Infallible>(hyper::Response::new(Full::new(
+                                Bytes::from_static(b"ok"),
+                            )))
+                        }),
+                    )
+                    .await;
+            });
+        }
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (_drain, receiver) = watch::channel(false);
+    let edge_task = tokio::spawn(accept(
+        listener,
+        false,
+        test_proxy(config),
+        Arc::new(Semaphore::new(64)),
+        receiver,
+    ));
+
+    let client =
+        Client::builder(TokioExecutor::new()).build::<_, Empty<Bytes>>(HttpConnector::new());
+    let good_auth = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode("owner:correct-pass")
+    );
+    let bad_auth = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode("owner:wrong-pass")
+    );
+
+    let unauth = client
+        .request(
+            hyper::Request::get(format!("http://{address}/"))
+                .header("Host", "app.example.com")
+                .body(Empty::new())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), 401);
+
+    let wrong = client
+        .request(
+            hyper::Request::get(format!("http://{address}/"))
+                .header("Host", "app.example.com")
+                .header("Authorization", &bad_auth)
+                .body(Empty::new())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wrong.status(), 401);
+
+    // First valid check populates HMAC cache; 20 concurrent requests must all return 200 without 503.
+    let first = client
+        .request(
+            hyper::Request::get(format!("http://{address}/"))
+                .header("Host", "app.example.com")
+                .header("Authorization", &good_auth)
+                .body(Empty::new())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.status(), 200);
+
+    let mut handles = Vec::new();
+    for _ in 0..20 {
+        let client = client.clone();
+        let good_auth = good_auth.clone();
+        handles.push(tokio::spawn(async move {
+            client
+                .request(
+                    hyper::Request::get(format!("http://{address}/"))
+                        .header("Host", "app.example.com")
+                        .header("Authorization", &good_auth)
+                        .body(Empty::new())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+        }));
+    }
+    for h in handles {
+        assert_eq!(h.await.unwrap(), 200);
+    }
+    edge_task.abort();
+    backend_task.abort();
+}
+
+#[tokio::test]
+async fn tls_tickets_persist_across_snapshot_reload() {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let sources = CertificateSources::new(PathBuf::new(), None, None, provider).unwrap();
+    let cfg = serde_json::to_vec(&document(8080)).unwrap();
+    let s1 = Snapshot::load(&cfg, &sources).unwrap();
+    let s2 = Snapshot::load(&cfg, &sources).unwrap();
+    assert!(s1.tls.ticketer.enabled());
+    assert!(Arc::ptr_eq(&s1.tls.ticketer, &s2.tls.ticketer));
+    assert!(Arc::ptr_eq(
+        &s1.tls.session_storage,
+        &s2.tls.session_storage
+    ));
 }

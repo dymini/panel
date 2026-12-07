@@ -34,3 +34,11 @@ lto = "thin"
 codegen-units = 1
 strip = true
 opt-level = 3
+
+[profile.release-edge]
+inherits = "release"
+lto = "fat"
+panic = "abort"
+codegen-units = 1
+strip = true
+opt-level = 3

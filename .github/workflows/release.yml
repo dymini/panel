@@ -101,15 +101,19 @@ jobs:
         run: |
           export DYMINI_PANEL_BUILD_VERSION="${GITHUB_REF_NAME#v}"
           cargo zigbuild --release --target ${{ matrix.target }} \
-            -p dymini-panel-server -p dymini-panel-cache -p dymini-panel-edge -p dymini-panel-agent -p dymini-panel-cli
+            -p dymini-panel-server -p dymini-panel-cache -p dymini-panel-node \
+            -p dymini-panel-agent -p dymini-panel-cli
+          cargo zigbuild --profile release-edge --target ${{ matrix.target }} \
+            -p dymini-panel-edge --bin dymini-edge
 
       - name: Stage
         run: |
           out=out/${{ matrix.arch }}
           mkdir -p "$out"
-          for bin in dymini-panel-server dymini-panel-cache dymini-edge dymini-panel-agent dymini-panel; do
+          for bin in dymini-panel-server dymini-panel-cache dymini-edge-switch dymini-panel-agent dymini-panel; do
             cp "target/${{ matrix.target }}/release/$bin" "$out/$bin-${{ matrix.target }}"
           done
+          cp "target/${{ matrix.target }}/release-edge/dymini-edge" "$out/dymini-edge-${{ matrix.target }}"
           "$out/dymini-panel-agent-${{ matrix.target }}" --version || true
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -148,6 +152,7 @@ jobs:
             install -m 0755 "bin/dymini-panel-server-$target" "dist/dymini-panel-server-$arch"
             install -m 0755 "bin/dymini-panel-cache-$target" "dist/dymini-panel-cache-$arch"
             install -m 0755 "bin/dymini-edge-$target" "dist/dymini-edge-$arch"
+            install -m 0755 "bin/dymini-edge-switch-$target" "dist/dymini-edge-switch-$arch"
             install -m 0755 "bin/dymini-panel-agent-$target" "dist/agents/dymini-panel-agent-$target"
             (cd dist/agents && sha256sum "dymini-panel-agent-$target" > "dymini-panel-agent-$target.sha256")
           done

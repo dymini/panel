@@ -7,12 +7,18 @@ publish.workspace = true
 rust-version.workspace = true
 description = "Docker Engine driver shared by the Dymini Panel and node agent"
 
+[[bin]]
+name = "dymini-edge-switch"
+path = "src/bin/edge_switch.rs"
+
 [dependencies]
 dymini-panel-core = { path = "../core" }
+anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+tracing-subscriber.workspace = true
 async-trait = "0.1.92"
 base64 = "0.22"
 bollard = "0.21.1"
