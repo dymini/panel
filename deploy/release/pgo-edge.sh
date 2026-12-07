@@ -56,11 +56,12 @@ PROF_DATA="$WORK_DIR/merged.profdata"
 mkdir -p "$PROF_DIR" "$WORK_DIR/certs"
 
 BIN_PATH="target/release-edge/dymini-edge"
+TRAIN_BIN_PATH="target/release-edge/dymini-edge"
 if [ -n "$TARGET" ]; then
   BIN_PATH="target/$TARGET/release-edge/dymini-edge"
 fi
 
-run_cargo() {
+run_final_cargo() {
   if [ "$BUILDER" = "zigbuild" ]; then
     if [ -n "$TARGET" ]; then
       cargo zigbuild --profile release-edge -p dymini-panel-edge --bin dymini-edge --target "$TARGET"
@@ -76,11 +77,15 @@ run_cargo() {
   fi
 }
 
-echo "==> [1/4] Building PGO-instrumented dymini-edge..."
-RUSTFLAGS="${RUSTFLAGS:-} -Cprofile-generate=$PROF_DIR" run_cargo
+echo "==> [1/4] Building native PGO-instrumented dymini-edge..."
+# Always build the instrumented training binary with the native host toolchain:
+# zig cc rejects rustc's `-u __llvm_profile_runtime` linker flag on musl, while
+# the resulting `.profdata` applies cleanly to `-Cprofile-use` on musl/zigbuild.
+RUSTFLAGS="${RUSTFLAGS:-} -Cprofile-generate=$PROF_DIR" \
+  cargo build --profile release-edge -p dymini-panel-edge --bin dymini-edge
 
 echo "==> [2/4] Running representative training workload (${TRAIN_SECS}s)..."
-python3 - "$WORK_DIR" "$BIN_PATH" "$TRAIN_SECS" <<'PY'
+python3 - "$WORK_DIR" "$TRAIN_BIN_PATH" "$TRAIN_SECS" <<'PY'
 import http.client
 import json
 import os
@@ -364,6 +369,6 @@ echo "==> [3/4] Merging $# PGO profile(s)..."
 "$LLVM_PROFDATA" merge -o "$PROF_DATA" "$@"
 
 echo "==> [4/4] Building final PGO-optimized dymini-edge..."
-RUSTFLAGS="${RUSTFLAGS:-} -Cprofile-use=$PROF_DATA -Cllvm-args=-pgo-warn-missing-function=false" run_cargo
+RUSTFLAGS="${RUSTFLAGS:-} -Cprofile-use=$PROF_DATA -Cllvm-args=-pgo-warn-missing-function=false" run_final_cargo
 
 ls -lh "$BIN_PATH"
