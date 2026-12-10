@@ -135,6 +135,9 @@ use crate::routes::stacks::{
     StackVariableView, StackView, TemplateDeployed, TemplateDetail, TemplateVariableView,
     TemplateView, UpdateStack,
 };
+use crate::routes::static_pages::{
+    SaveStaticHost, SaveStaticPage, StaticHost, StaticPage, StaticPageSummary,
+};
 use crate::routes::stats::{
     JobStats, ServerDisk, StatsCounts, StatsMetrics, StatsOperations, StatsOverview, StatsPoint,
     TopService, TrafficStats,
@@ -165,6 +168,7 @@ use crate::routes::mfa::{
         description = "Control-plane API for the Dymini Panel deployment panel."
     ),
     components(schemas(
+        SaveStaticHost, SaveStaticPage, StaticHost, StaticPage, StaticPageSummary,
         FactorInput,MfaReauth,PasskeyRegister,PasskeyVerify,MfaFinish,MfaChallenge,MfaProof,PasskeyName,PasskeyView,MfaMethods,EmailMfaSend,EmailMfaEnable,
         HealthResponse,
         SetupStatus,
@@ -589,6 +593,15 @@ pub fn document() -> OpenApi {
 }
 
 pub(crate) const ROUTES: &[Route] = &[
+    Route { path: "/api/v1/static-page-hosts", method: HttpMethod::Get, tag: "edge", summary: "List static page hostnames", request: None, response: Some("[StaticHost]"), status: 200 },
+    Route { path: "/api/v1/static-page-hosts", method: HttpMethod::Post, tag: "edge", summary: "Create a dedicated or shared static page hostname", request: Some("SaveStaticHost"), response: Some("StaticHost"), status: 201 },
+    Route { path: "/api/v1/static-page-hosts/{id}", method: HttpMethod::Put, tag: "edge", summary: "Update a static page hostname and routing", request: Some("SaveStaticHost"), response: Some("StaticHost"), status: 200 },
+    Route { path: "/api/v1/static-page-hosts/{id}", method: HttpMethod::Delete, tag: "edge", summary: "Delete a static hostname and its pages", request: None, response: None, status: 204 },
+    Route { path: "/api/v1/static-pages", method: HttpMethod::Get, tag: "edge", summary: "List static pages", request: None, response: Some("[StaticPageSummary]"), status: 200 },
+    Route { path: "/api/v1/static-pages", method: HttpMethod::Post, tag: "edge", summary: "Create a static HTML page", request: Some("SaveStaticPage"), response: Some("StaticPage"), status: 201 },
+    Route { path: "/api/v1/static-pages/{id}", method: HttpMethod::Get, tag: "edge", summary: "Read a static page and its HTML", request: None, response: Some("StaticPage"), status: 200 },
+    Route { path: "/api/v1/static-pages/{id}", method: HttpMethod::Put, tag: "edge", summary: "Replace a static page", request: Some("SaveStaticPage"), response: Some("StaticPage"), status: 200 },
+    Route { path: "/api/v1/static-pages/{id}", method: HttpMethod::Delete, tag: "edge", summary: "Delete a static page", request: None, response: None, status: 204 },
     Route { path: "/api/v1/builders", method: HttpMethod::Get, tag: "catalog", summary: "List remote builder candidates, including disabled servers, and unclaimed waiting jobs", request: None, response: Some("BuilderInventory"), status: 200 },
     Route { path: "/api/v1/builders", method: HttpMethod::Post, tag: "catalog", summary: "Create a builder with no workloads; assigning a workload later also makes it a deploy target. Installer uses --builder --no-edge", request: Some("CreateBuilder"), response: Some("CreatedBuilder"), status: 201 },
     Route { path: "/api/v1/builders/{id}", method: HttpMethod::Patch, tag: "catalog", summary: "Configure builder mode on an existing remote server; max_jobs is 1 to 32, cache_limit_bytes is non-negative", request: Some("UpdateBuilder"), response: Some("BuilderView"), status: 200 },

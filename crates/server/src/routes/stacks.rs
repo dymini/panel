@@ -700,6 +700,7 @@ pub(super) async fn deploy_from_template(
         Some(host) => {
             let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
             validate_host(&host).map_err(core_error)?;
+            crate::routes::static_pages::ensure_not_static(&state.pool, &host).await?;
             Some(host)
         }
         None => None,

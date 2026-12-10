@@ -39,6 +39,7 @@ mod security;
 mod shed;
 mod stacks;
 mod state;
+mod static_pages;
 pub mod telemetry;
 mod templates;
 mod tunnel;
@@ -100,6 +101,20 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     cloudflare::refresh_mode(&state).await;
     logs::layer::install(state.logs.sender());
     start_log_pipeline(&state);
+    let mut static_addr = addr;
+    static_addr.set_port(state.config.static_origin_port);
+    let static_listener = TcpListener::bind(static_addr)
+        .await
+        .with_context(|| format!("bind static page origin {static_addr}"))?;
+    let static_app = static_page_router(state.clone());
+    tokio::spawn(async move {
+        if let Err(error) = axum::serve(static_listener, static_app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await
+        {
+            tracing::error!(%error, "static page origin stopped");
+        }
+    });
     let mut tunnel_addr = addr;
     tunnel_addr.set_port(dymini_panel_core::TUNNEL_ORIGIN_PORT);
     let tunnel_listener = TcpListener::bind(tunnel_addr)
@@ -372,6 +387,7 @@ pub fn router(state: AppState) -> axum::Router {
         .merge(routes::images::router())
         .merge(routes::image_overview::router())
         .merge(routes::stacks::router())
+        .merge(routes::static_pages::router())
         .merge(routes::plugins::router())
         .merge(routes::cache::router())
         .merge(routes::logs::router())
@@ -411,6 +427,13 @@ pub fn router(state: AppState) -> axum::Router {
             state,
             cloudflare::enforce_access,
         ))
+}
+
+/// Origin for static routes. It never serves the panel, including unknown hosts.
+pub fn static_page_router(state: AppState) -> axum::Router {
+    axum::Router::new()
+        .fallback(static_pages::serve)
+        .with_state(state)
 }
 
 async fn shutdown_signal() {

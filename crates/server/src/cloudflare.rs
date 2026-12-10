@@ -983,6 +983,8 @@ pub async fn wanted_hosts(pool: &PgPool) -> Result<(Vec<HostZone>, Vec<SkippedHo
         JOIN servers sv ON sv.id = s.server_id
         WHERE sv.kind = 'local' AND d.routing_mode = 'cloudflare'
         UNION
+        SELECT host FROM static_page_hosts WHERE routing_mode = 'cloudflare'
+        UNION
         SELECT lower(panel_domain) FROM panel_settings
         WHERE id = TRUE AND panel_domain IS NOT NULL AND panel_domain <> ''
         UNION
@@ -1688,5 +1690,22 @@ mod tests {
         let wrapped = json!({ "targets": [{ "id": "1" }], "count": 1 });
         assert_eq!(items(&wrapped).len(), 1);
         assert!(items(&json!(null)).is_empty());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn static_hosts_join_tunnel_publication_only_when_cloudflare_routed(pool: PgPool) {
+        sqlx::query("UPDATE cloudflare_settings SET account_id='account' WHERE id=TRUE")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO cloudflare_zones(zone_id,account_id,name,enabled) VALUES('zone','account','example.com',TRUE)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO static_page_hosts(host,mode,routing_mode) VALUES ('pages.example.com','shared','cloudflare'),('site.example.com','dedicated','cloudflare'),('direct.example.com','dedicated','direct')")
+            .execute(&pool).await.unwrap();
+        let (hosts, skipped) = wanted_hosts(&pool).await.unwrap();
+        let mut hosts: Vec<_> = hosts.into_iter().map(|h| h.host).collect();
+        hosts.sort();
+        assert_eq!(hosts, vec!["pages.example.com", "site.example.com"]);
+        assert!(skipped.is_empty());
     }
 }

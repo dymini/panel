@@ -66,6 +66,7 @@ pub async fn validate(
     mode: &str,
     id: Option<Uuid>,
 ) -> Result<(), ApiError> {
+    crate::routes::static_pages::ensure_not_static(&state.pool, host).await?;
     if !matches!(mode, "direct" | "cloudflare") {
         return Err(bad(
             "invalid_routing",
@@ -132,7 +133,7 @@ pub async fn check_conflicts(
     Ok(())
 }
 
-fn public_ip(value: Option<&str>) -> Result<IpAddr, ApiError> {
+pub(crate) fn public_ip(value: Option<&str>) -> Result<IpAddr, ApiError> {
     value.and_then(|v| v.parse().ok()).ok_or_else(|| bad("public_ip_required", "Set a valid server public IPv4 or IPv6 address before using Cloudflare routing without a tunnel."))
 }
 
@@ -204,7 +205,7 @@ async fn reconcile_settings(
     if settings.api_token_enc.is_none() {
         return Ok(Vec::new());
     }
-    let rows = sqlx::query("SELECT DISTINCT d.host, sv.kind, sv.public_ip FROM domains d JOIN services s ON s.id=d.service_id JOIN servers sv ON sv.id=s.server_id WHERE d.routing_mode='cloudflare'")
+    let rows = sqlx::query("SELECT DISTINCT d.host, sv.kind, sv.public_ip FROM domains d JOIN services s ON s.id=d.service_id JOIN servers sv ON sv.id=s.server_id WHERE d.routing_mode='cloudflare' UNION SELECT h.host, sv.kind, sv.public_ip FROM static_page_hosts h CROSS JOIN servers sv WHERE h.routing_mode='cloudflare' AND sv.kind='local'")
         .fetch_all(&state.pool).await.map_err(ApiError::database)?;
     let tunnel = settings
         .tunnel_id
@@ -608,6 +609,57 @@ pub async fn inventory(
     .fetch_optional(&state.pool)
     .await
     .map_err(ApiError::database)?;
+    let static_hosts =
+        sqlx::query("SELECT host, routing_mode, ssl_mode FROM static_page_hosts ORDER BY host")
+            .fetch_all(&state.pool)
+            .await
+            .map_err(ApiError::database)?;
+    for row in static_hosts {
+        let host: String = row.get("host");
+        let mode: String = row.get("routing_mode");
+        let tunnel =
+            mode == "cloudflare" && settings.tunnel_published && settings.tunnel_id.is_some();
+        views.push(GlobalDomainView {
+            zone_id: zones::lookup(&available, &host)
+                .ok()
+                .map(|z| z.zone_id.clone()),
+            zone_name: zones::lookup(&available, &host)
+                .ok()
+                .map(|z| z.name.clone()),
+            zone_error: zones::resolve(&available, &host)
+                .err()
+                .map(|e| e.public_message()),
+            id: None,
+            host: host.clone(),
+            path_prefix: "/".into(),
+            kind: "static".into(),
+            service_id: None,
+            service_name: None,
+            service_kind: None,
+            server_id: local.as_ref().map(|r| r.get("id")),
+            server_name: local.as_ref().map(|r| r.get("name")),
+            routing_mode: mode.clone(),
+            routing: if tunnel {
+                "tunnel"
+            } else if mode == "cloudflare" {
+                "cloudflare-proxied"
+            } else {
+                "direct"
+            }
+            .into(),
+            ssl_mode: Some(row.get("ssl_mode")),
+            certificate_status: None,
+            routing_options: None,
+            dns: pending_dns(if tunnel {
+                settings
+                    .tunnel_id
+                    .as_deref()
+                    .map(dymini_panel_core::tunnel_cname)
+            } else {
+                local.as_ref().and_then(|r| r.get("public_ip"))
+            }),
+        });
+    }
     for (kind, host, ssl) in [
         (
             "panel",

@@ -7294,6 +7294,213 @@
         }
       }
     },
+    "/api/v1/static-page-hosts": {
+      "get": {
+        "tags": [
+          "edge"
+        ],
+        "summary": "List static page hostnames",
+        "operationId": "get_v1_static-page-hosts",
+        "responses": {
+          "200": {
+            "description": "List static page hostnames",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StaticHost"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "edge"
+        ],
+        "summary": "Create a dedicated or shared static page hostname",
+        "operationId": "post_v1_static-page-hosts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveStaticHost"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Create a dedicated or shared static page hostname",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaticHost"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/static-page-hosts/{id}": {
+      "put": {
+        "tags": [
+          "edge"
+        ],
+        "summary": "Update a static page hostname and routing",
+        "operationId": "put_v1_static-page-hosts__id_",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveStaticHost"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Update a static page hostname and routing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaticHost"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "edge"
+        ],
+        "summary": "Delete a static hostname and its pages",
+        "operationId": "delete_v1_static-page-hosts__id_",
+        "responses": {
+          "204": {
+            "description": "Delete a static hostname and its pages"
+          }
+        }
+      }
+    },
+    "/api/v1/static-pages": {
+      "get": {
+        "tags": [
+          "edge"
+        ],
+        "summary": "List static pages",
+        "operationId": "get_v1_static-pages",
+        "responses": {
+          "200": {
+            "description": "List static pages",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StaticPageSummary"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "edge"
+        ],
+        "summary": "Create a static HTML page",
+        "operationId": "post_v1_static-pages",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveStaticPage"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Create a static HTML page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaticPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/static-pages/{id}": {
+      "get": {
+        "tags": [
+          "edge"
+        ],
+        "summary": "Read a static page and its HTML",
+        "operationId": "get_v1_static-pages__id_",
+        "responses": {
+          "200": {
+            "description": "Read a static page and its HTML",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaticPage"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "edge"
+        ],
+        "summary": "Replace a static page",
+        "operationId": "put_v1_static-pages__id_",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveStaticPage"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Replace a static page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaticPage"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "edge"
+        ],
+        "summary": "Delete a static page",
+        "operationId": "delete_v1_static-pages__id_",
+        "responses": {
+          "204": {
+            "description": "Delete a static page"
+          }
+        }
+      }
+    },
     "/api/v1/stats/overview": {
       "get": {
         "tags": [
@@ -17647,6 +17854,67 @@
           }
         }
       },
+      "SaveStaticHost": {
+        "type": "object",
+        "required": [
+          "host",
+          "mode",
+          "routing_mode",
+          "ssl_mode"
+        ],
+        "properties": {
+          "certificate_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "host": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "description": "Either dedicated or shared; the mode cannot be changed after creation."
+          },
+          "overwrite_dns": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "routing_mode": {
+            "type": "string"
+          },
+          "ssl_mode": {
+            "type": "string"
+          }
+        }
+      },
+      "SaveStaticPage": {
+        "type": "object",
+        "required": [
+          "host_id",
+          "slug",
+          "name",
+          "html"
+        ],
+        "properties": {
+          "host_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "html": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
       "SecurityFindingView": {
         "type": "object",
         "required": [
@@ -18904,6 +19172,103 @@
               "null"
             ],
             "description": "Create the app under this organization instead of your own account."
+          }
+        }
+      },
+      "StaticHost": {
+        "type": "object",
+        "required": [
+          "id",
+          "host",
+          "mode",
+          "routing_mode",
+          "ssl_mode"
+        ],
+        "properties": {
+          "certificate_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "host": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "routing_mode": {
+            "type": "string"
+          },
+          "ssl_mode": {
+            "type": "string"
+          }
+        }
+      },
+      "StaticPage": {
+        "type": "object",
+        "required": [
+          "id",
+          "host_id",
+          "mode",
+          "slug",
+          "name",
+          "html"
+        ],
+        "properties": {
+          "host_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "html": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "StaticPageSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "host_id",
+          "mode",
+          "slug",
+          "name"
+        ],
+        "properties": {
+          "host_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
           }
         }
       },

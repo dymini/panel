@@ -2608,3 +2608,88 @@ async fn the_whole_mode_can_be_set_up_and_removed(pool: PgPool) {
     .await;
     assert_eq!(open.status, StatusCode::OK);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn static_hostnames_publish_and_remove_tunnel_dns(pool: PgPool) {
+    let (cloudflare, fake) = fake_cloudflare().await;
+    let data_dir = scratch_dir();
+    let app = app(pool, &data_dir, &cloudflare);
+    let session = owner(&app).await;
+    let server = call(
+        &app,
+        "POST",
+        "/api/v1/servers",
+        &session,
+        Some(json!({"name":"local","kind":"local","public_ip":"203.0.113.10"})),
+    )
+    .await;
+    assert_eq!(server.status, StatusCode::CREATED, "{}", server.body);
+    let credentials = call(
+        &app,
+        "PUT",
+        "/api/v1/cloudflare/credentials",
+        &session,
+        Some(json!({"account_id":ACCOUNT,"zone_id":ZONE,"api_token":TOKEN})),
+    )
+    .await;
+    assert_eq!(credentials.status, StatusCode::OK, "{}", credentials.body);
+    let tunnel = call(
+        &app,
+        "POST",
+        "/api/v1/cloudflare/tunnel",
+        &session,
+        Some(json!({"replicas":1})),
+    )
+    .await;
+    assert_eq!(tunnel.status, StatusCode::CREATED, "{}", tunnel.body);
+    let mut ids = Vec::new();
+    for (host, mode) in [
+        ("pages.example.com", "shared"),
+        ("site.example.com", "dedicated"),
+    ] {
+        let created = call(
+            &app,
+            "POST",
+            "/api/v1/static-page-hosts",
+            &session,
+            Some(json!({"host":host,"mode":mode,"routing_mode":"cloudflare","ssl_mode":"none"})),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+        ids.push(created.body["id"].as_str().unwrap().to_owned());
+    }
+    {
+        let fake = fake.lock().unwrap();
+        let ingress = fake.configs.last().unwrap()["config"]["ingress"]
+            .as_array()
+            .unwrap();
+        for host in ["pages.example.com", "site.example.com"] {
+            assert!(
+                ingress.iter().any(|entry| entry["hostname"] == host),
+                "missing {host}: {ingress:?}"
+            );
+            assert!(
+                fake.dns.iter().any(|record| record["name"] == host
+                    && record["type"] == "CNAME"
+                    && record["content"] == format!("{TUNNEL}.cfargotunnel.com")),
+                "missing DNS for {host}: {:?}",
+                fake.dns
+            );
+        }
+    }
+    for id in ids {
+        let deleted = call(
+            &app,
+            "DELETE",
+            &format!("/api/v1/static-page-hosts/{id}"),
+            &session,
+            None,
+        )
+        .await;
+        assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{}", deleted.body);
+    }
+    let fake = fake.lock().unwrap();
+    assert!(!fake.dns.iter().any(
+        |record| record["name"] == "pages.example.com" || record["name"] == "site.example.com"
+    ));
+}
