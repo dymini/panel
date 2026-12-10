@@ -28,5 +28,5 @@ ENV DYMINI_PANEL_BIND=0.0.0.0:3000 \
     DYMINI_PANEL_DIST_DIR=/usr/share/dymini-panel/dist \
     DYMINI_PANEL_HOST_PROC=/host/proc
 
-EXPOSE 3000 7443 8081
+EXPOSE 3000 7443 8081 8082
 ENTRYPOINT ["/usr/local/bin/panel-entrypoint"]

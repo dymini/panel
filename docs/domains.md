@@ -1,7 +1,40 @@
 # Domains
 
-Open **Security → Domains** for the hostname inventory across all services and
-servers, plus the panel and Dymini Panel Access portal. Each entry identifies its
+## Static HTML pages
+
+Open **Network → Static pages** to publish an `index.html` document. Add a
+**Dedicated page** hostname for a page at `https://site.example.com/`, or add
+the single **Shared slugs** hostname and create pages such as
+`https://pages.example.com/first` and `https://pages.example.com/second`.
+Dedicated and shared hostnames work at the same time. Add a hostname first,
+then select it when creating a page; paste HTML or upload a file up to 2 MiB.
+This hosts HTML documents only; use external URLs for any images, scripts, or
+stylesheets. Shared slugs contain lowercase letters, digits and single hyphens.
+
+Choose direct or Cloudflare routing and a TLS mode for each hostname. A local
+Cloudflare-routed hostname uses the managed Tunnel when it is published, just
+like a local service domain. Direct routing needs public ingress and DNS. For
+Cloudflare routing, configure credentials and an enabled matching zone first;
+choose the DNS overwrite option only when intentionally replacing existing
+unmanaged records. A static hostname is reserved for static pages and cannot
+also be a service, panel, or Access hostname. Deleting a hostname also deletes
+its pages. HTML is public and can run scripts in visitors' browsers, so publish
+only content you trust.
+
+The panel listens on internal port `8082` for static pages; the proxy must be
+able to reach this port on the panel container. It does not need a public port
+mapping. If that port conflicts with another listener, set
+`DYMINI_PANEL_STATIC_ORIGIN_PORT` on the panel to an unused port and restart it.
+The port must differ from the panel and Tunnel origin ports.
+
+The API and MCP expose host management at `/api/v1/static-page-hosts` and page
+management at `/api/v1/static-pages`; use GET and POST on the collection and
+PUT or DELETE on `/{id}`. GET `/api/v1/static-pages/{id}` reads its HTML; the
+collection returns page summaries. A dedicated hostname has one page with an
+empty slug.
+
+Open **Network → Domains** for the hostname inventory across all services and
+servers, static pages, the panel and Dymini Panel Access portal. Each entry identifies its
 service or stack and server, routing, TLS mode, uploaded certificate validity
 when known, and a fresh DNS check. Let's Encrypt certificate state is unknown;
 configured TLS is not proof a certificate has been issued.

@@ -4214,6 +4214,79 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/static-page-hosts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List static page hostnames */
+        get: operations["get_v1_static-page-hosts"];
+        put?: never;
+        /** Create a dedicated or shared static page hostname */
+        post: operations["post_v1_static-page-hosts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/static-page-hosts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update a static page hostname and routing */
+        put: operations["put_v1_static-page-hosts__id_"];
+        post?: never;
+        /** Delete a static hostname and its pages */
+        delete: operations["delete_v1_static-page-hosts__id_"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/static-pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List static pages */
+        get: operations["get_v1_static-pages"];
+        put?: never;
+        /** Create a static HTML page */
+        post: operations["post_v1_static-pages"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/static-pages/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a static page and its HTML */
+        get: operations["get_v1_static-pages__id_"];
+        /** Replace a static page */
+        put: operations["put_v1_static-pages__id_"];
+        post?: never;
+        /** Delete a static page */
+        delete: operations["delete_v1_static-pages__id_"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stats/overview": {
         parameters: {
             query?: never;
@@ -7606,6 +7679,23 @@ export interface components {
             /** Format: int32 */
             window_secs: number;
         };
+        SaveStaticHost: {
+            /** Format: uuid */
+            certificate_id?: string | null;
+            host: string;
+            /** @description Either dedicated or shared; the mode cannot be changed after creation. */
+            mode: string;
+            overwrite_dns?: boolean | null;
+            routing_mode: string;
+            ssl_mode: string;
+        };
+        SaveStaticPage: {
+            /** Format: uuid */
+            host_id: string;
+            html: string;
+            name: string;
+            slug: string;
+        };
         SecurityFindingView: {
             /** Format: date-time */
             created_at: string;
@@ -7997,6 +8087,35 @@ export interface components {
             name?: string | null;
             /** @description Create the app under this organization instead of your own account. */
             organization?: string | null;
+        };
+        StaticHost: {
+            /** Format: uuid */
+            certificate_id?: string | null;
+            host: string;
+            /** Format: uuid */
+            id: string;
+            mode: string;
+            routing_mode: string;
+            ssl_mode: string;
+        };
+        StaticPage: {
+            /** Format: uuid */
+            host_id: string;
+            html: string;
+            /** Format: uuid */
+            id: string;
+            mode: string;
+            name: string;
+            slug: string;
+        };
+        StaticPageSummary: {
+            /** Format: uuid */
+            host_id: string;
+            /** Format: uuid */
+            id: string;
+            mode: string;
+            name: string;
+            slug: string;
         };
         StatsCounts: {
             /** Format: int64 */
@@ -15083,6 +15202,198 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SetupStatus"];
                 };
+            };
+        };
+    };
+    "get_v1_static-page-hosts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List static page hostnames */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaticHost"][];
+                };
+            };
+        };
+    };
+    "post_v1_static-page-hosts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SaveStaticHost"];
+            };
+        };
+        responses: {
+            /** @description Create a dedicated or shared static page hostname */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaticHost"];
+                };
+            };
+        };
+    };
+    "put_v1_static-page-hosts__id_": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SaveStaticHost"];
+            };
+        };
+        responses: {
+            /** @description Update a static page hostname and routing */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaticHost"];
+                };
+            };
+        };
+    };
+    "delete_v1_static-page-hosts__id_": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delete a static hostname and its pages */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "get_v1_static-pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List static pages */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaticPageSummary"][];
+                };
+            };
+        };
+    };
+    "post_v1_static-pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SaveStaticPage"];
+            };
+        };
+        responses: {
+            /** @description Create a static HTML page */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaticPage"];
+                };
+            };
+        };
+    };
+    "get_v1_static-pages__id_": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read a static page and its HTML */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaticPage"];
+                };
+            };
+        };
+    };
+    "put_v1_static-pages__id_": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SaveStaticPage"];
+            };
+        };
+        responses: {
+            /** @description Replace a static page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaticPage"];
+                };
+            };
+        };
+    };
+    "delete_v1_static-pages__id_": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delete a static page */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

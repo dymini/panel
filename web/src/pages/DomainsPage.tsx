@@ -84,6 +84,8 @@ export function DomainsPage() {
                   >
                     {domain.service_name} · {domain.service_kind}
                   </Link>
+                ) : domain.kind === "static" ? (
+                  <Link className="underline" to="/network/static-pages">{t("Static pages")}</Link>
                 ) : (
                   t(domain.kind === "panel" ? "Panel" : "Access portal")
                 )}
@@ -125,6 +127,8 @@ export function DomainsPage() {
                   {t("Delete")}
                 </Button>
               </div>
+            ) : domain.kind === "static" ? (
+              <Link className="underline" to="/network/static-pages">{t("Manage static pages")}</Link>
             ) : (
               <p className="text-sm text-muted">
                 {t("Manage this hostname in its panel or Access settings.")}

@@ -81,6 +81,8 @@ pub enum LogFormat {
 pub struct Config {
     pub database_url: String,
     pub bind: SocketAddr,
+    /// Internal HTTP origin used exclusively for static page routes.
+    pub static_origin_port: u16,
     master_key: [u8; 32],
     pub data_dir: PathBuf,
     pub public_url: Option<String>,
@@ -192,6 +194,25 @@ impl Config {
                 name: "DYMINI_PANEL_BIND",
                 reason: error.to_string(),
             })?;
+        let static_origin_port = vars
+            .get("DYMINI_PANEL_STATIC_ORIGIN_PORT")
+            .map(String::as_str)
+            .unwrap_or("8082")
+            .parse::<u16>()
+            .map_err(|error| ConfigError::Invalid {
+                name: "DYMINI_PANEL_STATIC_ORIGIN_PORT",
+                reason: error.to_string(),
+            })?;
+        if static_origin_port == 0
+            || static_origin_port == bind.port()
+            || static_origin_port == dymini_panel_core::TUNNEL_ORIGIN_PORT
+        {
+            return Err(ConfigError::Invalid {
+                name: "DYMINI_PANEL_STATIC_ORIGIN_PORT",
+                reason: "must be a nonzero port distinct from the panel and tunnel origin ports"
+                    .into(),
+            });
+        }
         let data_dir = PathBuf::from(
             vars.get("DYMINI_PANEL_DATA_DIR")
                 .map(String::as_str)
@@ -398,6 +419,7 @@ impl Config {
         Ok(Self {
             database_url,
             bind,
+            static_origin_port,
             master_key,
             data_dir,
             public_url,
@@ -463,6 +485,7 @@ impl fmt::Debug for Config {
             .debug_struct("Config")
             .field("database_url", &redact_database_url(&self.database_url))
             .field("bind", &self.bind)
+            .field("static_origin_port", &self.static_origin_port)
             .field("master_key", &"[redacted]")
             .field(
                 "setup_token",
@@ -630,6 +653,7 @@ mod tests {
     fn loads_defaults_and_redacts_secrets() {
         let config = Config::from_map(&base_vars(), |_| unreachable!()).unwrap();
         assert_eq!(config.bind, "0.0.0.0:3000".parse().unwrap());
+        assert_eq!(config.static_origin_port, 8082);
         assert_eq!(config.github_repo, DEFAULT_GITHUB_REPO);
         assert_eq!(config.github_api_url, "https://api.github.com");
         assert_eq!(config.log_format, LogFormat::Json);
@@ -639,6 +663,25 @@ mod tests {
         assert!(rendered.contains("[redacted]"));
         assert!(!rendered.contains("secret"));
         assert!(!rendered.contains("1111"));
+    }
+
+    #[test]
+    fn static_origin_port_must_not_collide_with_panel_or_tunnel() {
+        let mut vars = base_vars();
+        for value in ["0", "3000", "8081", "invalid"] {
+            vars.insert("DYMINI_PANEL_STATIC_ORIGIN_PORT".into(), value.into());
+            assert!(
+                Config::from_map(&vars, |_| unreachable!()).is_err(),
+                "{value}"
+            );
+        }
+        vars.insert("DYMINI_PANEL_STATIC_ORIGIN_PORT".into(), "9002".into());
+        assert_eq!(
+            Config::from_map(&vars, |_| unreachable!())
+                .unwrap()
+                .static_origin_port,
+            9002
+        );
     }
 
     #[test]

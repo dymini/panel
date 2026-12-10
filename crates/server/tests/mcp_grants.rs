@@ -420,3 +420,37 @@ async fn missing_call_storage_prevents_actions_from_running(pool: PgPool) {
         .unwrap();
     assert_eq!(count, 0);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn static_pages_are_manageable_via_mcp_even_for_large_html(pool: PgPool) {
+    let (app, token, _) = fixture(&pool, vec!["edge:read", "edge:write"], vec![]).await;
+    let host = rpc(&app, &token, "post_v1_static-page-hosts", json!({"body":{"host":"pages.example.com","mode":"shared","routing_mode":"direct","ssl_mode":"none"}})).await;
+    assert_ne!(host["result"]["isError"], true, "{host}");
+    let text = host["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{host}"));
+    let body: Value = serde_json::from_str(text.split_once('\n').unwrap().1).unwrap();
+    let html = "x".repeat(1_100_000);
+    let created = rpc(
+        &app,
+        &token,
+        "post_v1_static-pages",
+        json!({"body":{"host_id":body["id"],"slug":"large","name":"Large","html":html}}),
+    )
+    .await;
+    let diagnostic: String = created.to_string().chars().take(500).collect();
+    assert_ne!(created["result"]["isError"], true, "{diagnostic}");
+    let text = created["result"]["content"][0]["text"].as_str().unwrap();
+    let page: Value = serde_json::from_str(text.split_once('\n').unwrap().1).unwrap();
+    let read = rpc(
+        &app,
+        &token,
+        "get_v1_static-pages__id_",
+        json!({"path":{"id":page["id"]}}),
+    )
+    .await;
+    assert_ne!(read["result"]["isError"], true);
+    let text = read["result"]["content"][0]["text"].as_str().unwrap();
+    let result: Value = serde_json::from_str(text.split_once('\n').unwrap().1).unwrap();
+    assert_eq!(result["html"].as_str().unwrap().len(), 1_100_000);
+}

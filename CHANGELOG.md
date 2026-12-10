@@ -8,6 +8,12 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-10
+
+### Added
+
+- **Static HTML pages.** Publish pages on separate hostnames or as slugs under one shared hostname, with direct or Cloudflare routing, TLS, and Cloudflare Tunnel support. Manage them from **Network → Static pages** or the API and MCP. The panel uses internal port 8082 for the static origin; if it conflicts, set `DYMINI_PANEL_STATIC_ORIGIN_PORT` to an unused port.
+
 ## [0.26.0] - 2026-12-07
 
 ### Changed

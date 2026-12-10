@@ -104,6 +104,7 @@ pub(crate) async fn publish_server_routes(
         &state.pool,
         server_id,
         state.config.bind.port(),
+        state.config.static_origin_port,
         &state.config.self_container,
         &secret,
     )
@@ -173,8 +174,16 @@ pub(crate) async fn publish_server_routes(
 }
 
 pub async fn publish_local(state: &AppState) -> Result<(), ApiError> {
+    publish_local_with_dns(state, false, None).await
+}
+
+pub(crate) async fn publish_local_with_dns(
+    state: &AppState,
+    overwrite_dns: bool,
+    overwrite_host: Option<&str>,
+) -> Result<(), ApiError> {
     if let Some(id) = local_server_id(&state.pool).await? {
-        publish_server(state, id).await?;
+        publish_server_with_dns(state, id, overwrite_dns, overwrite_host).await?;
     }
     Ok(())
 }
@@ -242,6 +251,7 @@ async fn render_for_server(
     pool: &PgPool,
     server_id: Uuid,
     panel_port: u16,
+    static_origin_port: u16,
     panel_container: &str,
     gate_secret: &str,
 ) -> Result<
@@ -406,6 +416,37 @@ async fn render_for_server(
         }
         routes.push(route);
     }
+    let local: bool = sqlx::query_scalar("SELECT kind = 'local' FROM servers WHERE id = $1")
+        .bind(server_id)
+        .fetch_one(pool)
+        .await
+        .map_err(ApiError::database)?;
+    if local {
+        let hosts: Vec<(Uuid, String, String)> =
+            sqlx::query_as("SELECT id, host, ssl_mode FROM static_page_hosts ORDER BY host")
+                .fetch_all(pool)
+                .await
+                .map_err(ApiError::database)?;
+        for (id, host, ssl_mode) in hosts {
+            let limited =
+                global_limit || limited_hosts.iter().any(|h| h.eq_ignore_ascii_case(&host));
+            routes.push(ProxyRoute {
+                name: format!("static{}", id.simple()),
+                host,
+                path_prefix: "/".into(),
+                container: panel_container.into(),
+                port: static_origin_port,
+                https_redirect: ssl_mode != "none",
+                tls: tls_mode(&ssl_mode)?,
+                basic_auth_user: None,
+                basic_auth_hash: None,
+                gate: limited,
+                access_handoff: false,
+                access_required: Some(false),
+                access_bypass_paths: Vec::new(),
+            });
+        }
+    }
     let panel = sqlx::query_as!(
         PanelRoute,
         r#"
@@ -422,11 +463,7 @@ async fn render_for_server(
         .map(|id| id.to_string())
         .unwrap_or_default();
     if let Some(host) = panel.panel_domain.filter(|host| !host.is_empty()) {
-        let local = sqlx::query_scalar!(r#"SELECT kind FROM servers WHERE id = $1"#, server_id)
-            .fetch_one(pool)
-            .await
-            .map_err(ApiError::database)?;
-        if local == "local" {
+        if local {
             routes.push(ProxyRoute {
                 name: "panel".into(),
                 host: host.clone(),

@@ -415,3 +415,78 @@ fn shares_one_canonical_path_with_routing_gate_and_upstream() {
     assert!(routing_path("/api%2F..%2Fprivate").is_none());
     assert!(normalize_path("/api%5Cfile").is_err());
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn published_static_hosts_work_through_tunnel_origin(pool: sqlx::PgPool) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let panel_addr = listener.local_addr().unwrap();
+    let vars = HashMap::from([
+        ("DATABASE_URL".into(), "postgres://localhost/panel".into()),
+        ("DYMINI_PANEL_MASTER_KEY".into(), "cc".repeat(32)),
+        (
+            "DYMINI_PANEL_DATA_DIR".into(),
+            std::env::temp_dir()
+                .join(format!("dymini-static-tunnel-{}", Uuid::new_v4()))
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        (
+            "DYMINI_PANEL_DOCKER_SOCKET".into(),
+            "/no-test-docker.sock".into(),
+        ),
+    ]);
+    let mut config = Config::from_map(&vars, |_| unreachable!()).unwrap();
+    config.static_origin_port = panel_addr.port();
+    config.self_container = "127.0.0.1".into();
+    let state = AppState::new(pool.clone(), config);
+    crate::db::ensure_local_server(&pool).await.unwrap();
+    let shared: Uuid = sqlx::query_scalar("INSERT INTO static_page_hosts(host,mode,routing_mode,ssl_mode) VALUES('pages.example.com','shared','cloudflare','none') RETURNING id").fetch_one(&pool).await.unwrap();
+    let dedicated: Uuid = sqlx::query_scalar("INSERT INTO static_page_hosts(host,mode,routing_mode,ssl_mode) VALUES('site.example.com','dedicated','cloudflare','none') RETURNING id").fetch_one(&pool).await.unwrap();
+    sqlx::query("INSERT INTO static_pages(host_id,mode,slug,name,html) VALUES ($1,'shared','first','First','First page'),($1,'shared','second','Second','Second page'),($2,'dedicated','','Site','Dedicated page')").bind(shared).bind(dedicated).execute(&pool).await.unwrap();
+    crate::publish::stage_tunnel_routes(
+        &state,
+        &["pages.example.com".into(), "site.example.com".into()],
+    )
+    .await
+    .unwrap();
+    let panel_app = crate::static_page_router(state.clone());
+    let panel = tokio::spawn(async move { axum::serve(listener, panel_app).await.unwrap() });
+    let (addr, proxy) = serve(router(state.clone())).await;
+    let client = reqwest::Client::new();
+    for (host, path, expected) in [
+        ("pages.example.com", "/first", "First page"),
+        ("pages.example.com", "/second", "Second page"),
+        ("site.example.com", "/", "Dedicated page"),
+    ] {
+        let response = client
+            .get(format!("http://{addr}{path}"))
+            .header(header::HOST, host)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.text().await.unwrap(), expected);
+    }
+    let response = client
+        .get(format!("http://{addr}/api/v1/system"))
+        .header(header::HOST, "site.example.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    sqlx::query("DELETE FROM static_page_hosts WHERE id=$1")
+        .bind(dedicated)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let stale_route = client
+        .get(format!("http://{addr}/api/v1/system"))
+        .header(header::HOST, "site.example.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale_route.status(), StatusCode::NOT_FOUND);
+    proxy.abort();
+    panel.abort();
+    std::fs::remove_dir_all(&state.config.data_dir).unwrap();
+}

@@ -31,6 +31,7 @@ pub mod plugins;
 pub mod s3_admin;
 pub mod security;
 pub mod stacks;
+pub mod static_pages;
 pub mod stats;
 pub mod system;
 pub mod updates;

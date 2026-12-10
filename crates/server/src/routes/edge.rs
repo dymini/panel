@@ -426,6 +426,19 @@ async fn delete_certificate(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_write()?;
+    let static_host_uses_certificate: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM static_page_hosts WHERE certificate_id=$1)",
+    )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    if static_host_uses_certificate {
+        return Err(conflict(
+            "certificate_in_use",
+            "Remove this certificate from static hostnames first.",
+        ));
+    }
     let deleted = sqlx::query!(r#"DELETE FROM certificates WHERE id = $1"#, id)
         .execute(&state.pool)
         .await
@@ -608,6 +621,7 @@ async fn create_preview(
     let nonce = hex::encode(dymini_panel_core::random_bytes::<4>());
     let host =
         preview_hostname(&name, &nonce, public_ip.as_deref().unwrap_or("")).map_err(core_error)?;
+    crate::routes::static_pages::ensure_not_static(&state.pool, &host).await?;
     let port = body.target_port.unwrap_or(80);
     if !(1..=65535).contains(&port) {
         return Err(bad("invalid", "target port must be between 1 and 65535"));
@@ -1044,6 +1058,7 @@ async fn update_panel(
     if let Some(domain) = &body.panel_domain {
         if !domain.is_empty() {
             validate_host(domain).map_err(core_error)?;
+            crate::routes::static_pages::ensure_not_static(&state.pool, domain).await?;
         }
     }
     if let Some(certificate_id) = body.panel_certificate_id {
