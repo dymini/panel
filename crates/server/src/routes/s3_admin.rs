@@ -8,23 +8,25 @@ use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Json;
 use chrono::{DateTime, NaiveDate, Utc};
 use futures_util::StreamExt;
 use object_store::ObjectStoreExt;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::audit;
 use crate::auth::AuthUser;
+use crate::backup;
 use crate::error::ApiError;
+use crate::routes::panel_backups::VerifyLock;
 use crate::s3;
 use crate::state::AppState;
 
-use super::catalog::{bad, not_found};
+use super::catalog::{bad, conflict, not_found};
 
 /// Objects counted by one usage scan.
 const USAGE_LIMIT: usize = 200_000;
@@ -39,6 +41,18 @@ pub fn router() -> axum::Router<AppState> {
         .route(
             "/api/v1/s3-destinations/{id}/objects",
             get(objects).delete(delete_object),
+        )
+        .route(
+            "/api/v1/s3-destinations/{id}/verify-backup",
+            post(verify_storage_backup),
+        )
+        .route(
+            "/api/v1/s3-destinations/{id}/verifications",
+            get(list_verifications),
+        )
+        .route(
+            "/api/v1/s3-destinations/{id}/verifications/{verification_id}",
+            get(get_verification),
         )
 }
 
@@ -113,6 +127,43 @@ pub struct BucketListing {
 pub struct DeletedObject {
     pub key: String,
     pub deleted: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct VerifyStorageBackup {
+    /// Object key inside the S3 destination bucket to verify.
+    pub key: String,
+    /// Optional passphrase for encrypted backups. When omitted for a backup
+    /// created by this panel, the matching job's saved passphrase is used.
+    #[serde(default)]
+    pub passphrase: Option<String>,
+    /// Optional 64-character hex SHA-256 digest to compare against the object.
+    #[serde(default)]
+    pub expected_checksum: Option<String>,
+}
+
+#[derive(Serialize, ToSchema, sqlx::FromRow)]
+pub struct StorageBackupVerification {
+    pub id: Uuid,
+    pub destination_id: Uuid,
+    pub object_key: String,
+    pub run_id: Option<Uuid>,
+    pub status: String,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub size_bytes: Option<i64>,
+    pub sha256: Option<String>,
+    pub encrypted: Option<bool>,
+    pub compression: Option<String>,
+    pub detected_format: Option<String>,
+    pub details: Option<Value>,
+    pub error: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct VerificationsQuery {
+    pub key: Option<String>,
+    pub limit: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -368,4 +419,381 @@ async fn delete_object(
     )
     .await;
     Ok(Json(DeletedObject { key, deleted: true }))
+}
+
+fn validate_checksum_hex(value: Option<&str>) -> Result<Option<String>, ApiError> {
+    let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if raw.len() != 64 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad(
+            "invalid_checksum",
+            "expected_checksum must be a 64-character hexadecimal SHA-256 digest",
+        ));
+    }
+    Ok(Some(raw.to_ascii_lowercase()))
+}
+
+pub(crate) struct StorageVerifyParams {
+    pub destination_id: Uuid,
+    pub key: String,
+    pub run_id: Option<Uuid>,
+    pub sync_panel_run: bool,
+    pub passphrase: Option<String>,
+    pub expected_checksum: Option<String>,
+    pub actor_id: Uuid,
+    pub via_mcp: bool,
+}
+
+pub(crate) async fn start_storage_verification(
+    state: &AppState,
+    params: StorageVerifyParams,
+) -> Result<(StatusCode, Json<StorageBackupVerification>), ApiError> {
+    let key = params.key.trim_matches('/').to_owned();
+    if key.is_empty() || key.len() > 1024 {
+        return Err(bad("invalid_key", "key must be 1 to 1024 characters"));
+    }
+    let path =
+        s3::object_path(&key).map_err(|_| bad("invalid_key", "key is not a valid object path"))?;
+    let expected_checksum = validate_checksum_hex(params.expected_checksum.as_deref())?;
+    let destination = s3::load_destination(state, params.destination_id).await?;
+    // Verify the object exists in storage before queueing background work.
+    match tokio::time::timeout(LIST_TIMEOUT, destination.store.head(&path)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(object_store::Error::NotFound { .. })) => {
+            return Err(not_found("backup object not found in S3 destination"));
+        }
+        Ok(Err(error)) => return Err(storage_error(s3::clean_error(&error.to_string()))),
+        Err(_) => return Err(storage_error("timed out checking object in storage")),
+    }
+    let Some(lock) = VerifyLock::try_acquire(&state.pool).await? else {
+        return Err(conflict(
+            "verification_busy",
+            "a backup verification is already running",
+        ));
+    };
+    let row: StorageBackupVerification = sqlx::query_as(
+        "INSERT INTO storage_backup_verifications(destination_id, object_key, run_id, status) \
+         VALUES($1, $2, $3, 'running') \
+         RETURNING id, destination_id, object_key, run_id, status, started_at, finished_at, \
+                   size_bytes, sha256, encrypted, compression, detected_format, details, error",
+    )
+    .bind(params.destination_id)
+    .bind(&key)
+    .bind(params.run_id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    if params.sync_panel_run {
+        if let Some(run_id) = params.run_id {
+            let _ = sqlx::query(
+                "INSERT INTO panel_backup_verifications(run_id, destination_id, status) \
+                 VALUES($1, $2, 'running') \
+                 ON CONFLICT(run_id, destination_id) DO UPDATE \
+                 SET status='running', started_at=now(), finished_at=NULL, manifest=NULL, error=NULL",
+            )
+            .bind(run_id)
+            .bind(params.destination_id)
+            .execute(&state.pool)
+            .await;
+        }
+    }
+    audit::record(
+        &state.pool,
+        Some(params.actor_id),
+        "s3.backup_verify",
+        "s3_destination",
+        Some(&params.destination_id.to_string()),
+        json!({
+            "verification_id": row.id,
+            "key": key,
+            "run_id": params.run_id,
+            "via_mcp": params.via_mcp,
+        }),
+        None,
+    )
+    .await;
+
+    let state = state.clone();
+    let verification_id = row.id;
+    let destination_id = params.destination_id;
+    let run_id = params.run_id;
+    let sync_panel_run = params.sync_panel_run;
+    let passphrase = params.passphrase;
+    tokio::spawn(async move {
+        let result = tokio::time::timeout(Duration::from_secs(600), async {
+            let stream = s3::download(destination.store, &key).await.map_err(|_| {
+                anyhow::anyhow!("download stream error: object could not be downloaded")
+            })?;
+            crate::panel::verify_storage_object(
+                stream,
+                &key,
+                passphrase.as_deref(),
+                expected_checksum.as_deref(),
+                &state.config,
+            )
+            .await
+        })
+        .await;
+        match result {
+            Ok(Ok(report)) => {
+                let size_i64 = i64::try_from(report.size_bytes).ok();
+                let _ = sqlx::query(
+                    "UPDATE storage_backup_verifications \
+                     SET status='succeeded', finished_at=now(), size_bytes=$2, sha256=$3, \
+                         encrypted=$4, compression=$5, detected_format=$6, details=$7, error=NULL \
+                     WHERE id=$1",
+                )
+                .bind(verification_id)
+                .bind(size_i64)
+                .bind(&report.sha256)
+                .bind(report.encrypted)
+                .bind(&report.compression)
+                .bind(&report.detected_format)
+                .bind(&report.details)
+                .execute(&state.pool)
+                .await;
+                if sync_panel_run {
+                    if let Some(run_id) = run_id {
+                        let _ = sqlx::query(
+                            "UPDATE panel_backup_verifications \
+                             SET status='succeeded', finished_at=now(), manifest=$3, error=NULL \
+                             WHERE run_id=$1 AND destination_id=$2",
+                        )
+                        .bind(run_id)
+                        .bind(destination_id)
+                        .bind(&report.details)
+                        .execute(&state.pool)
+                        .await;
+                    }
+                }
+            }
+            Ok(Err(err)) => {
+                let message = crate::panel::classify_verify_error(&err);
+                let _ = sqlx::query(
+                    "UPDATE storage_backup_verifications \
+                     SET status='failed', finished_at=now(), error=$2 WHERE id=$1",
+                )
+                .bind(verification_id)
+                .bind(&message)
+                .execute(&state.pool)
+                .await;
+                if sync_panel_run {
+                    if let Some(run_id) = run_id {
+                        let _ = sqlx::query(
+                            "UPDATE panel_backup_verifications \
+                             SET status='failed', finished_at=now(), manifest=NULL, error=$3 \
+                             WHERE run_id=$1 AND destination_id=$2",
+                        )
+                        .bind(run_id)
+                        .bind(destination_id)
+                        .bind(&message)
+                        .execute(&state.pool)
+                        .await;
+                    }
+                }
+                crate::events::record(
+                    &state.pool,
+                    crate::events::Event::warning(
+                        "backup.storage_verify_failed",
+                        "Storage backup verification failed",
+                    )
+                    .message(message)
+                    .payload(json!({
+                        "verification_id": verification_id,
+                        "destination_id": destination_id,
+                        "key": key,
+                        "run_id": run_id,
+                    })),
+                )
+                .await;
+            }
+            Err(_) => {
+                let message = "Verification timed out after ten minutes.".to_owned();
+                let _ = sqlx::query(
+                    "UPDATE storage_backup_verifications \
+                     SET status='failed', finished_at=now(), error=$2 WHERE id=$1",
+                )
+                .bind(verification_id)
+                .bind(&message)
+                .execute(&state.pool)
+                .await;
+                if sync_panel_run {
+                    if let Some(run_id) = run_id {
+                        let _ = sqlx::query(
+                            "UPDATE panel_backup_verifications \
+                             SET status='failed', finished_at=now(), manifest=NULL, error=$3 \
+                             WHERE run_id=$1 AND destination_id=$2",
+                        )
+                        .bind(run_id)
+                        .bind(destination_id)
+                        .bind(&message)
+                        .execute(&state.pool)
+                        .await;
+                    }
+                }
+            }
+        }
+        lock.release().await;
+    });
+
+    Ok((StatusCode::ACCEPTED, Json(row)))
+}
+
+async fn verify_storage_backup(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<VerifyStorageBackup>,
+) -> Result<(StatusCode, Json<StorageBackupVerification>), ApiError> {
+    auth.require_admin()?;
+    auth.require_write()?;
+    let key = body.key.trim_matches('/').to_owned();
+    if key.is_empty() || key.len() > 1024 {
+        return Err(bad("invalid_key", "key must be 1 to 1024 characters"));
+    }
+    // If this object belongs to a backup run created by this panel, automatically
+    // link its run_id and fall back to its saved passphrase and checksum when omitted.
+    let matched: Option<(Uuid, Uuid, Option<String>, Value)> = sqlx::query_as(
+        "SELECT id, job_id, checksum, meta FROM backup_runs \
+         WHERE kind = 'backup' AND status IN ('succeeded', 'partial') \
+           AND $1 = ANY(object_keys) AND $2 = ANY(destination_ids) \
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(&key)
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+
+    let mut run_id = None;
+    let mut sync_panel_run = false;
+    let mut passphrase = body.passphrase.filter(|p| !p.is_empty());
+    let mut expected_checksum = body.expected_checksum.filter(|c| !c.trim().is_empty());
+
+    if let Some((matched_run, job_id, run_checksum, meta)) = matched {
+        run_id = Some(matched_run);
+        sync_panel_run = matches!(
+            meta["target_kind"].as_str(),
+            Some("panel_db" | "panel_settings")
+        );
+        if expected_checksum.is_none() {
+            expected_checksum = run_checksum.filter(|c| c.len() == 64);
+        }
+        if passphrase.is_none() {
+            if let Ok(job) = backup::load_job(&state, job_id).await {
+                passphrase = job.passphrase;
+            }
+        }
+    }
+
+    start_storage_verification(
+        &state,
+        StorageVerifyParams {
+            destination_id: id,
+            key,
+            run_id,
+            sync_panel_run,
+            passphrase,
+            expected_checksum,
+            actor_id: auth.id,
+            via_mcp: auth.via_mcp,
+        },
+    )
+    .await
+}
+
+async fn mark_stale_storage_verifications(
+    state: &AppState,
+    rows: &mut [StorageBackupVerification],
+) {
+    let now = Utc::now();
+    for item in rows.iter_mut() {
+        if item.status == "running" && now - item.started_at > chrono::Duration::minutes(15) {
+            item.status = "failed".into();
+            item.finished_at = Some(now);
+            item.error = Some("Verification was interrupted; run it again.".into());
+            let _ = sqlx::query(
+                "UPDATE storage_backup_verifications \
+                 SET status='failed', finished_at=now(), error='Verification was interrupted; run it again.' \
+                 WHERE id=$1 AND status='running'",
+            )
+            .bind(item.id)
+            .execute(&state.pool)
+            .await;
+        }
+    }
+}
+
+async fn list_verifications(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    Query(query): Query<VerificationsQuery>,
+) -> Result<Json<Vec<StorageBackupVerification>>, ApiError> {
+    auth.require_admin()?;
+    ensure_exists(&state, id).await?;
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let key_filter = query
+        .key
+        .map(|k| k.trim_matches('/').to_owned())
+        .filter(|k| !k.is_empty());
+    let mut rows: Vec<StorageBackupVerification> = sqlx::query_as(
+        "SELECT id, destination_id, object_key, run_id, status, started_at, finished_at, \
+                size_bytes, sha256, encrypted, compression, detected_format, details, error \
+         FROM storage_backup_verifications \
+         WHERE destination_id = $1 AND ($2::text IS NULL OR object_key = $2) \
+         ORDER BY started_at DESC LIMIT $3",
+    )
+    .bind(id)
+    .bind(key_filter)
+    .bind(limit)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    mark_stale_storage_verifications(&state, &mut rows).await;
+    Ok(Json(rows))
+}
+
+async fn get_verification(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((id, verification_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<StorageBackupVerification>, ApiError> {
+    auth.require_admin()?;
+    let mut row: StorageBackupVerification = sqlx::query_as(
+        "SELECT id, destination_id, object_key, run_id, status, started_at, finished_at, \
+                size_bytes, sha256, encrypted, compression, detected_format, details, error \
+         FROM storage_backup_verifications \
+         WHERE destination_id = $1 AND id = $2",
+    )
+    .bind(id)
+    .bind(verification_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::database)?
+    .ok_or_else(|| not_found("backup verification not found"))?;
+    mark_stale_storage_verifications(&state, std::slice::from_mut(&mut row)).await;
+    Ok(Json(row))
+}
+
+pub(crate) async fn list_verifications_for_run(
+    state: &AppState,
+    run_id: Uuid,
+    limit: i64,
+) -> Result<Vec<StorageBackupVerification>, ApiError> {
+    let mut rows: Vec<StorageBackupVerification> = sqlx::query_as(
+        "SELECT id, destination_id, object_key, run_id, status, started_at, finished_at, \
+                size_bytes, sha256, encrypted, compression, detected_format, details, error \
+         FROM storage_backup_verifications \
+         WHERE run_id = $1 \
+         ORDER BY started_at DESC LIMIT $2",
+    )
+    .bind(run_id)
+    .bind(limit.clamp(1, 100))
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    mark_stale_storage_verifications(state, &mut rows).await;
+    Ok(rows)
 }

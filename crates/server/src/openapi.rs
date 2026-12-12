@@ -36,7 +36,7 @@ use crate::routes::account::{
 use crate::routes::agents::{EnrollRequest, EnrollResponse, JoinToken};
 use crate::routes::backups::{
     BackupJobView, BackupRunView, DestinationView, EventView, RunAccepted, SaveBackupJob,
-    SaveDestination, TestResult,
+    SaveDestination, TestResult, VerifyBackupRun,
 };
 use crate::routes::builders::{
     BuilderCacheEntry, BuilderCacheFilter, BuilderCachePruned, BuilderInventory, BuilderJob,
@@ -124,7 +124,7 @@ use crate::routes::plugins::{
 };
 use crate::routes::s3_admin::{
     BucketListing, BucketObject, BucketUsage, DeletedObject, DestinationDay, DestinationJob,
-    DestinationStats,
+    DestinationStats, StorageBackupVerification, VerifyStorageBackup,
 };
 use crate::routes::security::{
     BlockView, EdgeStats, RateLimitStat, RateLimitView, SaveRateLimit, SecurityFindingView,
@@ -492,6 +492,9 @@ use crate::routes::mfa::{
         PanelBackupVerification,
         PanelBackupInventory,
         VerifyPanelBackup,
+        VerifyBackupRun,
+        VerifyStorageBackup,
+        StorageBackupVerification,
         UpdateOverview,
         UpdateSettings,
         UpdateStarted,
@@ -1529,6 +1532,33 @@ pub(crate) const ROUTES: &[Route] = &[
         status: 200,
     },
     Route {
+        path: "/api/v1/s3-destinations/{id}/verify-backup",
+        method: HttpMethod::Post,
+        tag: "backups",
+        summary: "Non-destructively verify any backup object stored in an S3 destination (SHA-256, optional decryption, decompression, and format/pg_restore/tar/settings validation)",
+        request: Some("VerifyStorageBackup"),
+        response: Some("StorageBackupVerification"),
+        status: 202,
+    },
+    Route {
+        path: "/api/v1/s3-destinations/{id}/verifications",
+        method: HttpMethod::Get,
+        tag: "backups",
+        summary: "List recent storage backup verification results for an S3 destination (optional ?key= and ?limit=1..200)",
+        request: None,
+        response: Some("[StorageBackupVerification]"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/s3-destinations/{id}/verifications/{verification_id}",
+        method: HttpMethod::Get,
+        tag: "backups",
+        summary: "Get one storage backup verification record by id",
+        request: None,
+        response: Some("StorageBackupVerification"),
+        status: 200,
+    },
+    Route {
         path: "/api/v1/services/{id}/logs",
         method: HttpMethod::Get,
         tag: "logs",
@@ -1770,6 +1800,24 @@ pub(crate) const ROUTES: &[Route] = &[
         request: Some("RestoreRequest"),
         response: Some("RunAccepted"),
         status: 202,
+    },
+    Route {
+        path: "/api/v1/backup-runs/{id}/verify",
+        method: HttpMethod::Post,
+        tag: "backups",
+        summary: "Non-destructively verify a completed backup run copy from its S3 destination",
+        request: Some("VerifyBackupRun"),
+        response: Some("StorageBackupVerification"),
+        status: 202,
+    },
+    Route {
+        path: "/api/v1/backup-runs/{id}/verifications",
+        method: HttpMethod::Get,
+        tag: "backups",
+        summary: "List verification results for a backup run",
+        request: None,
+        response: Some("[StorageBackupVerification]"),
+        status: 200,
     },
     Route {
         path: "/api/v1/events",

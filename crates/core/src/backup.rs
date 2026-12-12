@@ -581,6 +581,34 @@ pub struct KeyVars<'a> {
     pub unix: i64,
 }
 
+/// Convert a dynamic key variable (job name, service name, engine) into an
+/// S3-safe ASCII segment so spaces or Unicode names never break backup runs.
+fn sanitize_key_segment(value: &str, fallback: &str) -> String {
+    let mut out = String::with_capacity(value.len().min(64));
+    let mut prev_dash = false;
+    for ch in value.chars() {
+        if out.len() >= 64 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch);
+            prev_dash = false;
+        } else if ch == '.' && !out.is_empty() && !out.ends_with('.') {
+            out.push('.');
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches(|c| c == '-' || c == '.');
+    if trimmed.is_empty() {
+        fallback.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 /// Build the object key: `prefix/template + extension`. Templates may use
 /// `{name}`, `{service}`, `{engine}`, `{timestamp}` (`YYYYMMDDTHHMMSSZ`),
 /// `{date}` (`YYYY-MM-DD`), and `{unix}`.
@@ -595,9 +623,9 @@ pub fn object_key(
         .ok_or_else(|| Error::Validation("invalid timestamp".into()))?;
     let mut name = template.to_owned();
     for (token, value) in [
-        ("{name}", vars.name.to_owned()),
-        ("{service}", vars.service.to_owned()),
-        ("{engine}", vars.engine.to_owned()),
+        ("{name}", sanitize_key_segment(vars.name, "backup")),
+        ("{service}", sanitize_key_segment(vars.service, "service")),
+        ("{engine}", sanitize_key_segment(vars.engine, "engine")),
         ("{timestamp}", time.format("%Y%m%dT%H%M%SZ").to_string()),
         ("{date}", time.format("%Y-%m-%d").to_string()),
         ("{unix}", vars.unix.to_string()),
@@ -847,6 +875,36 @@ mod tests {
         assert!(object_key("x", "../{name}", &vars, "").is_err());
         assert!(object_key("../x", "{name}", &vars, "").is_err());
         assert!(object_key("x", "a b", &vars, "").is_err());
+
+        // Spaces, slashes, dots, and Unicode in job/service names are sanitized
+        // rather than failing at backup runtime.
+        let unicode_vars = KeyVars {
+            name: "Sao lưu hàng ngày / prod..01",
+            service: "  ",
+            engine: "panel",
+            unix: 1_700_000_000,
+        };
+        let key = object_key(
+            "dymini-panel",
+            "{name}-{service}-{timestamp}",
+            &unicode_vars,
+            ".tar.zst.enc",
+        )
+        .unwrap();
+        assert!(key.starts_with("dymini-panel/"));
+        assert!(key.ends_with("-service-20231114T221320Z.tar.zst.enc"));
+        assert!(!key.contains(".."));
+        assert!(!key.contains(' '));
+        let all_unicode = KeyVars {
+            name: "備份",
+            service: "svc",
+            engine: "panel",
+            unix: 1_700_000_000,
+        };
+        assert_eq!(
+            object_key("p", "{name}-{unix}", &all_unicode, ".tar").unwrap(),
+            "p/backup-1700000000.tar"
+        );
     }
 
     #[test]

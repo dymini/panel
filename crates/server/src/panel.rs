@@ -347,6 +347,48 @@ pub(crate) async fn archive_with_manifest(
     Ok((tar_stream(work), manifest))
 }
 
+const MAX_VERIFY_DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_VERIFY_EXPAND_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+const MAX_VERIFY_META_BYTES: usize = 16 * 1024 * 1024;
+
+/// Run `pg_restore --list` non-destructively on a custom-format dump file and
+/// return the number of TOC items found.
+async fn verify_pg_dump_file(pg_restore: &Path, dump_path: &Path) -> anyhow::Result<usize> {
+    let output = tokio::process::Command::new(pg_restore)
+        .arg("--list")
+        .arg(dump_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => anyhow::anyhow!(
+                "pg_restore is not installed; install PostgreSQL client tools to verify PostgreSQL dumps"
+            ),
+            _ => anyhow::anyhow!("pg_restore could not be started: {error}"),
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail: String = stderr.trim().chars().take(400).collect();
+        if detail.is_empty() {
+            bail!(
+                "pg_restore --list rejected the dump; use a compatible PostgreSQL client version"
+            );
+        }
+        bail!("pg_restore --list failed: {detail}");
+    }
+    let items = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            !trimmed.is_empty() && !trimmed.starts_with(';')
+        })
+        .count();
+    Ok(items)
+}
+
 pub(crate) async fn verify_backup(
     mut stream: ByteStream,
     expected: &str,
@@ -366,16 +408,20 @@ pub(crate) async fn verify_backup(
         .await?;
     let mut hash = Sha256::new();
     let mut size = 0u64;
-    while let Some(chunk) = stream.try_next().await? {
+    while let Some(chunk) = stream
+        .try_next()
+        .await
+        .map_err(|error| anyhow::anyhow!("download stream error: {error}"))?
+    {
         size += chunk.len() as u64;
-        if size > 4 * 1024 * 1024 * 1024 {
+        if size > MAX_VERIFY_DOWNLOAD_BYTES {
             bail!("verification download exceeds the 4 GiB limit");
         }
         hash.update(&chunk);
         file.write_all(&chunk).await?;
     }
     file.shutdown().await?;
-    if hex::encode(hash.finalize()) != expected {
+    if hex::encode(hash.finalize()) != expected.to_ascii_lowercase() {
         bail!("backup checksum mismatch");
     }
     let file = tokio::fs::File::open(&path).await?;
@@ -391,14 +437,14 @@ pub(crate) async fn verify_backup(
     let dir = work.path.clone();
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         use std::io::Read;
-        let mut reader = reader.take(16 * 1024 * 1024 * 1024 + 1);
+        let mut reader = reader.take(MAX_VERIFY_EXPAND_BYTES + 1);
         if settings_only {
             let mut bytes = Vec::new();
             reader
                 .by_ref()
-                .take(16 * 1024 * 1024 + 1)
+                .take(MAX_VERIFY_META_BYTES as u64 + 1)
                 .read_to_end(&mut bytes)?;
-            if bytes.len() > 16 * 1024 * 1024 {
+            if bytes.len() > MAX_VERIFY_META_BYTES {
                 bail!("settings export exceeds 16 MiB");
             }
             let settings: Value = serde_json::from_slice(&bytes)?;
@@ -423,8 +469,8 @@ pub(crate) async fn verify_backup(
                 total = total
                     .checked_add(entry.size())
                     .context("archive size overflow")?;
-                if total > 16 * 1024 * 1024 * 1024
-                    || (name != DUMP && entry.size() > 16 * 1024 * 1024)
+                if total > MAX_VERIFY_EXPAND_BYTES
+                    || (name != DUMP && entry.size() > MAX_VERIFY_META_BYTES as u64)
                 {
                     bail!("verification archive expansion limit exceeded");
                 }
@@ -452,6 +498,9 @@ pub(crate) async fn verify_backup(
         Ok(())
     })
     .await??;
+    if !work.file(SETTINGS).exists() {
+        bail!("missing required entry '{SETTINGS}' in backup archive");
+    }
     let settings: Value = serde_json::from_slice(&std::fs::read(work.file(SETTINGS))?)?;
     if !matches!(
         settings["format"].as_str(),
@@ -465,6 +514,11 @@ pub(crate) async fn verify_backup(
             serde_json::json!({"format":"dymini-panel-settings-export","version":1,"dymini_panel_version":settings.get("dymini_panel_version").or_else(|| settings.get("rudder_version")).cloned().unwrap_or(serde_json::Value::Null),"contents":[SETTINGS],"sql_check":"not_applicable"}),
         );
     }
+    for required in [MANIFEST, MASTER_KEY, DUMP] {
+        if !work.file(required).exists() {
+            bail!("missing required entry '{required}' in panel backup archive");
+        }
+    }
     let manifest: Manifest = serde_json::from_slice(&std::fs::read(work.file(MANIFEST))?)?;
     if !matches!(manifest.format.as_str(), FORMAT | LEGACY_FORMAT)
         || manifest.version != FORMAT_VERSION
@@ -474,22 +528,536 @@ pub(crate) async fn verify_backup(
         bail!("unsupported panel manifest");
     }
     let _key = parse_key(&std::fs::read_to_string(work.file(MASTER_KEY))?)?;
-    let result = tokio::process::Command::new(&config.pg_restore)
-        .arg("--list")
-        .arg(work.file(DUMP))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .status()
-        .await
-        .context("pg_restore is required to verify the SQL dump")?;
-    if !result.success() {
-        bail!("pg_restore --list rejected the dump; use a compatible PostgreSQL client version");
-    }
+    let dump_entries = verify_pg_dump_file(&config.pg_restore, &work.file(DUMP)).await?;
     let mut result = serde_json::to_value(manifest)?;
     result["contents"] = serde_json::json!(ENTRIES);
     result["sql_check"] = Value::from("pg_restore --list (no SQL executed)");
+    result["dump_entries"] = Value::from(dump_entries);
     Ok(result)
+}
+
+/// Outcome of verifying an arbitrary backup object stored in an S3 destination.
+#[derive(Debug, Clone)]
+pub(crate) struct StorageVerifyReport {
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub encrypted: bool,
+    pub compression: String,
+    pub detected_format: String,
+    pub details: Value,
+}
+
+/// Strip `.enc` and compression extensions to recover the inner payload extension hint.
+fn inner_extension_hint(object_key: &str) -> String {
+    let mut name = object_key
+        .rsplit('/')
+        .next()
+        .unwrap_or(object_key)
+        .to_ascii_lowercase();
+    if let Some(stripped) = name.strip_suffix(".enc") {
+        name = stripped.to_owned();
+    }
+    for ext in [".zst", ".gz", ".gzip"] {
+        if let Some(stripped) = name.strip_suffix(ext) {
+            name = stripped.to_owned();
+            break;
+        }
+    }
+    name.rsplit_once('.')
+        .map(|(_, ext)| format!(".{ext}"))
+        .unwrap_or_default()
+}
+
+fn looks_like_tar(head: &[u8]) -> bool {
+    head.len() >= 263 && &head[257..262] == b"ustar"
+}
+
+fn detect_sql_dialect(head: &[u8]) -> Option<&'static str> {
+    let text = std::str::from_utf8(head).ok()?;
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("postgresql database") || lower.contains("pg_dump") {
+        Some("postgresql")
+    } else if lower.contains("mariadb dump") {
+        Some("mariadb")
+    } else if lower.contains("mysql dump") || lower.contains("mysqldump") {
+        Some("mysql")
+    } else {
+        None
+    }
+}
+
+fn looks_like_sql(head: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(head) else {
+        return false;
+    };
+    let trimmed = text.trim_start();
+    trimmed.starts_with("--")
+        || trimmed.starts_with("/*")
+        || trimmed.starts_with("SET ")
+        || trimmed.starts_with("BEGIN")
+        || trimmed.starts_with("CREATE ")
+        || trimmed.starts_with("DROP ")
+        || trimmed.starts_with("INSERT ")
+        || trimmed.starts_with("USE ")
+}
+
+/// Download and non-destructively verify any backup object from an S3 bucket.
+///
+/// Auto-detects `RDRENC01` encryption, zstd/gzip compression, and payload type
+/// (panel backup archive, settings export, PostgreSQL custom dump, SQL dump,
+/// volume/Redis tar archive, MongoDB archive, or generic archive).
+pub(crate) async fn verify_storage_object(
+    mut stream: ByteStream,
+    object_key: &str,
+    passphrase: Option<&str>,
+    expected_checksum: Option<&str>,
+    config: &Config,
+) -> anyhow::Result<StorageVerifyReport> {
+    use sha2::{Digest, Sha256};
+    use tokio::io::AsyncWriteExt;
+
+    let work = WorkDir::create(&config.data_dir.join("tmp"), "storage-verify")?;
+    let download_path = work.file("download");
+    write_private(&download_path, b"")?;
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .open(&download_path)
+        .await?;
+    let mut hash = Sha256::new();
+    let mut size = 0u64;
+    let mut magic = [0u8; 8];
+    let mut magic_len = 0usize;
+    while let Some(chunk) = stream
+        .try_next()
+        .await
+        .map_err(|error| anyhow::anyhow!("download stream error: {error}"))?
+    {
+        size += chunk.len() as u64;
+        if size > MAX_VERIFY_DOWNLOAD_BYTES {
+            bail!("verification download exceeds the 4 GiB limit");
+        }
+        if magic_len < magic.len() {
+            let take = (magic.len() - magic_len).min(chunk.len());
+            magic[magic_len..magic_len + take].copy_from_slice(&chunk[..take]);
+            magic_len += take;
+        }
+        hash.update(&chunk);
+        file.write_all(&chunk).await?;
+    }
+    file.shutdown().await?;
+    if size == 0 {
+        bail!("the backup object is empty");
+    }
+    let sha256 = hex::encode(hash.finalize());
+    if let Some(expected) = expected_checksum.filter(|s| !s.trim().is_empty()) {
+        if sha256 != expected.trim().to_ascii_lowercase() {
+            bail!("backup checksum mismatch");
+        }
+    }
+
+    let encrypted = magic_len == magic.len() && &magic == dymini_panel_core::ENVELOPE_MAGIC;
+    let file = tokio::fs::File::open(&download_path).await?;
+    let mut decoded: ByteStream =
+        Box::pin(ReaderStream::new(file).map_err(|e| Error::Node(e.to_string())));
+    if encrypted {
+        let passphrase = passphrase
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "passphrase required: this backup object is encrypted; provide its passphrase to verify it"
+                )
+            })?;
+        decoded = pipeline::decrypt(decoded, passphrase);
+    }
+
+    let first = match decoded.next().await {
+        Some(Ok(chunk)) => chunk,
+        Some(Err(error)) => bail!("{error}"),
+        None => bail!("the decrypted backup stream is empty"),
+    };
+    let compression = if first.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        Compression::Zstd
+    } else if first.starts_with(&[0x1f, 0x8b]) {
+        Compression::Gzip
+    } else {
+        Compression::None
+    };
+    let combined: ByteStream =
+        Box::pin(futures_util::stream::once(async move { Ok(first) }).chain(decoded));
+    let plain_stream = pipeline::decompress(combined, compression);
+    let reader = SyncIoBridge::new(StreamReader::new(
+        plain_stream.map_err(|e| std::io::Error::other(e.to_string())),
+    ));
+    let dir = work.path.clone();
+    let ext_hint = inner_extension_hint(object_key);
+
+    enum Inspected {
+        PanelBackup {
+            uncompressed_bytes: u64,
+        },
+        PanelSettings {
+            settings: Value,
+            uncompressed_bytes: u64,
+        },
+        Json {
+            uncompressed_bytes: u64,
+        },
+        PostgresDump {
+            dump_path: PathBuf,
+            uncompressed_bytes: u64,
+        },
+        TarArchive {
+            entries: usize,
+            sample_entries: Vec<String>,
+            uncompressed_bytes: u64,
+            is_redis: bool,
+        },
+        SqlDump {
+            dialect: Option<&'static str>,
+            uncompressed_bytes: u64,
+        },
+        BinaryArchive {
+            is_mongo: bool,
+            uncompressed_bytes: u64,
+        },
+    }
+
+    let inspected = tokio::task::spawn_blocking(move || -> anyhow::Result<Inspected> {
+        use std::io::Read;
+        let mut limited = reader.take(MAX_VERIFY_EXPAND_BYTES + 1);
+        let mut head = Vec::with_capacity(512);
+        while head.len() < 512 {
+            let mut buf = [0u8; 512];
+            let need = 512 - head.len();
+            let n = limited.read(&mut buf[..need])?;
+            if n == 0 {
+                break;
+            }
+            head.extend_from_slice(&buf[..n]);
+        }
+        if head.is_empty() {
+            bail!("the decompressed backup payload is empty");
+        }
+        let mut chained = std::io::Cursor::new(head.clone()).chain(&mut limited);
+
+        let is_pgdmp = head.starts_with(b"PGDMP");
+        let is_tar = looks_like_tar(&head)
+            || (ext_hint == ".tar" && (head.iter().all(|b| *b == 0) || head.len() >= 512));
+        let is_json = head
+            .iter()
+            .find(|b| !b.is_ascii_whitespace())
+            .is_some_and(|b| *b == b'{')
+            || ext_hint == ".json";
+
+        let outcome = if is_pgdmp || ext_hint == ".dump" {
+            if !is_pgdmp {
+                bail!("invalid PostgreSQL custom dump header (expected PGDMP)");
+            }
+            let dump_path = dir.join("verify.pgdump");
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            opts.mode(0o600);
+            let mut out = opts.open(&dump_path)?;
+            let uncompressed_bytes = std::io::copy(&mut chained, &mut out)?;
+            Inspected::PostgresDump {
+                dump_path,
+                uncompressed_bytes,
+            }
+        } else if is_tar {
+            let mut archive = tar::Archive::new(&mut chained);
+            let mut total_bytes = 0u64;
+            let mut entries = 0usize;
+            let mut sample_entries = Vec::new();
+            let mut panel_dir_used = false;
+            let mut panel_entries = std::collections::BTreeSet::new();
+            let mut has_non_panel = false;
+            let mut is_redis = false;
+            let panel_dir = dir.join("panel");
+            for entry in archive.entries()? {
+                let mut entry = entry?;
+                let path = entry.path()?.to_string_lossy().into_owned();
+                let name = path.strip_prefix("./").unwrap_or(&path).to_owned();
+                let entry_size = entry.size();
+                total_bytes = total_bytes
+                    .checked_add(entry_size)
+                    .context("archive size overflow")?;
+                if total_bytes > MAX_VERIFY_EXPAND_BYTES {
+                    bail!("verification archive expansion limit exceeded");
+                }
+                entries += 1;
+                if sample_entries.len() < 50 && !name.is_empty() {
+                    sample_entries.push(name.clone());
+                }
+                if name == "dump.rdb"
+                    || name == "appendonlydir"
+                    || name.starts_with("appendonlydir/")
+                {
+                    is_redis = true;
+                }
+                if ENTRIES.contains(&name.as_str())
+                    && entry.header().entry_type().is_file()
+                    && !has_non_panel
+                {
+                    if name != DUMP && entry_size > MAX_VERIFY_META_BYTES as u64 {
+                        bail!("verification archive expansion limit exceeded");
+                    }
+                    if !panel_dir_used {
+                        std::fs::create_dir_all(&panel_dir)?;
+                        #[cfg(unix)]
+                        std::fs::set_permissions(
+                            &panel_dir,
+                            std::fs::Permissions::from_mode(0o700),
+                        )?;
+                        panel_dir_used = true;
+                    }
+                    let mut opts = std::fs::OpenOptions::new();
+                    opts.write(true).create_new(true);
+                    #[cfg(unix)]
+                    opts.mode(0o600);
+                    std::io::copy(&mut entry, &mut opts.open(panel_dir.join(&name))?)?;
+                    panel_entries.insert(name);
+                } else {
+                    has_non_panel = true;
+                    std::io::copy(&mut entry, &mut std::io::sink())?;
+                }
+            }
+            // Drain any trailing zero padding blocks and ensure the compressed/encrypted
+            // stream finishes cleanly without corruption or truncation.
+            let mut drain = [0u8; 8192];
+            loop {
+                let n = chained.read(&mut drain)?;
+                if n == 0 {
+                    break;
+                }
+            }
+            let is_panel = !has_non_panel && ENTRIES.iter().all(|req| panel_entries.contains(*req));
+            if is_panel {
+                Inspected::PanelBackup {
+                    uncompressed_bytes: total_bytes,
+                }
+            } else {
+                Inspected::TarArchive {
+                    entries,
+                    sample_entries,
+                    uncompressed_bytes: total_bytes,
+                    is_redis,
+                }
+            }
+        } else if is_json {
+            let mut bytes = Vec::new();
+            chained
+                .by_ref()
+                .take(MAX_VERIFY_META_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > MAX_VERIFY_META_BYTES {
+                bail!("JSON backup exceeds the 16 MiB verification limit");
+            }
+            let value: Value = serde_json::from_slice(&bytes)?;
+            let uncompressed_bytes = bytes.len() as u64;
+            if matches!(
+                value["format"].as_str(),
+                Some("dymini-panel-settings-export") | Some(LEGACY_SETTINGS_FORMAT)
+            ) && value["version"] == 1
+            {
+                Inspected::PanelSettings {
+                    settings: value,
+                    uncompressed_bytes,
+                }
+            } else {
+                Inspected::Json { uncompressed_bytes }
+            }
+        } else if ext_hint == ".sql" || looks_like_sql(&head) {
+            let dialect = detect_sql_dialect(&head);
+            let mut total = 0u64;
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = chained.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                total += n as u64;
+            }
+            Inspected::SqlDump {
+                dialect,
+                uncompressed_bytes: total,
+            }
+        } else {
+            let mut total = 0u64;
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = chained.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                total += n as u64;
+            }
+            Inspected::BinaryArchive {
+                is_mongo: ext_hint == ".archive",
+                uncompressed_bytes: total,
+            }
+        };
+
+        if limited.limit() == 0 {
+            bail!("verification archive expansion limit exceeded");
+        }
+        Ok(outcome)
+    })
+    .await??;
+
+    let (detected_format, details) = match inspected {
+        Inspected::PanelBackup { uncompressed_bytes } => {
+            let panel_dir = work.path.join("panel");
+            let settings: Value =
+                serde_json::from_slice(&std::fs::read(panel_dir.join(SETTINGS))?)?;
+            if !matches!(
+                settings["format"].as_str(),
+                Some("dymini-panel-settings-export") | Some(LEGACY_SETTINGS_FORMAT)
+            ) || settings["version"] != 1
+            {
+                bail!("invalid settings export inside panel backup");
+            }
+            let manifest: Manifest =
+                serde_json::from_slice(&std::fs::read(panel_dir.join(MANIFEST))?)?;
+            if !matches!(manifest.format.as_str(), FORMAT | LEGACY_FORMAT)
+                || manifest.version != FORMAT_VERSION
+                || manifest.dymini_panel_version.is_empty()
+                || manifest.migration < 0
+            {
+                bail!("unsupported panel manifest");
+            }
+            let _key = parse_key(&std::fs::read_to_string(panel_dir.join(MASTER_KEY))?)?;
+            let dump_entries =
+                verify_pg_dump_file(&config.pg_restore, &panel_dir.join(DUMP)).await?;
+            let mut details = serde_json::to_value(manifest)?;
+            details["contents"] = serde_json::json!(ENTRIES);
+            details["sql_check"] = Value::from("pg_restore --list (no SQL executed)");
+            details["dump_entries"] = Value::from(dump_entries);
+            details["uncompressed_bytes"] = Value::from(uncompressed_bytes);
+            ("panel_backup".to_owned(), details)
+        }
+        Inspected::PanelSettings {
+            settings,
+            uncompressed_bytes,
+        } => {
+            let details = serde_json::json!({
+                "format": "dymini-panel-settings-export",
+                "version": 1,
+                "dymini_panel_version": settings
+                    .get("dymini_panel_version")
+                    .or_else(|| settings.get("rudder_version"))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                "exported_at": settings.get("exported_at").cloned().unwrap_or(Value::Null),
+                "contents": [SETTINGS],
+                "sql_check": "not_applicable",
+                "uncompressed_bytes": uncompressed_bytes,
+            });
+            ("panel_settings".to_owned(), details)
+        }
+        Inspected::Json { uncompressed_bytes } => (
+            "json".to_owned(),
+            serde_json::json!({ "uncompressed_bytes": uncompressed_bytes }),
+        ),
+        Inspected::PostgresDump {
+            dump_path,
+            uncompressed_bytes,
+        } => {
+            let dump_entries = verify_pg_dump_file(&config.pg_restore, &dump_path).await?;
+            (
+                "postgres_dump".to_owned(),
+                serde_json::json!({
+                    "sql_check": "pg_restore --list (no SQL executed)",
+                    "dump_entries": dump_entries,
+                    "uncompressed_bytes": uncompressed_bytes,
+                }),
+            )
+        }
+        Inspected::TarArchive {
+            entries,
+            sample_entries,
+            uncompressed_bytes,
+            is_redis,
+        } => (
+            if is_redis {
+                "redis_archive".to_owned()
+            } else {
+                "tar_archive".to_owned()
+            },
+            serde_json::json!({
+                "entry_count": entries,
+                "sample_entries": sample_entries,
+                "uncompressed_bytes": uncompressed_bytes,
+            }),
+        ),
+        Inspected::SqlDump {
+            dialect,
+            uncompressed_bytes,
+        } => (
+            "sql_dump".to_owned(),
+            serde_json::json!({
+                "dialect": dialect.unwrap_or("sql"),
+                "uncompressed_bytes": uncompressed_bytes,
+            }),
+        ),
+        Inspected::BinaryArchive {
+            is_mongo,
+            uncompressed_bytes,
+        } => (
+            if is_mongo {
+                "mongo_archive".to_owned()
+            } else {
+                "binary_archive".to_owned()
+            },
+            serde_json::json!({
+                "uncompressed_bytes": uncompressed_bytes,
+            }),
+        ),
+    };
+
+    Ok(StorageVerifyReport {
+        size_bytes: size,
+        sha256,
+        encrypted,
+        compression: compression.as_str().to_owned(),
+        detected_format,
+        details,
+    })
+}
+
+/// Map an internal verification error to a concise, actionable user-facing message.
+pub(crate) fn classify_verify_error(error: &anyhow::Error) -> String {
+    let text = format!("{error:#}");
+    let lower = text.to_lowercase();
+    if lower.contains("download stream error") {
+        "The backup object could not be downloaded from storage.".into()
+    } else if lower.contains("checksum") {
+        "Stored SHA-256 does not match the downloaded object.".into()
+    } else if lower.contains("passphrase required") {
+        "This backup object is encrypted; provide its passphrase to verify it.".into()
+    } else if lower.contains("crypto")
+        || lower.contains("passphrase")
+        || lower.contains("not a dymini panel encrypted backup")
+        || lower.contains("truncated")
+    {
+        "Decryption/authentication failed; check the passphrase or verify the object is not truncated."
+            .into()
+    } else if lower.contains("pg_restore is not installed") {
+        "pg_restore is not installed on the panel host; install PostgreSQL client tools.".into()
+    } else if lower.contains("pg_restore") {
+        text
+    } else if lower.contains("limit") || lower.contains("exceeds") {
+        "The verification size limit was exceeded.".into()
+    } else if lower.contains("missing required entry") {
+        text
+    } else if lower.contains("empty") {
+        "The backup object is empty or contains no payload.".into()
+    } else if lower.contains("invalid postgresql custom dump") {
+        "Invalid PostgreSQL custom dump header (expected PGDMP).".into()
+    } else {
+        "The archive, compression stream, manifest, master key or settings export is invalid."
+            .into()
+    }
 }
 
 fn to_json(value: &impl Serialize) -> Result<Vec<u8>, Error> {
@@ -1238,6 +1806,165 @@ mod tests {
             .unwrap();
         assert_eq!(value, 7);
         let _ = std::fs::remove_file(&script);
+    }
+
+    #[tokio::test]
+    async fn verify_storage_object_inspects_encrypted_tar_settings_sql_and_rejects_corrupt() {
+        let work = WorkDir::create(&std::env::temp_dir(), "storage-verify-unit").unwrap();
+        let config = Config::from_map(
+            &std::collections::HashMap::from([
+                (
+                    "DATABASE_URL".into(),
+                    "postgres://dymini-panel:dymini-panel@localhost:5432/dymini-panel".into(),
+                ),
+                ("DYMINI_PANEL_MASTER_KEY".into(), "ab".repeat(32)),
+                (
+                    "DYMINI_PANEL_DATA_DIR".into(),
+                    work.path.display().to_string(),
+                ),
+            ]),
+            |_| unreachable!(),
+        )
+        .unwrap();
+        let to_stream = |data: Vec<u8>| -> ByteStream {
+            Box::pin(futures_util::stream::once(async move {
+                Ok(bytes::Bytes::from(data))
+            }))
+        };
+
+        // 1. Encrypted + zstd tar archive (volume backup)
+        let mut tar_buf = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tar_buf);
+            let payload = b"hello volume backup";
+            let mut header = tar::Header::new_gnu();
+            header.set_size(payload.len() as u64);
+            header.set_mode(0o644);
+            builder
+                .append_data(&mut header, "data/hello.txt", &payload[..])
+                .unwrap();
+            builder.finish().unwrap();
+        }
+        let sealed_tar = pipeline::collect(
+            pipeline::encrypt(
+                pipeline::compress(to_stream(tar_buf), Compression::Zstd, 3),
+                "secret-passphrase-123",
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let expected_sha = pipeline::sha256_of(to_stream(sealed_tar.clone()))
+            .await
+            .unwrap()
+            .0;
+
+        // Missing passphrase rejected cleanly
+        let err = verify_storage_object(
+            to_stream(sealed_tar.clone()),
+            "backups/vol.tar.zst.enc",
+            None,
+            None,
+            &config,
+        )
+        .await
+        .unwrap_err();
+        assert!(classify_verify_error(&err).contains("passphrase"));
+
+        // Wrong passphrase rejected cleanly
+        let err = verify_storage_object(
+            to_stream(sealed_tar.clone()),
+            "backups/vol.tar.zst.enc",
+            Some("wrong-passphrase-123"),
+            None,
+            &config,
+        )
+        .await
+        .unwrap_err();
+        assert!(classify_verify_error(&err).contains("Decryption"));
+
+        // Checksum mismatch rejected cleanly
+        let err = verify_storage_object(
+            to_stream(sealed_tar.clone()),
+            "backups/vol.tar.zst.enc",
+            Some("secret-passphrase-123"),
+            Some(&"0".repeat(64)),
+            &config,
+        )
+        .await
+        .unwrap_err();
+        assert!(classify_verify_error(&err).contains("SHA-256"));
+
+        // Valid encrypted tar passes
+        let report = verify_storage_object(
+            to_stream(sealed_tar.clone()),
+            "backups/vol.tar.zst.enc",
+            Some("secret-passphrase-123"),
+            Some(&expected_sha),
+            &config,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.sha256, expected_sha);
+        assert!(report.encrypted);
+        assert_eq!(report.compression, "zstd");
+        assert_eq!(report.detected_format, "tar_archive");
+        assert_eq!(report.details["entry_count"], 1);
+        assert_eq!(report.details["sample_entries"], json!(["data/hello.txt"]));
+
+        // 2. Unencrypted gzipped settings export
+        let settings_bytes = serde_json::to_vec(&json!({
+            "format": "dymini-panel-settings-export",
+            "version": 1,
+            "dymini_panel_version": "0.27.0",
+            "exported_at": "2026-12-12T00:00:00Z"
+        }))
+        .unwrap();
+        let gzipped_settings = pipeline::collect(pipeline::compress(
+            to_stream(settings_bytes),
+            Compression::Gzip,
+            6,
+        ))
+        .await
+        .unwrap();
+        let report = verify_storage_object(
+            to_stream(gzipped_settings),
+            "panel/settings.json.gz",
+            None,
+            None,
+            &config,
+        )
+        .await
+        .unwrap();
+        assert!(!report.encrypted);
+        assert_eq!(report.compression, "gzip");
+        assert_eq!(report.detected_format, "panel_settings");
+        assert_eq!(report.details["dymini_panel_version"], "0.27.0");
+
+        // 3. Plain SQL dump (uncompressed)
+        let sql_bytes =
+            b"-- PostgreSQL database cluster dump\nSET statement_timeout = 0;\n".to_vec();
+        let report = verify_storage_object(to_stream(sql_bytes), "db/all.sql", None, None, &config)
+            .await
+            .unwrap();
+        assert!(!report.encrypted);
+        assert_eq!(report.compression, "none");
+        assert_eq!(report.detected_format, "sql_dump");
+        assert_eq!(report.details["dialect"], "postgresql");
+
+        // 4. Truncated encrypted object fails cleanly
+        let mut truncated = sealed_tar;
+        truncated.truncate(truncated.len() / 2);
+        let err = verify_storage_object(
+            to_stream(truncated),
+            "backups/vol.tar.zst.enc",
+            Some("secret-passphrase-123"),
+            None,
+            &config,
+        )
+        .await
+        .unwrap_err();
+        assert!(classify_verify_error(&err).contains("Decryption"));
     }
 
     struct TempDb {

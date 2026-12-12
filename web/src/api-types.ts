@@ -800,6 +800,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/backup-runs/{id}/verifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List verification results for a backup run */
+        get: operations["get_v1_backup-runs__id__verifications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backup-runs/{id}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Non-destructively verify a completed backup run copy from its S3 destination */
+        post: operations["post_v1_backup-runs__id__verify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/build-queue/{id}/cancel": {
         parameters: {
             query?: never;
@@ -2879,6 +2913,57 @@ export interface paths {
         get: operations["get_v1_s3-destinations__id__usage"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/s3-destinations/{id}/verifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List recent storage backup verification results for an S3 destination (optional ?key= and ?limit=1..200) */
+        get: operations["get_v1_s3-destinations__id__verifications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/s3-destinations/{id}/verifications/{verification_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get one storage backup verification record by id */
+        get: operations["get_v1_s3-destinations__id__verifications__verification_id_"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/s3-destinations/{id}/verify-backup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Non-destructively verify any backup object stored in an S3 destination (SHA-256, optional decryption, decompression, and format/pg_restore/tar/settings validation) */
+        post: operations["post_v1_s3-destinations__id__verify-backup"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7116,6 +7201,7 @@ export interface components {
             encrypted: boolean;
             /** Format: uuid */
             job_id: string;
+            job_name: string;
             key: string;
             manifest?: unknown;
             presence: string;
@@ -7123,6 +7209,7 @@ export interface components {
             run_id: string;
             /** Format: int64 */
             size_bytes?: number | null;
+            target_kind: string;
             verification?: components["schemas"]["PanelBackupVerification"] | null;
             version?: string | null;
         };
@@ -8212,6 +8299,28 @@ export interface components {
             /** Format: double */
             tx_bytes?: number | null;
         };
+        StorageBackupVerification: {
+            compression?: string | null;
+            /** Format: uuid */
+            destination_id: string;
+            details?: unknown;
+            detected_format?: string | null;
+            encrypted?: boolean | null;
+            error?: string | null;
+            /** Format: date-time */
+            finished_at?: string | null;
+            /** Format: uuid */
+            id: string;
+            object_key: string;
+            /** Format: uuid */
+            run_id?: string | null;
+            sha256?: string | null;
+            /** Format: int64 */
+            size_bytes?: number | null;
+            /** Format: date-time */
+            started_at: string;
+            status: string;
+        };
         SwitchEdgeProxy: {
             engine: components["schemas"]["EdgeEngine"];
         };
@@ -8673,6 +8782,15 @@ export interface components {
             role: string;
             totp_enabled: boolean;
         };
+        VerifyBackupRun: {
+            /**
+             * Format: uuid
+             * @description Destination copy to verify. Defaults to the run's first available destination.
+             */
+            destination_id?: string | null;
+            /** @description Optional passphrase override if the job's stored passphrase has changed. */
+            passphrase?: string | null;
+        };
         VerifyEnvResult: {
             /** @description The value typed matches the saved one exactly. */
             matches: boolean;
@@ -8684,6 +8802,22 @@ export interface components {
         VerifyPanelBackup: {
             /** Format: uuid */
             destination_id: string;
+            /**
+             * @description Optional passphrase override when verifying an older backup encrypted
+             *     with a different passphrase than the job currently stores.
+             */
+            passphrase?: string | null;
+        };
+        VerifyStorageBackup: {
+            /** @description Optional 64-character hex SHA-256 digest to compare against the object. */
+            expected_checksum?: string | null;
+            /** @description Object key inside the S3 destination bucket to verify. */
+            key: string;
+            /**
+             * @description Optional passphrase for encrypted backups. When omitted for a backup
+             *     created by this panel, the matching job's saved passphrase is used.
+             */
+            passphrase?: string | null;
         };
         ZonePublishResult: {
             errors: string[];
@@ -9950,6 +10084,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunAccepted"];
+                };
+            };
+        };
+    };
+    "get_v1_backup-runs__id__verifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List verification results for a backup run */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageBackupVerification"][];
+                };
+            };
+        };
+    };
+    "post_v1_backup-runs__id__verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["VerifyBackupRun"];
+            };
+        };
+        responses: {
+            /** @description Non-destructively verify a completed backup run copy from its S3 destination */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageBackupVerification"];
                 };
             };
         };
@@ -13126,6 +13304,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BucketUsage"];
+                };
+            };
+        };
+    };
+    "get_v1_s3-destinations__id__verifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List recent storage backup verification results for an S3 destination (optional ?key= and ?limit=1..200) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageBackupVerification"][];
+                };
+            };
+        };
+    };
+    "get_v1_s3-destinations__id__verifications__verification_id_": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get one storage backup verification record by id */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageBackupVerification"];
+                };
+            };
+        };
+    };
+    "post_v1_s3-destinations__id__verify-backup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["VerifyStorageBackup"];
+            };
+        };
+        responses: {
+            /** @description Non-destructively verify any backup object stored in an S3 destination (SHA-256, optional decryption, decompression, and format/pg_restore/tar/settings validation) */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageBackupVerification"];
                 };
             };
         };

@@ -1349,6 +1349,60 @@
         }
       }
     },
+    "/api/v1/backup-runs/{id}/verifications": {
+      "get": {
+        "tags": [
+          "backups"
+        ],
+        "summary": "List verification results for a backup run",
+        "operationId": "get_v1_backup-runs__id__verifications",
+        "responses": {
+          "200": {
+            "description": "List verification results for a backup run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StorageBackupVerification"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/backup-runs/{id}/verify": {
+      "post": {
+        "tags": [
+          "backups"
+        ],
+        "summary": "Non-destructively verify a completed backup run copy from its S3 destination",
+        "operationId": "post_v1_backup-runs__id__verify",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyBackupRun"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Non-destructively verify a completed backup run copy from its S3 destination",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageBackupVerification"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/build-queue/{id}/cancel": {
       "post": {
         "tags": [
@@ -4869,6 +4923,81 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BucketUsage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/s3-destinations/{id}/verifications": {
+      "get": {
+        "tags": [
+          "backups"
+        ],
+        "summary": "List recent storage backup verification results for an S3 destination (optional ?key= and ?limit=1..200)",
+        "operationId": "get_v1_s3-destinations__id__verifications",
+        "responses": {
+          "200": {
+            "description": "List recent storage backup verification results for an S3 destination (optional ?key= and ?limit=1..200)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StorageBackupVerification"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/s3-destinations/{id}/verifications/{verification_id}": {
+      "get": {
+        "tags": [
+          "backups"
+        ],
+        "summary": "Get one storage backup verification record by id",
+        "operationId": "get_v1_s3-destinations__id__verifications__verification_id_",
+        "responses": {
+          "200": {
+            "description": "Get one storage backup verification record by id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageBackupVerification"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/s3-destinations/{id}/verify-backup": {
+      "post": {
+        "tags": [
+          "backups"
+        ],
+        "summary": "Non-destructively verify any backup object stored in an S3 destination (SHA-256, optional decryption, decompression, and format/pg_restore/tar/settings validation)",
+        "operationId": "post_v1_s3-destinations__id__verify-backup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyStorageBackup"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Non-destructively verify any backup object stored in an S3 destination (SHA-256, optional decryption, decompression, and format/pg_restore/tar/settings validation)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageBackupVerification"
                 }
               }
             }
@@ -15897,6 +16026,8 @@
         "required": [
           "run_id",
           "job_id",
+          "job_name",
+          "target_kind",
           "destination_id",
           "key",
           "created_at",
@@ -15919,6 +16050,9 @@
             "type": "string",
             "format": "uuid"
           },
+          "job_name": {
+            "type": "string"
+          },
           "key": {
             "type": "string"
           },
@@ -15936,6 +16070,9 @@
               "null"
             ],
             "format": "int64"
+          },
+          "target_kind": {
+            "type": "string"
           },
           "verification": {
             "oneOf": [
@@ -19594,6 +19731,88 @@
           }
         }
       },
+      "StorageBackupVerification": {
+        "type": "object",
+        "required": [
+          "id",
+          "destination_id",
+          "object_key",
+          "status",
+          "started_at"
+        ],
+        "properties": {
+          "compression": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "destination_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "details": {},
+          "detected_format": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "encrypted": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "object_key": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
       "SwitchEdgeProxy": {
         "type": "object",
         "required": [
@@ -21380,6 +21599,26 @@
           }
         }
       },
+      "VerifyBackupRun": {
+        "type": "object",
+        "properties": {
+          "destination_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Destination copy to verify. Defaults to the run's first available destination."
+          },
+          "passphrase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional passphrase override if the job's stored passphrase has changed."
+          }
+        }
+      },
       "VerifyEnvResult": {
         "type": "object",
         "required": [
@@ -21415,6 +21654,39 @@
           "destination_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "passphrase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional passphrase override when verifying an older backup encrypted\nwith a different passphrase than the job currently stores."
+          }
+        }
+      },
+      "VerifyStorageBackup": {
+        "type": "object",
+        "required": [
+          "key"
+        ],
+        "properties": {
+          "expected_checksum": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional 64-character hex SHA-256 digest to compare against the object."
+          },
+          "key": {
+            "type": "string",
+            "description": "Object key inside the S3 destination bucket to verify."
+          },
+          "passphrase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional passphrase for encrypted backups. When omitted for a backup\ncreated by this panel, the matching job's saved passphrase is used."
           }
         }
       },

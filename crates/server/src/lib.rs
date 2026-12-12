@@ -196,6 +196,16 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         }
     });
     let watch_state = state.clone();
+    match backup::recover_interrupted(&state.pool).await {
+        Ok((0, 0, 0)) => {}
+        Ok((runs, panel_v, storage_v)) => tracing::info!(
+            runs,
+            panel_verifications = panel_v,
+            storage_verifications = storage_v,
+            "recovered interrupted backup tasks from previous run"
+        ),
+        Err(error) => tracing::warn!(%error, "could not recover interrupted backup tasks"),
+    }
     let backup_state = state.clone();
     tokio::spawn(async move {
         loop {

@@ -992,3 +992,281 @@ async fn docker_panel_jobs_upload_to_s3(pool: PgPool) {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+async fn wait_storage_verification(
+    app: &axum::Router,
+    owner: &Session,
+    destination: &str,
+    verification_id: &str,
+) -> Value {
+    for _ in 0..200 {
+        let reply = send(
+            app,
+            "GET",
+            &format!("/api/v1/s3-destinations/{destination}/verifications/{verification_id}"),
+            owner.pair(),
+            None,
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        if reply.body["status"] != "running" {
+            return reply.body;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("storage verification {verification_id} did not finish");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn verify_storage_repository_and_run_backups_without_docker(pool: PgPool) {
+    assert!(
+        tools_available(),
+        "PostgreSQL client tools are required for storage backup verification tests"
+    );
+    let dir = std::env::temp_dir().join(format!(
+        "dymini-panel-storage-verify-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let app = app(pool.clone(), &dir);
+    let (owner, viewer) = seed(&app).await;
+
+    let destination = send(
+        &app,
+        "POST",
+        "/api/v1/s3-destinations",
+        owner.pair(),
+        Some(json!({
+            "name": "storage-verify-repo",
+            "endpoint": "http://local.r2.internal",
+            "bucket": "panel",
+            "region": "us-east-1",
+            "access_key_id": "test",
+            "secret_access_key": "test-secret"
+        })),
+    )
+    .await;
+    assert_eq!(
+        destination.status,
+        StatusCode::CREATED,
+        "{}",
+        destination.body
+    );
+    let dest_id = destination.body["id"].as_str().unwrap();
+
+    // Job with spaces and Vietnamese characters must still produce a valid S3 key.
+    let job = send(
+        &app,
+        "POST",
+        "/api/v1/backup-jobs",
+        owner.pair(),
+        Some(json!({
+            "name": "Sao lưu hệ thống ngày",
+            "target_kind": "panel_db",
+            "destination_ids": [dest_id],
+            "schedule_cron": "@daily",
+            "encryption_passphrase": PASSPHRASE
+        })),
+    )
+    .await;
+    assert_eq!(job.status, StatusCode::CREATED, "{}", job.body);
+    let job_id = job.body["id"].as_str().unwrap();
+
+    let started = send(
+        &app,
+        "POST",
+        &format!("/api/v1/backup-jobs/{job_id}/run"),
+        owner.pair(),
+        None,
+    )
+    .await;
+    assert_eq!(started.status, StatusCode::ACCEPTED, "{}", started.body);
+    let run_id = started.body["run_id"].as_str().unwrap();
+    let run = wait_run(&app, &owner, run_id).await;
+    assert_eq!(run["status"], "succeeded", "{run}");
+    let object_key = run["object_keys"][0].as_str().unwrap().to_owned();
+    let checksum = run["checksum"].as_str().unwrap().to_owned();
+
+    // Inventory includes job_name and target_kind.
+    let inv = send(
+        &app,
+        "GET",
+        "/api/v1/system/panel-backups",
+        owner.pair(),
+        None,
+    )
+    .await;
+    assert_eq!(inv.status, StatusCode::OK, "{}", inv.body);
+    assert_eq!(inv.body["objects"][0]["job_name"], "Sao lưu hệ thống ngày");
+    assert_eq!(inv.body["objects"][0]["target_kind"], "panel_db");
+    assert_eq!(inv.body["objects"][0]["presence"], "present");
+
+    // Non-admin cannot verify from storage.
+    let forbidden = send(
+        &app,
+        "POST",
+        &format!("/api/v1/s3-destinations/{dest_id}/verify-backup"),
+        viewer.pair(),
+        Some(json!({ "key": object_key })),
+    )
+    .await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+
+    // Missing object returns 404 immediately.
+    let missing = send(
+        &app,
+        "POST",
+        &format!("/api/v1/s3-destinations/{dest_id}/verify-backup"),
+        owner.pair(),
+        Some(json!({ "key": "does/not/exist.tar.zst.enc" })),
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
+
+    // Verify directly from storage without supplying passphrase: matches the run
+    // automatically, succeeds, and syncs panel_backup_verifications!
+    let accepted = send(
+        &app,
+        "POST",
+        &format!("/api/v1/s3-destinations/{dest_id}/verify-backup"),
+        owner.pair(),
+        Some(json!({ "key": object_key })),
+    )
+    .await;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.body);
+    let v_id = accepted.body["id"].as_str().unwrap();
+    let verified = wait_storage_verification(&app, &owner, dest_id, v_id).await;
+    assert_eq!(verified["status"], "succeeded", "{verified}");
+    assert_eq!(verified["sha256"], checksum);
+    assert_eq!(verified["encrypted"], true);
+    assert_eq!(verified["compression"], "zstd");
+    assert_eq!(verified["detected_format"], "panel_backup");
+    assert_eq!(verified["run_id"], run_id);
+    assert_eq!(
+        verified["details"]["sql_check"],
+        "pg_restore --list (no SQL executed)"
+    );
+    assert!(verified["details"]["dump_entries"].as_u64().unwrap_or(0) > 0);
+
+    // Panel backup inventory now reflects the synced verification status ("succeeded").
+    let inv_after = send(
+        &app,
+        "GET",
+        "/api/v1/system/panel-backups",
+        owner.pair(),
+        None,
+    )
+    .await;
+    assert_eq!(
+        inv_after.body["objects"][0]["verification"]["status"], "succeeded",
+        "{}",
+        inv_after.body
+    );
+
+    // Verify via POST /api/v1/backup-runs/{id}/verify and list run verifications.
+    let run_verify = send(
+        &app,
+        "POST",
+        &format!("/api/v1/backup-runs/{run_id}/verify"),
+        owner.pair(),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        run_verify.status,
+        StatusCode::ACCEPTED,
+        "{}",
+        run_verify.body
+    );
+    let rv_done = wait_storage_verification(
+        &app,
+        &owner,
+        dest_id,
+        run_verify.body["id"].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(rv_done["status"], "succeeded", "{rv_done}");
+
+    let run_verifications = send(
+        &app,
+        "GET",
+        &format!("/api/v1/backup-runs/{run_id}/verifications"),
+        owner.pair(),
+        None,
+    )
+    .await;
+    assert_eq!(run_verifications.status, StatusCode::OK);
+    assert_eq!(run_verifications.body.as_array().unwrap().len(), 2);
+
+    // Delete the backup job (so the object becomes orphaned in the S3 bucket),
+    // then verify it directly from storage with an explicit passphrase!
+    let del_job = send(
+        &app,
+        "DELETE",
+        &format!("/api/v1/backup-jobs/{job_id}"),
+        owner.pair(),
+        None,
+    )
+    .await;
+    assert_eq!(del_job.status, StatusCode::NO_CONTENT);
+
+    // Without passphrase, orphaned encrypted object fails cleanly.
+    let no_pass = send(
+        &app,
+        "POST",
+        &format!("/api/v1/s3-destinations/{dest_id}/verify-backup"),
+        owner.pair(),
+        Some(json!({ "key": object_key })),
+    )
+    .await;
+    assert_eq!(no_pass.status, StatusCode::ACCEPTED, "{}", no_pass.body);
+    let no_pass_done =
+        wait_storage_verification(&app, &owner, dest_id, no_pass.body["id"].as_str().unwrap())
+            .await;
+    assert_eq!(no_pass_done["status"], "failed", "{no_pass_done}");
+    assert!(
+        no_pass_done["error"]
+            .as_str()
+            .unwrap()
+            .contains("passphrase"),
+        "{no_pass_done}"
+    );
+
+    // With explicit passphrase + expected SHA-256, orphaned object verifies cleanly!
+    let orphan_ok = send(
+        &app,
+        "POST",
+        &format!("/api/v1/s3-destinations/{dest_id}/verify-backup"),
+        owner.pair(),
+        Some(json!({
+            "key": object_key,
+            "passphrase": PASSPHRASE,
+            "expected_checksum": checksum
+        })),
+    )
+    .await;
+    assert_eq!(orphan_ok.status, StatusCode::ACCEPTED, "{}", orphan_ok.body);
+    let orphan_done = wait_storage_verification(
+        &app,
+        &owner,
+        dest_id,
+        orphan_ok.body["id"].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(orphan_done["status"], "succeeded", "{orphan_done}");
+    assert_eq!(orphan_done["detected_format"], "panel_backup");
+    assert!(orphan_done["run_id"].is_null());
+
+    // Listing verifications on the destination returns all runs in reverse chronological order.
+    let listed = send(
+        &app,
+        "GET",
+        &format!("/api/v1/s3-destinations/{dest_id}/verifications"),
+        owner.pair(),
+        None,
+    )
+    .await;
+    assert_eq!(listed.status, StatusCode::OK);
+    assert_eq!(listed.body.as_array().unwrap().len(), 4);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
