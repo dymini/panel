@@ -20,6 +20,7 @@ import {
 } from "../presets";
 import type { Schemas } from "../types";
 import { Icon } from "./icons";
+import { StorageVerificationReport } from "./storage-backup-verify";
 import {
   Badge,
   Button,
@@ -197,6 +198,8 @@ export function BackupJobForm({ target, onSaved }: { target: BackupTarget; onSav
       toast.success(t("Backup job saved"));
       setForm({ ...form, passphrase: "" });
       await queryClient.invalidateQueries({ queryKey: ["backup-jobs"] });
+      void queryClient.invalidateQueries({ queryKey: ["panel-backups"] });
+      void queryClient.invalidateQueries({ queryKey: ["panel-backup-health"] });
       onSaved?.();
     },
     onError: (error) => toast.error(errorMessage(error, t("Could not save the backup job"))),
@@ -222,7 +225,7 @@ export function BackupJobForm({ target, onSaved }: { target: BackupTarget; onSav
       <Empty>
         {t("Add an {link} before creating backup jobs.", {
           link: (
-            <Link className="text-accent" to="/s3-destinations">
+            <Link className="text-accent" to="/storage/s3">
               {t("S3 destination")}
             </Link>
           ),
@@ -790,6 +793,7 @@ export function RunProgress({ runId, title, onClose }: { runId: string; title: s
 
 function RunHistory({ job }: { job: Job }) {
   const t = useT();
+  const queryClient = useQueryClient();
   const runs = useQuery({
     queryKey: ["backup-runs", job.id],
     queryFn: () => api<Run[]>(`/api/v1/backup-jobs/${job.id}/runs`),
@@ -800,6 +804,20 @@ function RunHistory({ job }: { job: Job }) {
   });
   const [logsFor, setLogsFor] = useState<string | null>(null);
   const [restoreFor, setRestoreFor] = useState<string | null>(null);
+  const verifyRun = useMutation({
+    mutationFn: (runId: string) =>
+      api<Schemas["StorageBackupVerification"]>(`/api/v1/backup-runs/${runId}/verify`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      }),
+    onSuccess: (_, runId) => {
+      toast.success(t("Backup verification started"));
+      setLogsFor(runId);
+      void queryClient.invalidateQueries({ queryKey: ["backup-run-verifications", runId] });
+      void queryClient.invalidateQueries({ queryKey: ["panel-backups"] });
+    },
+    onError: (error) => toast.error(errorMessage(error, t("Could not start verification"))),
+  });
 
   if (runs.data?.length === 0) {
     return (
@@ -831,6 +849,14 @@ function RunHistory({ job }: { job: Job }) {
               </Button>
               {run.kind === "backup" && (run.status === "succeeded" || run.status === "partial") ? (
                 <>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={verifyRun.isPending}
+                    onClick={() => verifyRun.mutate(run.id)}
+                  >
+                    {t("Verify")}
+                  </Button>
                   <a
                     className={buttonClass({ variant: "ghost", size: "sm" })}
                     href={`/api/v1/backup-runs/${run.id}/download`}
@@ -879,11 +905,33 @@ function RunHistory({ job }: { job: Job }) {
               showRestore={restoreFor === run.id}
               onLogs={() => setLogsFor(logsFor === run.id ? null : run.id)}
               onRestore={() => setRestoreFor(restoreFor === run.id ? null : run.id)}
+              onVerify={() => verifyRun.mutate(run.id)}
+              verifying={verifyRun.isPending}
             />
           ))}
         </DataTable>
       </div>
     </>
+  );
+}
+
+function RunVerifications({ runId }: { runId: string }) {
+  const t = useT();
+  const query = useQuery({
+    queryKey: ["backup-run-verifications", runId],
+    queryFn: () =>
+      api<Schemas["StorageBackupVerification"][]>(`/api/v1/backup-runs/${runId}/verifications`),
+    refetchInterval: (q) =>
+      (q.state.data ?? []).some((v) => v.status === "running") ? 2000 : false,
+  });
+  if (!query.data || query.data.length === 0) return null;
+  return (
+    <div className="space-y-2 pt-2">
+      <p className="text-xs font-medium text-muted">{t("Verification results")}</p>
+      {query.data.map((item) => (
+        <StorageVerificationReport key={item.id} verification={item} />
+      ))}
+    </div>
   );
 }
 
@@ -903,6 +951,9 @@ function RunOutput({ run, follow = false }: { run: Run; follow?: boolean }) {
       >
         {run.logs}
       </LogPre>
+      {!follow && run.kind === "backup" && (run.status === "succeeded" || run.status === "partial") ? (
+        <RunVerifications runId={run.id} />
+      ) : null}
     </div>
   );
 }
@@ -914,6 +965,8 @@ function RunRow({
   showRestore,
   onLogs,
   onRestore,
+  onVerify,
+  verifying,
 }: {
   job: Job;
   run: Run;
@@ -921,6 +974,8 @@ function RunRow({
   showRestore: boolean;
   onLogs: () => void;
   onRestore: () => void;
+  onVerify: () => void;
+  verifying: boolean;
 }) {
   const t = useT();
   const restorable =
@@ -943,6 +998,9 @@ function RunRow({
           </Button>
           {restorable ? (
             <>
+              <Button size="sm" variant="ghost" disabled={verifying} onClick={onVerify}>
+                {t("Verify")}
+              </Button>
               <a
                 className={buttonClass({ variant: "ghost", size: "sm" })}
                 href={`/api/v1/backup-runs/${run.id}/download`}

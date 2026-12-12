@@ -8,6 +8,18 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Added
+
+- **Verify backups directly from S3 storage repositories.** Browse any configured S3 destination under **System → Panel backups → Verify from storage** or **Storage → S3 destinations**, select any stored backup object (including orphaned backups or archives from another server), and run a non-destructive integrity check covering SHA-256, authenticated decryption, decompression, archive contents, settings JSON, and `pg_restore --list`. Completed archive and database backup runs also now include a **Verify** action, and all verification operations are exposed on the API and MCP under the `backups` scope.
+- **Custom passphrase verification override.** Panel backup copies and storage objects can be verified with a one-off passphrase without modifying the backup job's stored passphrase.
+
+### Fixed
+
+- **Panel backup verification status display and readiness checks.** Fixed a status mismatch (`passed` vs `succeeded`) that caused **System → Panel backups** to keep showing verified remote copies as unverified with a warning badge and `0` verified copies even after verification succeeded. The readiness check now prioritizes full-panel database copies, shows clear non-contradictory labels, and filters verified copies properly.
+- **Backup runs with spaces or non-ASCII job names.** Backup job and service names containing spaces or Unicode characters are now safely sanitized into ASCII S3 object keys instead of failing at backup runtime.
+- **Stuck backup runs and verifications after panel restarts.** Interrupted backup runs and verifications left in `queued` or `running` state across a restart are now automatically recovered on startup so scheduled jobs and verification actions are never permanently blocked.
+- **Panel backup verification reliability and diagnostics.** Verification now uses a session advisory lock instead of holding a long-lived idle PostgreSQL transaction, reports exact download/decryption/missing-entry/`pg_restore` errors, automatically verifies panel copies when `verify_after_upload` is enabled, batches database and S3 destination lookups in inventory, and fixes a column-name bug (`consistency_spec`) when updating plugin backup hooks.
+
 ## [0.27.0] - 2026-12-10
 
 ### Added

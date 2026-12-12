@@ -83,11 +83,18 @@ configured channels and their event subscriptions.
 
 API/MCP operations use the `backups` scope: `GET /api/v1/system/panel-backups`
 (`limit=1..200`), its `/health` endpoint, `POST /{run_id}/verify` with
-`{"destination_id":"…"}`, and `GET /{run_id}/copies/{destination_id}/download`
-or `DELETE /{run_id}/copies/{destination_id}`. Inventory, downloads and verification
-are administrator-only; mutations also require write access. Run-now and job
-editing reuse the existing backup-job API. Health also appears on the
-monitoring-scoped Statistics overview.
+`{"destination_id":"…","passphrase":"…"}` (optional passphrase override), and
+`GET /{run_id}/copies/{destination_id}/download` or
+`DELETE /{run_id}/copies/{destination_id}`. To verify arbitrary or orphaned
+backup objects directly from an S3 storage repository, use **System → Panel
+backups → Verify from storage**, the **Verify** button in **Storage → S3
+destinations**, or the API/MCP endpoints
+`POST /api/v1/s3-destinations/{id}/verify-backup`,
+`GET /api/v1/s3-destinations/{id}/verifications`, and
+`GET /api/v1/s3-destinations/{id}/verifications/{verification_id}`. Inventory,
+downloads and verification are administrator-only; mutations also require write
+access. Run-now and job editing reuse the existing backup-job API. Health also
+appears on the monitoring-scoped Statistics overview.
 
 - **System → Panel backup** downloads one now (admin with write access).
 - **System → Scheduled panel backups** creates a backup job with target

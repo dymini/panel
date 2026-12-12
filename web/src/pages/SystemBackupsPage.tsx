@@ -6,6 +6,7 @@ import { api, download } from "../api";
 import { BackupJobForm, PanelRestoreHint, RunProgress } from "../components/backups";
 import { Icon } from "../components/icons";
 import { MetricCell, MetricStrip } from "../components/ops-ui";
+import { StorageBackupVerifier } from "../components/storage-backup-verify";
 import {
   Alert,
   Badge,
@@ -28,7 +29,7 @@ import {
 import { useT } from "../i18n";
 import type { Schemas } from "../types";
 
-type BackupTab = "overview" | "copies" | "create";
+type BackupTab = "overview" | "copies" | "storage" | "create";
 type CheckStatus = "pass" | "warn" | "fail";
 
 interface ReadinessCheck {
@@ -67,6 +68,9 @@ export function SystemBackupsPage() {
   const [tab, setTab] = useState<BackupTab>("overview");
   const [limit, setLimit] = useState(50);
   const [remove, setRemove] = useState<Schemas["PanelBackupObject"] | null>(null);
+  const [verifyWithPassphrase, setVerifyWithPassphrase] =
+    useState<Schemas["PanelBackupObject"] | null>(null);
+  const [customPassphrase, setCustomPassphrase] = useState("");
   const [watching, setWatching] = useState<{ runId: string; name: string } | null>(null);
   const runJob = useMutation({
     mutationFn: (job: { id: string; name: string }) =>
@@ -82,9 +86,9 @@ export function SystemBackupsPage() {
 
   // Filters for Remote Copies tab
   const [search, setSearch] = useState("");
-  const [presenceFilter, setPresenceFilter] = useState<"all" | "present" | "missing">("all");
+  const [presenceFilter, setPresenceFilter] = useState<"all" | "present" | "missing" | "unavailable">("all");
   const [verifyFilter, setVerifyFilter] = useState<
-    "all" | "passed" | "failed" | "unverified" | "running"
+    "all" | "succeeded" | "failed" | "unverified" | "running"
   >("all");
   const [destinationFilter, setDestinationFilter] = useState("all");
 
@@ -116,13 +120,27 @@ export function SystemBackupsPage() {
   };
 
   const action = useMutation({
-    mutationFn: ({ url, method, body }: { url: string; method: string; body?: unknown }) =>
+    mutationFn: ({
+      url,
+      method,
+      body,
+    }: {
+      url: string;
+      method: string;
+      body?: unknown;
+      successMessage?: string;
+    }) =>
       api(url, {
         method,
         body: body === undefined ? undefined : JSON.stringify(body),
       }),
-    onSuccess: () => {
+    onSuccess: (_, vars) => {
+      if (vars.successMessage) {
+        toast.success(vars.successMessage);
+      }
       setRemove(null);
+      setVerifyWithPassphrase(null);
+      setCustomPassphrase("");
       refreshAll();
     },
     onError: (e) => toast.error(errorMessage(e, t("Save failed"))),
@@ -161,7 +179,7 @@ export function SystemBackupsPage() {
     [objects],
   );
   const verifiedPassed = useMemo(
-    () => presentObjects.filter((o) => o.verification?.status === "passed"),
+    () => presentObjects.filter((o) => o.verification?.status === "succeeded"),
     [presentObjects],
   );
   const verifiedFailed = useMemo(
@@ -180,7 +198,10 @@ export function SystemBackupsPage() {
     () => jobs.filter((j) => j.enabled && j.target_kind === "panel_db"),
     [jobs],
   );
-  const latestPresent = presentObjects[0];
+  const latestPresent = useMemo(
+    () => presentObjects.find((o) => o.target_kind === "panel_db") ?? presentObjects[0],
+    [presentObjects],
+  );
 
   const readinessChecks = useMemo<ReadinessCheck[]>(() => {
     const checks: ReadinessCheck[] = [];
@@ -287,14 +308,14 @@ export function SystemBackupsPage() {
               }),
     });
 
-    // 7. Remote verification: the newest run counts as verified when any of its
-    // copies (every destination and file) passed.
+    // 7. Remote verification: the newest full-panel run counts as verified when
+    // any of its present copies passed verification.
     const latestCopies = latestPresent
       ? presentObjects.filter((o) => o.run_id === latestPresent.run_id)
       : [];
     const copyStatuses = latestCopies.map((o) => o.verification?.status);
-    const latestStatus = copyStatuses.includes("passed")
-      ? "passed"
+    const latestStatus = copyStatuses.includes("succeeded")
+      ? "succeeded"
       : copyStatuses.includes("running")
         ? "running"
         : copyStatuses.length > 0 && copyStatuses.every((status) => status === "failed")
@@ -304,26 +325,29 @@ export function SystemBackupsPage() {
     const toVerify =
       latestCopies.find((o) => !o.verification || o.verification.status !== "failed") ??
       latestPresent;
+    const latestIsSettings = latestPresent?.target_kind === "panel_settings";
     checks.push({
       id: "verification",
-      label: t("Latest remote copy verified"),
+      label: t("Latest remote copy verification"),
       status:
-        latestStatus === "passed"
+        latestStatus === "succeeded"
           ? "pass"
           : latestStatus === "failed"
             ? "fail"
             : "warn",
       detail: !latestPresent
         ? t("No remote copy is available to verify yet.")
-        : latestStatus === "passed"
-          ? t("Latest copy passed SHA-256, decryption, and pg_restore --list checks.")
+        : latestStatus === "succeeded"
+          ? latestIsSettings
+            ? t("Latest settings export copy passed SHA-256 and JSON integrity checks.")
+            : t("Latest copy passed SHA-256, decryption, and pg_restore --list checks.")
           : latestStatus === "running"
             ? t("Verification is currently running…")
             : latestStatus === "failed"
               ? failedCopy?.verification?.error || t("Latest copy failed verification.")
               : t("Latest remote copy has not been verified yet."),
       action:
-        toVerify && latestStatus !== "passed" && latestStatus !== "running"
+        toVerify && latestStatus !== "succeeded" && latestStatus !== "running"
           ? {
               label: t("Verify latest"),
               disabled: action.isPending || anyVerifying,
@@ -332,6 +356,7 @@ export function SystemBackupsPage() {
                   url: `/api/v1/system/panel-backups/${toVerify.run_id}/verify`,
                   method: "POST",
                   body: { destination_id: toVerify.destination_id },
+                  successMessage: t("Backup verification started"),
                 }),
             }
           : undefined,
@@ -354,6 +379,7 @@ export function SystemBackupsPage() {
       if (q) {
         const hit =
           o.key.toLowerCase().includes(q) ||
+          o.job_name.toLowerCase().includes(q) ||
           (o.version ?? "").toLowerCase().includes(q) ||
           destName(o.destination_id).toLowerCase().includes(q);
         if (!hit) return false;
@@ -488,6 +514,7 @@ export function SystemBackupsPage() {
         tabs={[
           ["overview", "Readiness & schedules"],
           ["copies", "Remote copies & verification"],
+          ["storage", "Verify from storage"],
           ["create", "New schedule & manual backup"],
         ]}
         active={tab}
@@ -649,23 +676,26 @@ export function SystemBackupsPage() {
               <Select
                 value={presenceFilter}
                 onChange={(e) =>
-                  setPresenceFilter(e.target.value as "all" | "present" | "missing")
+                  setPresenceFilter(
+                    e.target.value as "all" | "present" | "missing" | "unavailable",
+                  )
                 }
               >
                 <option value="all">{t("All presence states")}</option>
                 <option value="present">{t("Present on S3")}</option>
                 <option value="missing">{t("Missing on S3")}</option>
+                <option value="unavailable">{t("Unavailable")}</option>
               </Select>
               <Select
                 value={verifyFilter}
                 onChange={(e) =>
                   setVerifyFilter(
-                    e.target.value as "all" | "passed" | "failed" | "unverified" | "running",
+                    e.target.value as "all" | "succeeded" | "failed" | "unverified" | "running",
                   )
                 }
               >
                 <option value="all">{t("All verification states")}</option>
-                <option value="passed">{t("Verified (passed)")}</option>
+                <option value="succeeded">{t("Verified (passed)")}</option>
                 <option value="failed">{t("Verification failed")}</option>
                 <option value="unverified">{t("Not verified")}</option>
                 <option value="running">{t("Running")}</option>
@@ -701,10 +731,21 @@ export function SystemBackupsPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-medium text-ink">{formatTime(o.created_at)}</span>
+                        <span className="text-xs text-muted">{o.job_name}</span>
+                        <Badge value={o.target_kind} tone="neutral" />
                         <span className="text-xs text-muted tabular-nums">
                           {formatBytes(o.size_bytes)}
                         </span>
-                        <Badge value={o.presence} />
+                        <Badge
+                          value={o.presence}
+                          tone={
+                            o.presence === "present"
+                              ? "success"
+                              : o.presence === "missing"
+                                ? "danger"
+                                : "warning"
+                          }
+                        />
                         <Badge value={`v${o.version ?? "—"}`} tone="neutral" />
                         <Badge
                           value={o.encrypted ? "encrypted" : "unencrypted"}
@@ -749,11 +790,27 @@ export function SystemBackupsPage() {
                               url: `/api/v1/system/panel-backups/${o.run_id}/verify`,
                               method: "POST",
                               body: { destination_id: o.destination_id },
+                              successMessage: t("Backup verification started"),
                             })
                           }
                         >
                           {t("Verify backup")}
                         </Button>
+                        {o.encrypted && o.verification?.status === "failed" ? (
+                          <Button
+                            quiet
+                            size="sm"
+                            disabled={
+                              action.isPending || o.presence !== "present" || anyVerifying
+                            }
+                            onClick={() => {
+                              setCustomPassphrase("");
+                              setVerifyWithPassphrase(o);
+                            }}
+                          >
+                            {t("Verify with passphrase")}
+                          </Button>
+                        ) : null}
                         <Button
                           quiet
                           size="sm"
@@ -800,6 +857,8 @@ export function SystemBackupsPage() {
           <PanelRestoreHint />
         </div>
       ) : null}
+
+      {tab === "storage" ? <StorageBackupVerifier /> : null}
 
       {tab === "create" ? (
         <div className="space-y-6">
@@ -899,12 +958,75 @@ export function SystemBackupsPage() {
                 action.mutate({
                   url: `/api/v1/system/panel-backups/${remove.run_id}/copies/${remove.destination_id}`,
                   method: "DELETE",
+                  successMessage: t("Backup copy deleted"),
                 })
               }
             >
               {t("Delete")}
             </Button>
           </div>
+        </Dialog>
+      ) : null}
+
+      {verifyWithPassphrase ? (
+        <Dialog
+          open
+          onClose={() => {
+            if (!action.isPending) {
+              setVerifyWithPassphrase(null);
+              setCustomPassphrase("");
+            }
+          }}
+          title={t("Verify with passphrase")}
+          description={t(
+            "Provide the passphrase originally used to encrypt this backup copy. The job's stored passphrase is not modified.",
+          )}
+        >
+          <p className="mb-3 break-all font-mono text-xs text-muted">
+            {verifyWithPassphrase.key}
+          </p>
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!customPassphrase.trim()) return;
+              action.mutate({
+                url: `/api/v1/system/panel-backups/${verifyWithPassphrase.run_id}/verify`,
+                method: "POST",
+                body: {
+                  destination_id: verifyWithPassphrase.destination_id,
+                  passphrase: customPassphrase,
+                },
+                successMessage: t("Backup verification started"),
+              });
+            }}
+          >
+            <Field label={t("Passphrase")}>
+              <TextInput
+                type="password"
+                autoComplete="off"
+                required
+                value={customPassphrase}
+                onChange={(e) => setCustomPassphrase(e.target.value)}
+              />
+            </Field>
+            <div className="flex justify-end gap-2">
+              <Button
+                quiet
+                type="button"
+                disabled={action.isPending}
+                onClick={() => {
+                  setVerifyWithPassphrase(null);
+                  setCustomPassphrase("");
+                }}
+              >
+                {t("Cancel")}
+              </Button>
+              <Button type="submit" disabled={action.isPending || !customPassphrase.trim()}>
+                {t("Verify backup")}
+              </Button>
+            </div>
+          </form>
         </Dialog>
       ) : null}
     </>

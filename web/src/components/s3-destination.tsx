@@ -9,6 +9,7 @@ import { useT } from "../i18n";
 import type { Schemas } from "../types";
 import { Icon } from "./icons";
 import { AXIS_LINE, TICK, TOOLTIP_STYLES } from "./metrics";
+import { VerifyStorageObjectDialog } from "./storage-backup-verify";
 import { Badge, Button, DataTable, Empty, Skeleton, Td, Th } from "./ui";
 
 type Stats = Schemas["DestinationStats"];
@@ -140,6 +141,7 @@ function ObjectBrowser({ id }: { id: string }) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const [prefix, setPrefix] = useState("");
+  const [verifyKey, setVerifyKey] = useState<string | null>(null);
   const listing = useQuery({
     queryKey: ["s3-objects", id, prefix],
     queryFn: () => api<Schemas["BucketListing"]>(`/api/v1/s3-destinations/${id}/objects?prefix=${encodeURIComponent(prefix)}`),
@@ -190,23 +192,39 @@ function ObjectBrowser({ id }: { id: string }) {
               <span className="text-xs text-muted tabular-nums">{formatBytes(object.size_bytes)}</span>
               <span className="text-xs text-muted">{formatTime(object.last_modified)}</span>
               {user?.role === "admin" ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  icon="trash"
-                  aria-label={t("Delete")}
-                  className="text-danger"
-                  disabled={remove.isPending}
-                  onClick={() => {
-                    if (window.confirm(t("Delete {key} from the bucket? This cannot be undone.", { key: object.key }))) remove.mutate(object.key);
-                  }}
-                />
+                <div className="flex items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setVerifyKey(object.key)}
+                  >
+                    {t("Verify")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon="trash"
+                    aria-label={t("Delete")}
+                    className="text-danger"
+                    disabled={remove.isPending}
+                    onClick={() => {
+                      if (window.confirm(t("Delete {key} from the bucket? This cannot be undone.", { key: object.key }))) remove.mutate(object.key);
+                    }}
+                  />
+                </div>
               ) : null}
             </li>
           ))}
         </ul>
       )}
       {listing.data?.truncated ? <p className="border-t border-line px-3 py-2 text-xs text-muted">{t("Only the newest 1000 objects are shown.")}</p> : null}
+      {verifyKey ? (
+        <VerifyStorageObjectDialog
+          destinationId={id}
+          objectKey={verifyKey}
+          onClose={() => setVerifyKey(null)}
+        />
+      ) : null}
     </div>
   );
 }

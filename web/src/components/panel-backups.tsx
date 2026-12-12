@@ -117,7 +117,7 @@ export function PanelBackups() {
           </Button>
           <Link
             className="inline-flex min-h-10 items-center text-accent"
-            to="/backups"
+            to="/storage/backups"
           >
             {t("Manage backup jobs and running tasks")}
           </Link>
@@ -197,7 +197,16 @@ export function PanelBackups() {
                 <div className="flex flex-wrap items-center gap-2">
                   <span>{formatTime(o.created_at)}</span>
                   <span>{formatBytes(o.size_bytes)}</span>
-                  <Badge value={o.presence} />
+                  <Badge
+                    value={o.presence}
+                    tone={
+                      o.presence === "present"
+                        ? "success"
+                        : o.presence === "missing"
+                          ? "danger"
+                          : "warning"
+                    }
+                  />
                   <span>Dymini Panel {o.version ?? "—"}</span>
                   <span>
                     {t("Encryption")}:{" "}

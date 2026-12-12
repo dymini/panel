@@ -64,8 +64,16 @@ that use it, how many backups and bytes are kept, the 30-day success ratio, the 
 success and failure, and the bytes written per day. **Measure bucket usage** counts
 the objects and bytes in the bucket (up to 200,000 objects or 60 seconds) and lists
 the largest objects; the object browser opens the bucket folder by folder, and
-administrators can delete single objects. API: `GET /api/v1/s3-destinations/{id}/stats`,
-`/usage`, `/objects?prefix=`, and `DELETE /objects?key=` (`backups` scopes).
+administrators can verify backup objects non-destructively (SHA-256,
+decryption, decompression, archive structure, settings JSON, and
+`pg_restore --list`) or delete single objects. Completed backup runs also
+support on-demand verification from run history. API:
+`GET /api/v1/s3-destinations/{id}/stats`, `/usage`, `/objects?prefix=`,
+`DELETE /objects?key=`, `POST /api/v1/s3-destinations/{id}/verify-backup`,
+`GET /api/v1/s3-destinations/{id}/verifications`,
+`GET /api/v1/s3-destinations/{id}/verifications/{verification_id}`,
+`POST /api/v1/backup-runs/{id}/verify`, and
+`GET /api/v1/backup-runs/{id}/verifications` (`backups` scopes).
 
 ## Restoring
 
