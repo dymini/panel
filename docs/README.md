@@ -15,6 +15,7 @@ Operating and product documentation for this repository. The guides listed in `.
 | `build-hosts.md` | Installing trusted build hosts, placement, caching and troubleshooting |
 | `plugins.md` | Installing and updating release-backed plugins, including Dockside |
 | `domains.md` | Domain inventory, direct and Cloudflare routing, and DNS checks |
+| `primary-cluster.md` | Dual-primary active-active cluster sharing a Cloudflare Tunnel with 1-command deployment |
 | `names.md` | Naming rules and understanding validation errors |
 | `access.md` | Dymini Panel Access sign-in for internal apps |
 | `security.md` | SSL, exposure checks, and shared rate limits |

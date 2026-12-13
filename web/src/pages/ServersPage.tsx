@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { api, ApiError } from "../api";
 import { Badge, Button, Card, Field, NameInput, PickField, QuickPick, TextInput } from "../components/ui";
+import { PrimaryClusterPanel } from "../components/primary-cluster";
 import { formatBytes, formatTime } from "../format";
 import { useT, type Translate } from "../i18n";
 import { SERVER_KINDS, SERVER_NAMES } from "../presets";
@@ -191,6 +192,7 @@ export function ServersPage() {
   return (
     <>
       <h1 className="text-2xl font-semibold">{t("Servers")}</h1>
+      <PrimaryClusterPanel />
       <Card title={t("Add server")}>
         <form className="grid gap-3 md:grid-cols-4" onSubmit={onSubmit}>
           <Field
@@ -258,7 +260,7 @@ export function ServersPage() {
                 >
                   {t("Prune")}
                 </Button>
-                {server.kind === "local" ? (
+                {server.kind === "local" || server.kind === "primary" ? (
                   <Button quiet onClick={() => probe.mutate(server.id)}>
                     {t("Probe")}
                   </Button>

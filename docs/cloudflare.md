@@ -2,8 +2,12 @@
 
 An optional, advanced mode in **Security → Cloudflare**. It puts the panel and opted-in app domains behind Cloudflare, so the server can stop listening on ports 80, 443, and 3000 and SSH can go through Cloudflare too. Direct domains still need public ports. Nothing in it is required: an install that never opens the tab behaves exactly as before, and each step can be undone. See [Domains](domains.md) for per-domain routing, proxied DNS without a tunnel, and the global inventory.
 
-The decision records cover [Cloudflare Zero Trust](decisions/0025-cloudflare-zero-trust.md)
-and the [Rust tunnel origin](decisions/0034-rust-tunnel-origin.md).
+The decision records cover [Cloudflare Zero Trust](decisions/0025-cloudflare-zero-trust.md),
+the [Rust tunnel origin](decisions/0034-rust-tunnel-origin.md), and the
+[dual-primary shared-tunnel cluster](decisions/0037-dual-primary-cluster.md).
+See [Dual-primary active-active cluster](primary-cluster.md) to run two or more
+primary nodes in parallel sharing the same Cloudflare Tunnel token with
+single-command deployment.
 
 ## Dymini Panel Access through the tunnel
 

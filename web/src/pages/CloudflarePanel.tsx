@@ -19,6 +19,7 @@ import {
 import { useT } from "../i18n";
 import type { Schemas } from "../types";
 import { TunnelManagement } from "../components/tunnel-management";
+import { PrimaryClusterPanel } from "../components/primary-cluster";
 
 type Status = Schemas["CloudflareStatus"];
 type CloudflareTab = "account" | "tunnel" | "publish" | "access" | "readiness";
@@ -79,14 +80,21 @@ export function CloudflarePanel() {
           label={t("Tunnel")}
           value={
             data?.tunnel_id
-              ? `${data.replicas_running}/${data.replicas}`
+              ? data.primary_nodes > 1
+                ? `${data.cluster_replicas_running} (${data.primary_nodes})`
+                : `${data.replicas_running}/${data.replicas}`
               : t("Off")
           }
           loading={status.isPending}
           tone={data?.tunnel_id ? (tunnelHealthy ? "pine" : "warning") : "default"}
           caption={
             data?.tunnel_id
-              ? t("{count} active connections", { count: data.connections ?? 0 })
+              ? data.primary_nodes > 1
+                ? t("{count} active connections across {nodes} primary nodes", {
+                    count: data.connections ?? 0,
+                    nodes: data.primary_nodes,
+                  })
+                : t("{count} active connections", { count: data.connections ?? 0 })
               : t("Not created yet")
           }
         />
@@ -140,7 +148,12 @@ export function CloudflarePanel() {
                 {data.token_saved ? <Zones /> : null}
               </>
             ) : null}
-            {tab === "tunnel" ? <Tunnel status={data} /> : null}
+            {tab === "tunnel" ? (
+              <>
+                <Tunnel status={data} />
+                <PrimaryClusterPanel />
+              </>
+            ) : null}
             {tab === "publish" ? (
               data.tunnel_id ? (
                 <Publish status={data} />
