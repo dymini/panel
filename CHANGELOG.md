@@ -8,6 +8,8 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-13
+
 ### Added
 
 - **Verify backups directly from S3 storage repositories.** Browse any configured S3 destination under **System → Panel backups → Verify from storage** or **Storage → S3 destinations**, select any stored backup object (including orphaned backups or archives from another server), and run a non-destructive integrity check covering SHA-256, authenticated decryption, decompression, archive contents, settings JSON, and `pg_restore --list`. Completed archive and database backup runs also now include a **Verify** action, and all verification operations are exposed on the API and MCP under the `backups` scope.
