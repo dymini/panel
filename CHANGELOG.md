@@ -8,6 +8,8 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-13
+
 ### Added
 
 - **Dual-primary active-active cluster sharing one Cloudflare Tunnel.** Run two or more full Dymini Panel primary nodes in parallel using the exact same Cloudflare Tunnel token so Cloudflare automatically load-balances and fails over incoming traffic across every primary node. Deploy the second primary node with a single generated command (`curl -fsSL https://<panel>/mcp/install-primary.sh | sudo sh -s -- --server … --token …`) from **Servers** or **Security → Cloudflare → Tunnel & connectors**. Both zero-config PostgreSQL tunneling over HTTPS/WSS (`dymini-panel-server db-bridge`) and direct shared PostgreSQL URLs are supported. Primary nodes automatically coordinate via PostgreSQL leader election (preventing duplicate backups, alerts, and rollups), synchronize routes and `cloudflared` connectors, support opt-in **Active-active primary replication** for application services so both nodes serve app traffic locally, and support peer origin forwarding with loop protection (`X-Dymini-Peer-Hop`) for single-node services. All cluster and replication controls are available on the HTTP API and MCP under the `system` and `catalog` scopes.
