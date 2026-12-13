@@ -6,6 +6,7 @@ pub mod builders;
 pub mod cache;
 pub mod catalog;
 pub mod cloudflare;
+pub mod cluster;
 pub mod compose_database_extraction;
 pub mod compose_databases;
 pub mod database_inventory;

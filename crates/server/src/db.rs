@@ -72,50 +72,112 @@ pub async fn ensure_partitions(pool: &PgPool) -> Result<(), sqlx::Error> {
 }
 
 /// Deployments and services interrupted by a restart cannot still be in progress.
-pub async fn recover_interrupted(pool: &PgPool) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE plugin_installs SET status='failed', last_error='interrupted by process restart; inspect the stack image and deployment before retrying', updated_at=now() WHERE status IN ('updating','installing')")
-        .execute(pool).await?;
-    sqlx::query!(
-        r#"
-        UPDATE deployments
-        SET status = 'failed',
-            error = 'interrupted by process restart',
-            finished_at = COALESCE(finished_at, now())
-        WHERE status = 'running'
-        "#
-    )
-    .execute(pool)
-    .await?;
-    sqlx::query!(
-        r#"
-        UPDATE services
-        SET status = 'failed', updated_at = now()
-        WHERE status IN ('deploying', 'building')
-        "#
-    )
-    .execute(pool)
-    .await?;
-    sqlx::query!(
-        r#"
-        UPDATE build_queue
-        SET status = 'failed'
-        WHERE status = 'running'
-        "#
-    )
-    .execute(pool)
-    .await?;
-    sqlx::query!(
-        r#"
-        UPDATE backup_runs
-        SET status = 'failed',
-            error = 'interrupted by process restart',
-            finished_at = COALESCE(finished_at, now())
-        WHERE status IN ('queued', 'running')
-        "#
-    )
-    .execute(pool)
-    .await?;
+/// In a multi-primary cluster, only recover work owned by `self_server_id` when
+/// another primary node is actively online so a peer restart never aborts live jobs.
+pub async fn recover_interrupted(
+    pool: &PgPool,
+    self_server_id: Option<uuid::Uuid>,
+) -> Result<(), sqlx::Error> {
+    let other_primary_online: bool = match self_server_id {
+        Some(self_id) => {
+            sqlx::query_scalar(
+                "SELECT EXISTS( \
+                    SELECT 1 FROM servers \
+                    WHERE kind IN ('local', 'primary') \
+                      AND id <> $1 \
+                      AND status = 'online' \
+                      AND last_heartbeat_at > now() - INTERVAL '45 seconds' \
+                )",
+            )
+            .bind(self_id)
+            .fetch_one(pool)
+            .await?
+        }
+        None => false,
+    };
+    if !other_primary_online {
+        sqlx::query("UPDATE plugin_installs SET status='failed', last_error='interrupted by process restart; inspect the stack image and deployment before retrying', updated_at=now() WHERE status IN ('updating','installing')")
+            .execute(pool).await?;
+        sqlx::query("UPDATE build_queue SET status = 'failed' WHERE status = 'running'")
+            .execute(pool)
+            .await?;
+        sqlx::query(
+            "UPDATE backup_runs \
+             SET status = 'failed', \
+                 error = 'interrupted by process restart', \
+                 finished_at = COALESCE(finished_at, now()) \
+             WHERE status IN ('queued', 'running')",
+        )
+        .execute(pool)
+        .await?;
+    }
+    if other_primary_online {
+        if let Some(self_id) = self_server_id {
+            sqlx::query(
+                "UPDATE deployments d \
+                 SET status = 'failed', \
+                     error = 'interrupted by process restart', \
+                     finished_at = COALESCE(finished_at, now()) \
+                 FROM services s \
+                 WHERE d.service_id = s.id AND s.server_id = $1 AND d.status = 'running'",
+            )
+            .bind(self_id)
+            .execute(pool)
+            .await?;
+            sqlx::query(
+                "UPDATE services \
+                 SET status = 'failed', updated_at = now() \
+                 WHERE server_id = $1 AND status IN ('deploying', 'building')",
+            )
+            .bind(self_id)
+            .execute(pool)
+            .await?;
+        }
+    } else {
+        sqlx::query(
+            "UPDATE deployments \
+             SET status = 'failed', \
+                 error = 'interrupted by process restart', \
+                 finished_at = COALESCE(finished_at, now()) \
+             WHERE status = 'running'",
+        )
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            "UPDATE services \
+             SET status = 'failed', updated_at = now() \
+             WHERE status IN ('deploying', 'building')",
+        )
+        .execute(pool)
+        .await?;
+    }
     Ok(())
+}
+
+/// Insert the panel host the first time the control plane starts, or validate an
+/// explicit `DYMINI_PANEL_NODE_ID` for a joined primary node.
+pub async fn ensure_self_server(
+    pool: &PgPool,
+    configured_node_id: Option<uuid::Uuid>,
+) -> anyhow::Result<uuid::Uuid> {
+    if let Some(node_id) = configured_node_id {
+        let found: Option<uuid::Uuid> = sqlx::query_scalar(
+            "SELECT id FROM servers WHERE id = $1 AND kind IN ('local', 'primary')",
+        )
+        .bind(node_id)
+        .fetch_optional(pool)
+        .await?;
+        return found.ok_or_else(|| {
+            anyhow::anyhow!(
+                "DYMINI_PANEL_NODE_ID {node_id} does not match an active primary server row"
+            )
+        });
+    }
+    ensure_local_server(pool).await?;
+    let id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM servers WHERE kind = 'local' LIMIT 1")
+        .fetch_one(pool)
+        .await?;
+    Ok(id)
 }
 
 /// Insert the panel host the first time the control plane starts.

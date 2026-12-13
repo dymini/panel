@@ -1,0 +1,543 @@
+//! Dual-primary cluster integration tests: primary node creation, one-command
+//! join bootstrap (bridge and direct DB modes), shared Cloudflare Tunnel token
+//! handoff, single-use join token replay rejection, db-tunnel authentication and
+//! loop protection, active-active service replication, and node removal.
+
+use std::collections::HashMap;
+
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+fn test_state(pool: PgPool, overrides: &[(&str, &str)]) -> dymini_panel_server::AppState {
+    let mut vars = HashMap::from([
+        (
+            "DATABASE_URL".into(),
+            "postgres://dymini:secret@dymini-panel-postgres:5432/dymini".into(),
+        ),
+        ("DYMINI_PANEL_MASTER_KEY".into(), "ab".repeat(32)),
+        (
+            "DYMINI_PANEL_DATA_DIR".into(),
+            std::env::temp_dir()
+                .join(format!("dymini-cluster-test-{}", Uuid::new_v4()))
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        (
+            "DYMINI_PANEL_DOCKER_SOCKET".into(),
+            "/no-test-docker.sock".into(),
+        ),
+        (
+            "DYMINI_PANEL_PUBLIC_URL".into(),
+            "https://panel.example.com".into(),
+        ),
+        ("DYMINI_PANEL_COOKIE_SECURE".into(), "false".into()),
+        ("DYMINI_PANEL_SETUP_TOKEN".into(), "setup-test-token".into()),
+    ]);
+    for (k, v) in overrides {
+        vars.insert((*k).into(), (*v).into());
+    }
+    let config = dymini_panel_server::Config::from_map(&vars, |_| unreachable!()).unwrap();
+    dymini_panel_server::AppState::new(pool, config)
+}
+
+async fn json_body(response: axum::response::Response) -> Value {
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+}
+
+async fn setup_admin(app: &axum::Router) -> (String, String) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/setup")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "email": "admin@example.com",
+                        "password": "very-strong-password-123",
+                        "display_name": "Admin",
+                        "setup_token": "setup-test-token"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cookie = resp
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .find_map(|v| {
+            let s = v.to_str().ok()?;
+            s.split(';').next().map(str::to_owned)
+        })
+        .unwrap();
+    let body = json_body(resp).await;
+    let csrf = body["csrf_token"].as_str().unwrap().to_owned();
+    (cookie, csrf)
+}
+
+async fn authed_json(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    cookie: &str,
+    csrf: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::COOKIE, cookie)
+        .header("x-csrf-token", csrf);
+    let req = if let Some(json_val) = body {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+        builder.body(Body::from(json_val.to_string())).unwrap()
+    } else {
+        builder.body(Body::empty()).unwrap()
+    };
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let val = json_body(resp).await;
+    (status, val)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn dual_primary_join_shared_tunnel_and_service_replication(pool: PgPool) {
+    // Seed the local primary server row and an active Cloudflare Tunnel with a real encrypted token.
+    let local_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO servers (name, kind, status, description, tunnel_enabled, tunnel_replicas) \
+         VALUES ('local', 'local', 'online', 'Primary 1', TRUE, 2) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let state = test_state(pool.clone(), &[]);
+    state.set_self_server_id(local_id);
+
+    let tunnel_secret = "eyJhIjoiYWNjb3VudCIsInQiOiJ0dW5uZWwtMTIzIiwicyI6InNlY3JldCJ9";
+    let enc_tunnel_token = state.cipher.encrypt(tunnel_secret.as_bytes()).unwrap();
+    sqlx::query(
+        "UPDATE cloudflare_settings \
+         SET account_id = '0123456789abcdef0123456789abcdef', \
+             tunnel_id = '4f1c5f1e-2f64-4a5b-9d0f-3a8e7d9c1b22', \
+             tunnel_name = 'dymini-panel-ha', \
+             tunnel_token_enc = $1, \
+             replicas = 2, \
+             tunnel_published = TRUE, \
+             cloudflared_version = '2026.11.0' \
+         WHERE id = TRUE",
+    )
+    .bind(enc_tunnel_token)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let app = dymini_panel_server::router(state.clone());
+    let (cookie, csrf) = setup_admin(&app).await;
+
+    // 1. Installer script is served at both /install-primary.sh and /mcp/install-primary.sh.
+    for path in ["/install-primary.sh", "/mcp/install-primary.sh"] {
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "path {path}");
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let script = String::from_utf8(body.to_vec()).unwrap();
+        assert!(script.contains("install-primary.sh") || script.contains("db-bridge"));
+    }
+
+    // 2. Create Primary Node 2 and get a single-command deploy line.
+    let (status, created) = authed_json(
+        &app,
+        "POST",
+        "/api/v1/cluster/primaries",
+        &cookie,
+        &csrf,
+        Some(json!({
+            "name": "primary-2",
+            "public_ip": "203.0.113.20",
+            "peer_url": "http://10.0.0.2:8081",
+            "database_mode": "bridge",
+            "tunnel_enabled": true,
+            "tunnel_replicas": 2,
+            "close_ports": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "created: {created}");
+    let node2_id = created["node"]["id"].as_str().unwrap().to_owned();
+    let join_token = created["join_token"].as_str().unwrap().to_owned();
+    let join_cmd = created["join_command"].as_str().unwrap();
+    assert!(join_token.starts_with("pjoin_"));
+    assert!(join_cmd.contains("https://panel.example.com/mcp/install-primary.sh"));
+    assert!(join_cmd.contains(&join_token));
+
+    // 3. Exchange one-time join token over /mcp/api/v1/cluster/join (survives Cloudflare Access bypass).
+    let join_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp/api/v1/cluster/join")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "join_token": join_token, "hostname": "vps-sg-02" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(join_resp.status(), StatusCode::OK);
+    let join_data = json_body(join_resp).await;
+    assert_eq!(join_data["node_id"].as_str().unwrap(), node2_id);
+    assert_eq!(
+        join_data["master_key_hex"].as_str().unwrap(),
+        "ab".repeat(32)
+    );
+    assert_eq!(join_data["database_mode"].as_str().unwrap(), "bridge");
+    assert_eq!(
+        join_data["database_url"].as_str().unwrap(),
+        "postgres://dymini:secret@dymini-panel-db-bridge:5432/dymini"
+    );
+    assert!(join_data["bridge_token"]
+        .as_str()
+        .unwrap()
+        .starts_with("pnode_"));
+    assert_eq!(
+        join_data["bridge_upstream"].as_str().unwrap(),
+        "https://panel.example.com/mcp/api/v1/cluster/db-tunnel"
+    );
+    assert_eq!(join_data["close_ports"].as_bool(), Some(true));
+    assert_eq!(
+        join_data["tunnel"]["tunnel_id"].as_str().unwrap(),
+        "4f1c5f1e-2f64-4a5b-9d0f-3a8e7d9c1b22"
+    );
+    assert_eq!(
+        join_data["tunnel"]["tunnel_token"].as_str().unwrap(),
+        tunnel_secret
+    );
+    assert_eq!(
+        join_data["tunnel"]["cloudflared_image"].as_str().unwrap(),
+        "cloudflare/cloudflared:2026.11.0"
+    );
+    assert_eq!(join_data["tunnel"]["replicas"].as_i64(), Some(2));
+
+    // 4. Replaying the same one-time join token is rejected.
+    let replay = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/cluster/join")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "join_token": join_token, "hostname": "attacker" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
+
+    // 5. Rotate join token with direct shared PostgreSQL URL and verify encrypted handoff.
+    let (status, rotated) = authed_json(
+        &app,
+        "POST",
+        &format!("/api/v1/cluster/primaries/{node2_id}/join-token"),
+        &cookie,
+        &csrf,
+        Some(json!({
+            "database_mode": "direct",
+            "database_url": "postgres://shared:pass@10.0.0.50:5432/dymini",
+            "tunnel_replicas": 3
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "rotated: {rotated}");
+    let rotated_token = rotated["join_token"].as_str().unwrap();
+    let direct_join = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/cluster/join")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "join_token": rotated_token, "hostname": "vps-sg-02" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(direct_join.status(), StatusCode::OK);
+    let direct_data = json_body(direct_join).await;
+    assert_eq!(direct_data["database_mode"].as_str().unwrap(), "direct");
+    assert_eq!(
+        direct_data["database_url"].as_str().unwrap(),
+        "postgres://shared:pass@10.0.0.50:5432/dymini"
+    );
+    assert!(direct_data["bridge_token"].is_null());
+    assert_eq!(direct_data["tunnel"]["replicas"].as_i64(), Some(3));
+
+    // 6. Cluster overview lists both primary nodes.
+    let (status, overview) = authed_json(
+        &app,
+        "GET",
+        "/api/v1/cluster/primaries",
+        &cookie,
+        &csrf,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(overview["primaries"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        overview["self_node_id"].as_str().unwrap(),
+        local_id.to_string()
+    );
+
+    // 7. Update primary-2 settings and verify route version advances.
+    let before_ver: i64 =
+        sqlx::query_scalar("SELECT cluster_route_version FROM panel_settings WHERE id = TRUE")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let (status, updated) = authed_json(
+        &app,
+        "PATCH",
+        &format!("/api/v1/cluster/primaries/{node2_id}"),
+        &cookie,
+        &csrf,
+        Some(json!({ "tunnel_replicas": 1, "tunnel_enabled": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["tunnel_replicas"].as_i64(), Some(1));
+    let after_ver: i64 =
+        sqlx::query_scalar("SELECT cluster_route_version FROM panel_settings WHERE id = TRUE")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(after_ver > before_ver);
+
+    // 8. Active-active service replication across both primary nodes.
+    let (status, proj) = authed_json(
+        &app,
+        "POST",
+        "/api/v1/projects",
+        &cookie,
+        &csrf,
+        Some(json!({ "name": "shop" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, env) = authed_json(
+        &app,
+        "POST",
+        &format!(
+            "/api/v1/projects/{}/environments",
+            proj["id"].as_str().unwrap()
+        ),
+        &cookie,
+        &csrf,
+        Some(json!({ "name": "prod" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, svc) = authed_json(
+        &app,
+        "POST",
+        &format!(
+            "/api/v1/environments/{}/services",
+            env["id"].as_str().unwrap()
+        ),
+        &cookie,
+        &csrf,
+        Some(json!({
+            "name": "web",
+            "kind": "application",
+            "server_id": local_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let svc_id = svc["id"].as_str().unwrap();
+
+    let (status, rep) = authed_json(
+        &app,
+        "PATCH",
+        &format!("/api/v1/services/{svc_id}/replication"),
+        &cookie,
+        &csrf,
+        Some(json!({ "cluster_replicated": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "rep: {rep}");
+    assert_eq!(rep["cluster_replicated"].as_bool(), Some(true));
+    assert_eq!(rep["eligible"].as_bool(), Some(true));
+    assert_eq!(rep["nodes"].as_array().unwrap().len(), 2);
+
+    // 9. Deleting the local primary is refused; deleting peer primary-2 succeeds.
+    let (status, _) = authed_json(
+        &app,
+        "DELETE",
+        &format!("/api/v1/cluster/primaries/{local_id}"),
+        &cookie,
+        &csrf,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, _) = authed_json(
+        &app,
+        "DELETE",
+        &format!("/api/v1/cluster/primaries/{node2_id}"),
+        &cookie,
+        &csrf,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn db_tunnel_rejects_unauthenticated_and_prevents_bridge_loops(pool: PgPool) {
+    // When running in db_bridge_mode, /api/v1/cluster/db-tunnel MUST return 503 with loop header
+    // so Cloudflare Tunnel round-robin never loops back to a bridged node.
+    let bridged_state = test_state(pool.clone(), &[("DYMINI_PANEL_DB_BRIDGE", "true")]);
+    let bridged_app = dymini_panel_server::router(bridged_state);
+    let resp = bridged_app
+        .oneshot(
+            Request::builder()
+                .uri("/mcp/api/v1/cluster/db-tunnel")
+                .header(header::CONNECTION, "upgrade")
+                .header(header::UPGRADE, "websocket")
+                .header("sec-websocket-version", "13")
+                .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        resp.headers()
+            .get("x-dymini-not-db-host")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+
+    // On a direct DB host, missing or invalid bearer token returns 401.
+    let direct_state = test_state(pool, &[("DYMINI_PANEL_DB_BRIDGE", "false")]);
+    let direct_app = dymini_panel_server::router(direct_state);
+    let resp = direct_app
+        .oneshot(
+            Request::builder()
+                .uri("/mcp/api/v1/cluster/db-tunnel")
+                .header(header::AUTHORIZATION, "Bearer pnode_invalid")
+                .header(header::CONNECTION, "upgrade")
+                .header(header::UPGRADE, "websocket")
+                .header("sec-websocket-version", "13")
+                .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn db_bridge_tunnels_tcp_bytes_over_authenticated_websocket(pool: PgPool) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // Spin up a fake PostgreSQL echo server on an ephemeral loopback port.
+    let fake_pg = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fake_pg_addr = fake_pg.local_addr().unwrap();
+    let pg_task = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = fake_pg.accept().await {
+            let mut buf = [0u8; 64];
+            if let Ok(n) = stream.read(&mut buf).await {
+                let _ = stream.write_all(&buf[..n]).await;
+            }
+        }
+    });
+
+    // Seed a primary node with a known cluster bearer token hash.
+    let token = "pnode_live_bridge_secret_token";
+    let token_hash = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(token.as_bytes()))
+    };
+    sqlx::query(
+        "INSERT INTO servers (name, kind, status, cluster_token_hash) \
+         VALUES ('primary-2', 'primary', 'online', $1)",
+    )
+    .bind(&token_hash)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Serve the real panel router pointing DATABASE_URL at our fake TCP port.
+    let db_url = format!("postgres://u:p@127.0.0.1:{}/db", fake_pg_addr.port());
+    let state = test_state(
+        pool,
+        &[
+            ("DATABASE_URL", &db_url),
+            ("DYMINI_PANEL_DB_BRIDGE", "false"),
+        ],
+    );
+    let app = dymini_panel_server::router(state);
+    let panel_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let panel_addr = panel_listener.local_addr().unwrap();
+    let panel_task = tokio::spawn(async move {
+        axum::serve(
+            panel_listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    // Start the real `run_db_bridge` TCP-to-WSS tunnel on an ephemeral local port.
+    let bridge_probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bridge_addr = bridge_probe.local_addr().unwrap();
+    drop(bridge_probe);
+    let upstream = format!("http://{panel_addr}");
+    let bridge_task = tokio::spawn(async move {
+        let _ = dymini_panel_server::run_db_bridge(&upstream, token, bridge_addr).await;
+    });
+
+    // Wait briefly for bridge listener, then send bytes over TCP and verify round-trip echo.
+    let mut client = None;
+    for _ in 0..30 {
+        if let Ok(stream) = tokio::net::TcpStream::connect(bridge_addr).await {
+            client = Some(stream);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let mut client = client.expect("db-bridge should accept TCP connections");
+    client.write_all(b"PG-WIRE-HELLO").await.unwrap();
+    let mut reply = [0u8; 13];
+    client.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply, b"PG-WIRE-HELLO");
+
+    bridge_task.abort();
+    panel_task.abort();
+    pg_task.abort();
+}

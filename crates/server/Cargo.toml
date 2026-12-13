@@ -63,6 +63,7 @@ lettre = { version = "0.11.23", default-features = false, features = ["builder",
 hmac = "0.13"
 tonic = { version = "0.14.5", features = ["tls-aws-lc"] }
 tokio-stream = "0.1"
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["pem", "x509-parser", "aws_lc_rs"] }
 time = "0.3"
@@ -79,6 +80,5 @@ x509-parser = "0.18"
 dymini-panel-agent = { path = "../agent" }
 dymini-panel-cli = { path = "../cli" }
 tower = { version = "0.5.3", features = ["util"] }
-tokio-tungstenite = "0.30.0"
 minisign = "0.10"
 webauthn-authenticator-rs = { version = "=0.5.5", features = ["softpasskey"] }

@@ -13,7 +13,21 @@ use uuid::Uuid;
 use crate::error::ApiError;
 use crate::routes::catalog::{bad, core_error};
 use crate::state::AppState;
+use crate::tunnel_proxy::PeerForwardRoute;
 
+/// Bump the cluster-wide route generation so peer primary nodes reconcile their
+/// local TunnelProxy, Traefik/Edge routes, certificates, and cache rules.
+pub(crate) async fn bump_cluster_route_version(pool: &PgPool) -> Result<i64, ApiError> {
+    sqlx::query_scalar(
+        "UPDATE panel_settings SET cluster_route_version = cluster_route_version + 1 \
+         WHERE id = TRUE RETURNING cluster_route_version",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(ApiError::database)
+}
+
+#[derive(sqlx::FromRow)]
 struct RouteRow {
     id: Uuid,
     host: String,
@@ -77,12 +91,22 @@ async fn publish_server_with_dns_inner(
     let Some(kind) = kind else {
         return Err(crate::routes::catalog::not_found("server not found"));
     };
+    let is_primary = crate::nodes::is_primary_kind(&kind);
     crate::routes::plugins::reconcile_access(state, server_id).await?;
     crate::domain_routing::reconcile(state, overwrite_dns, overwrite_host).await?;
-    if kind == "local" && crate::cloudflare::tunnel_published(&state.pool).await {
+    if is_primary && crate::cloudflare::tunnel_published(&state.pool).await {
         crate::cloudflare::sync_hostnames(state, overwrite_dns, overwrite_host).await?;
     }
-    publish_server_routes(state, server_id, &kind, None).await
+    let applied = publish_server_routes(state, server_id, &kind, None).await?;
+    if is_primary {
+        let version = bump_cluster_route_version(&state.pool).await?;
+        if crate::nodes::is_self_server(state, server_id).await? {
+            state
+                .cluster_route_version
+                .store(version, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    Ok(applied)
 }
 
 pub(crate) async fn publish_server_routes(
@@ -91,8 +115,18 @@ pub(crate) async fn publish_server_routes(
     kind: &str,
     origin_hosts: Option<&[String]>,
 ) -> Result<bool, ApiError> {
-    let driver: std::sync::Arc<dyn NodeDriver> = if kind == "local" {
-        state.local_driver.clone()
+    let is_primary = crate::nodes::is_primary_kind(kind);
+    let driver: std::sync::Arc<dyn NodeDriver> = if is_primary {
+        if crate::nodes::is_self_server(state, server_id).await? {
+            state.local_driver.clone()
+        } else {
+            let _ = bump_cluster_route_version(&state.pool).await;
+            tracing::info!(
+                %server_id,
+                "routing change stored; peer primary node reconciles it automatically"
+            );
+            return Ok(false);
+        }
     } else if let Some(driver) = state.agents.driver(server_id) {
         driver
     } else {
@@ -109,6 +143,11 @@ pub(crate) async fn publish_server_routes(
         &secret,
     )
     .await?;
+    let peer_forwards = if is_primary {
+        peer_forward_routes(&state.pool, server_id).await?
+    } else {
+        Vec::new()
+    };
     let budget_cap = crate::cache::memory_cap(&state.pool, &state.config.host_proc).await?;
     let cache_document = crate::cache::render_document(&state.pool, sites, budget_cap).await?;
     crate::cache::ensure_token(driver.as_ref()).await?;
@@ -122,13 +161,12 @@ pub(crate) async fn publish_server_routes(
     if let Some(hosts) = origin_hosts {
         state
             .tunnel_proxy
-            .publish(server_id, &routes, gate.as_ref(), hosts)
+            .publish_with_peers(server_id, &routes, gate.as_ref(), hosts, &peer_forwards)
             .map_err(core_error)?;
         return Ok(true);
     }
     let materials = write_certificates(state, driver.as_ref()).await?;
-    let tunnel_hosts = if kind == "local" && crate::cloudflare::tunnel_published(&state.pool).await
-    {
+    let tunnel_hosts = if is_primary && crate::cloudflare::tunnel_published(&state.pool).await {
         let mut hosts = crate::cloudflare::load(&state.pool).await?.published_hosts;
         hosts.extend(
             crate::cloudflare::wanted_hosts(&state.pool)
@@ -139,6 +177,10 @@ pub(crate) async fn publish_server_routes(
         );
         hosts.sort();
         hosts.dedup();
+        state
+            .tunnel_proxy
+            .publish_with_peers(server_id, &routes, gate.as_ref(), &hosts, &peer_forwards)
+            .map_err(core_error)?;
         hosts
     } else {
         Vec::new()
@@ -177,12 +219,12 @@ pub async fn publish_local(state: &AppState) -> Result<(), ApiError> {
     publish_local_with_dns(state, false, None).await
 }
 
-pub(crate) async fn publish_local_with_dns(
+pub async fn publish_local_with_dns(
     state: &AppState,
     overwrite_dns: bool,
     overwrite_host: Option<&str>,
 ) -> Result<(), ApiError> {
-    if let Some(id) = local_server_id(&state.pool).await? {
+    if let Some(id) = local_server_id(state).await? {
         publish_server_with_dns(state, id, overwrite_dns, overwrite_host).await?;
     }
     Ok(())
@@ -213,10 +255,11 @@ async fn publish_local_routes_with_hosts(
     state: &AppState,
     origin_hosts: Option<&[String]>,
 ) -> Result<(), ApiError> {
-    if let Some(id) = local_server_id(&state.pool).await? {
+    if let Some(id) = local_server_id(state).await? {
+        let kind = crate::nodes::server_kind(state, id).await?;
         let result = async {
             crate::routes::plugins::reconcile_access(state, id).await?;
-            publish_server_routes(state, id, "local", origin_hosts).await
+            publish_server_routes(state, id, &kind, origin_hosts).await
         }
         .await;
         crate::routes::plugins::access_publish_result(state, id, &result).await?;
@@ -225,12 +268,56 @@ async fn publish_local_routes_with_hosts(
     Ok(())
 }
 
-async fn local_server_id(pool: &PgPool) -> Result<Option<Uuid>, ApiError> {
-    let id = sqlx::query_scalar!(r#"SELECT id FROM servers WHERE kind = 'local' LIMIT 1"#)
-        .fetch_optional(pool)
-        .await
-        .map_err(ApiError::database)?;
-    Ok(id)
+async fn local_server_id(state: &AppState) -> Result<Option<Uuid>, ApiError> {
+    state.self_server_id().await.map_err(ApiError::database)
+}
+
+async fn peer_forward_routes(
+    pool: &PgPool,
+    self_server_id: Uuid,
+) -> Result<Vec<PeerForwardRoute>, ApiError> {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT lower(d.host), d.path_prefix, sv.peer_url \
+         FROM domains d \
+         JOIN services s ON s.id = d.service_id \
+         JOIN servers sv ON sv.id = s.server_id \
+         WHERE d.routing_mode = 'cloudflare' \
+           AND s.server_id <> $1 \
+           AND NOT s.cluster_replicated \
+           AND sv.kind IN ('local', 'primary') \
+           AND sv.peer_url IS NOT NULL AND sv.peer_url <> '' \
+         ORDER BY d.host, d.path_prefix",
+    )
+    .bind(self_server_id)
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::database)?;
+    let mut out = Vec::new();
+    for (host, path_prefix, peer_url) in rows {
+        let Ok(parsed) = url::Url::parse(&peer_url) else {
+            continue;
+        };
+        if parsed.scheme() != "http" {
+            continue;
+        }
+        let Some(peer_host) = parsed.host_str() else {
+            continue;
+        };
+        let port = parsed
+            .port()
+            .unwrap_or(dymini_panel_core::TUNNEL_ORIGIN_PORT);
+        let authority = if peer_host.contains(':') {
+            format!("[{peer_host}]:{port}")
+        } else {
+            format!("{peer_host}:{port}")
+        };
+        out.push(PeerForwardRoute {
+            host,
+            path_prefix,
+            authority,
+        });
+    }
+    Ok(out)
 }
 
 pub async fn publish_for_service(state: &AppState, service_id: Uuid) -> Result<(), ApiError> {
@@ -264,8 +351,13 @@ async fn render_for_server(
     ),
     ApiError,
 > {
-    let rows = sqlx::query_as!(
-        RouteRow,
+    let is_primary: bool =
+        sqlx::query_scalar("SELECT kind IN ('local', 'primary') FROM servers WHERE id = $1")
+            .bind(server_id)
+            .fetch_one(pool)
+            .await
+            .map_err(ApiError::database)?;
+    let rows: Vec<RouteRow> = sqlx::query_as(
         r#"
         SELECT d.id,
                d.host,
@@ -277,28 +369,39 @@ async fn render_for_server(
                d.basic_auth_hash,
                s.name AS service_name,
                d.compose_service,
-               s.spec -> 'containers' ->> d.compose_service AS "stack_container?",
-               s.spec ->> 'project' AS "project?",
+               s.spec -> 'containers' ->> d.compose_service AS stack_container,
+               s.spec ->> 'project' AS project,
                d.cache_enabled,
                d.cache_policy_id,
                EXISTS (
                    SELECT 1 FROM access_policies ap
                    WHERE ap.service_id = s.id AND ap.enabled
-               ) AS "access_enabled!",
-               (
-                   SELECT sc.container_name
-                   FROM service_containers sc
-                   WHERE sc.service_id = s.id AND sc.state = 'running'
-                   ORDER BY sc.generation DESC
-                   LIMIT 1
-               ) AS "container_name?"
+               ) AS access_enabled,
+               COALESCE(
+                   (
+                       SELECT snc.container_name
+                       FROM service_node_containers snc
+                       WHERE snc.service_id = s.id AND snc.server_id = $1 AND snc.state = 'running'
+                       LIMIT 1
+                   ),
+                   (
+                       SELECT sc.container_name
+                       FROM service_containers sc
+                       WHERE sc.service_id = s.id AND sc.state = 'running'
+                       ORDER BY sc.generation DESC
+                       LIMIT 1
+                   )
+               ) AS container_name
         FROM domains d
         JOIN services s ON s.id = d.service_id
+        JOIN servers sv ON sv.id = s.server_id
         WHERE s.server_id = $1
+           OR ($2 AND s.cluster_replicated AND sv.kind IN ('local', 'primary'))
         ORDER BY d.host, d.path_prefix
         "#,
-        server_id
     )
+    .bind(server_id)
+    .bind(is_primary)
     .fetch_all(pool)
     .await
     .map_err(ApiError::database)?;
@@ -332,9 +435,12 @@ async fn render_for_server(
         "SELECT d.host, p.bypass_paths FROM access_policies p \
          JOIN domains d ON d.service_id = p.service_id \
          JOIN services s ON s.id = d.service_id \
-         WHERE s.server_id = $1 AND p.enabled",
+         JOIN servers sv ON sv.id = s.server_id \
+         WHERE (s.server_id = $1 OR ($2 AND s.cluster_replicated AND sv.kind IN ('local', 'primary'))) \
+           AND p.enabled",
     )
     .bind(server_id)
+    .bind(is_primary)
     .fetch_all(pool)
     .await
     .map_err(ApiError::database)?;
@@ -416,11 +522,7 @@ async fn render_for_server(
         }
         routes.push(route);
     }
-    let local: bool = sqlx::query_scalar("SELECT kind = 'local' FROM servers WHERE id = $1")
-        .bind(server_id)
-        .fetch_one(pool)
-        .await
-        .map_err(ApiError::database)?;
+    let local = is_primary;
     if local {
         let hosts: Vec<(Uuid, String, String)> =
             sqlx::query_as("SELECT id, host, ssl_mode FROM static_page_hosts ORDER BY host")

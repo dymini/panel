@@ -572,7 +572,7 @@ pub async fn run(state: AppState) {
         sweep_probes(&state, false).await;
         let due: Result<Vec<Uuid>, sqlx::Error> = sqlx::query_scalar(
             "SELECT s.id FROM servers s LEFT JOIN host_scans h ON h.server_id = s.id \
-             WHERE (s.kind = 'local' OR s.status = 'online') AND (h.scanned_at IS NULL OR h.scanned_at < $1) \
+             WHERE (s.kind IN ('local', 'primary') OR s.status = 'online') AND (h.scanned_at IS NULL OR h.scanned_at < $1) \
              ORDER BY h.scanned_at NULLS FIRST LIMIT 5",
         )
         .bind(Utc::now() - SCAN_EVERY)

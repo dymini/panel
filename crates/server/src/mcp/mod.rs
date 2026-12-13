@@ -48,8 +48,11 @@ pub(crate) fn skip_reason(route: &Route) -> Option<&'static str> {
         ) => Some("browser session"),
         ("POST", "/api/v1/access/introspect") => Some("service credential"),
         ("POST", "/api/v1/agent/enroll") => Some("enrollment secret"),
+        ("POST", "/api/v1/cluster/join") => Some("primary cluster join secret"),
         ("POST", "/api/v1/mcp/consent") => Some("browser approval"),
-        ("GET", "/install-agent.sh" | "/downloads/{file}") => Some("public download"),
+        ("GET", "/install-agent.sh" | "/install-primary.sh" | "/downloads/{file}") => {
+            Some("public download")
+        }
         _ if route.path.ends_with("/webhook") => Some("inbound webhook"),
         _ if route.path == "/mcp"
             || route.path.starts_with("/oauth/")

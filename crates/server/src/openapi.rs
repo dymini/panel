@@ -58,6 +58,12 @@ use crate::routes::cloudflare::{
     SaveCredentials, SetEnforcement, SetReplicas, SetZone, SetupAccess, SetupSsh, SshScript,
     SshSetup, TeardownReport,
 };
+use crate::routes::cluster::{
+    ClusterJoinRequest, ClusterJoinResponse, ClusterJoinTunnel, ClusterOverview, CreatePrimaryNode,
+    CreatedPrimaryNode, PrimaryJoinToken, PrimaryNodeView, ReplicatedServiceSummary,
+    RotatePrimaryJoinToken, ServiceNodeStatus, ServiceReplicationView, UpdatePrimaryNode,
+    UpdateServiceReplication,
+};
 use crate::routes::compose_database_extraction::{
     ComposeDatabaseExtraction, ExtractComposeDatabase,
 };
@@ -146,7 +152,8 @@ use crate::routes::system::{PanelBackupRequest, SystemInfo};
 use crate::routes::updates::{ComponentsStarted, UpdateOverview, UpdateSettings, UpdateStarted};
 use crate::stacks::StackGit;
 use crate::tunnel::{
-    CloudflaredRelease, TunnelConnection, TunnelReplica, TunnelStatus, TunnelUpdateProgress,
+    CloudflaredRelease, NodeTunnelReplicas, TunnelConnection, TunnelReplica, TunnelStatus,
+    TunnelUpdateProgress,
 };
 use crate::tunnel_update::UpdateTunnel;
 use crate::update::{ComponentStatus, ReleaseInfo, UpdateCheck, UpdateHistoryEntry};
@@ -169,6 +176,10 @@ use crate::routes::mfa::{
     ),
     components(schemas(
         SaveStaticHost, SaveStaticPage, StaticHost, StaticPage, StaticPageSummary,
+        PrimaryNodeView, ReplicatedServiceSummary, ClusterOverview, CreatePrimaryNode,
+        CreatedPrimaryNode, UpdatePrimaryNode, RotatePrimaryJoinToken, PrimaryJoinToken,
+        ClusterJoinRequest, ClusterJoinTunnel, ClusterJoinResponse, UpdateServiceReplication,
+        ServiceNodeStatus, ServiceReplicationView, NodeTunnelReplicas,
         FactorInput,MfaReauth,PasskeyRegister,PasskeyVerify,MfaFinish,MfaChallenge,MfaProof,PasskeyName,PasskeyView,MfaMethods,EmailMfaSend,EmailMfaEnable,
         HealthResponse,
         SetupStatus,
@@ -2699,6 +2710,96 @@ pub(crate) const ROUTES: &[Route] = &[
         summary: "Agent install script (text/x-shellscript)",
         request: None,
         response: None,
+        status: 200,
+    },
+    Route {
+        path: "/install-primary.sh",
+        method: HttpMethod::Get,
+        tag: "system",
+        summary: "Primary cluster node single-command install script (text/x-shellscript)",
+        request: None,
+        response: None,
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/cluster/primaries",
+        method: HttpMethod::Get,
+        tag: "system",
+        summary: "List primary cluster nodes, shared tunnel status, and replicated services",
+        request: None,
+        response: Some("ClusterOverview"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/cluster/primaries",
+        method: HttpMethod::Post,
+        tag: "system",
+        summary: "Create a peer primary node and generate its single-command deploy command",
+        request: Some("CreatePrimaryNode"),
+        response: Some("CreatedPrimaryNode"),
+        status: 201,
+    },
+    Route {
+        path: "/api/v1/cluster/primaries/{id}",
+        method: HttpMethod::Patch,
+        tag: "system",
+        summary: "Update a primary node's shared tunnel replicas, enabled flag, or peer URL",
+        request: Some("UpdatePrimaryNode"),
+        response: Some("PrimaryNodeView"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/cluster/primaries/{id}",
+        method: HttpMethod::Delete,
+        tag: "system",
+        summary: "Remove a peer primary node from the cluster and revoke its cluster token",
+        request: None,
+        response: None,
+        status: 204,
+    },
+    Route {
+        path: "/api/v1/cluster/primaries/{id}/join-token",
+        method: HttpMethod::Post,
+        tag: "system",
+        summary: "Rotate a primary node's one-time join token and single-command deploy command",
+        request: Some("RotatePrimaryJoinToken"),
+        response: Some("PrimaryJoinToken"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/cluster/join",
+        method: HttpMethod::Post,
+        tag: "system",
+        summary: "Exchange a one-time primary join token for cluster bootstrap credentials",
+        request: Some("ClusterJoinRequest"),
+        response: Some("ClusterJoinResponse"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/cluster/db-tunnel",
+        method: HttpMethod::Get,
+        tag: "system",
+        summary: "Authenticated WebSocket tunnel to PostgreSQL for bridged primary nodes",
+        request: None,
+        response: None,
+        status: 101,
+    },
+    Route {
+        path: "/api/v1/services/{id}/replication",
+        method: HttpMethod::Get,
+        tag: "catalog",
+        summary: "Inspect active-active primary replication status for a service",
+        request: None,
+        response: Some("ServiceReplicationView"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/services/{id}/replication",
+        method: HttpMethod::Patch,
+        tag: "catalog",
+        summary: "Enable or disable active-active replication across all primary nodes for a service",
+        request: Some("UpdateServiceReplication"),
+        response: Some("ServiceReplicationView"),
         status: 200,
     },
     Route {

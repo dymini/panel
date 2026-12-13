@@ -1440,6 +1440,93 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cluster/db-tunnel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Authenticated WebSocket tunnel to PostgreSQL for bridged primary nodes */
+        get: operations["get_v1_cluster_db-tunnel"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cluster/join": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Exchange a one-time primary join token for cluster bootstrap credentials */
+        post: operations["post_v1_cluster_join"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cluster/primaries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List primary cluster nodes, shared tunnel status, and replicated services */
+        get: operations["get_v1_cluster_primaries"];
+        put?: never;
+        /** Create a peer primary node and generate its single-command deploy command */
+        post: operations["post_v1_cluster_primaries"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cluster/primaries/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a peer primary node from the cluster and revoke its cluster token */
+        delete: operations["delete_v1_cluster_primaries__id_"];
+        options?: never;
+        head?: never;
+        /** Update a primary node's shared tunnel replicas, enabled flag, or peer URL */
+        patch: operations["patch_v1_cluster_primaries__id_"];
+        trace?: never;
+    };
+    "/api/v1/cluster/primaries/{id}/join-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rotate a primary node's one-time join token and single-command deploy command */
+        post: operations["post_v1_cluster_primaries__id__join-token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/database-engines": {
         parameters: {
             query?: never;
@@ -3987,6 +4074,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/services/{id}/replication": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect active-active primary replication status for a service */
+        get: operations["get_v1_services__id__replication"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Enable or disable active-active replication across all primary nodes for a service */
+        patch: operations["patch_v1_services__id__replication"];
+        trace?: never;
+    };
     "/api/v1/services/{id}/restart": {
         parameters: {
             query?: never;
@@ -4766,6 +4871,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/install-primary.sh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Primary cluster node single-command install script (text/x-shellscript) */
+        get: operations["get__install-primary.sh"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/mcp": {
         parameters: {
             query?: never;
@@ -5515,11 +5637,15 @@ export interface components {
             access_enforced: boolean;
             account_id: string;
             agent_bypass: boolean;
+            /** @description Total running tunnel replicas reported across all primary nodes. */
+            cluster_replicas_running: number;
             /** @description Connections Cloudflare sees for the tunnel; `None` when it could not be read. */
             connections?: number | null;
             /** Format: int32 */
             max_replicas: number;
             panel_domain?: string | null;
+            /** @description Number of primary nodes registered in the cluster (including this node). */
+            primary_nodes: number;
             published_hosts: string[];
             /** @description Why the replicas could not be started, when the last create or scale failed. */
             replica_error?: string | null;
@@ -5556,6 +5682,46 @@ export interface components {
             html_url?: string | null;
             published_at?: string | null;
             version: string;
+        };
+        ClusterJoinRequest: {
+            hostname?: string;
+            join_token: string;
+        };
+        ClusterJoinResponse: {
+            bridge_token?: string | null;
+            bridge_upstream?: string | null;
+            cache_image: string;
+            close_ports: boolean;
+            cookie_secure: boolean;
+            database_mode: string;
+            database_url: string;
+            edge_image: string;
+            master_key_hex: string;
+            /** Format: uuid */
+            node_id: string;
+            node_name: string;
+            panel_image: string;
+            panel_version: string;
+            peer_url?: string | null;
+            public_url: string;
+            tunnel?: components["schemas"]["ClusterJoinTunnel"] | null;
+        };
+        ClusterJoinTunnel: {
+            cloudflared_image: string;
+            /** Format: int32 */
+            replicas: number;
+            tunnel_id: string;
+            tunnel_token: string;
+        };
+        ClusterOverview: {
+            primaries: components["schemas"]["PrimaryNodeView"][];
+            replicated_services: components["schemas"]["ReplicatedServiceSummary"][];
+            /** Format: uuid */
+            self_node_id?: string | null;
+            total_connections?: number | null;
+            tunnel_id?: string | null;
+            tunnel_name: string;
+            tunnel_published: boolean;
         };
         CompleteGithubApp: {
             code: string;
@@ -5689,6 +5855,30 @@ export interface components {
             private_key_pem?: string | null;
             token?: string | null;
         };
+        CreatePrimaryNode: {
+            /** @description Optional direct panel URL used by `db-bridge` to reach the database-hosting primary. */
+            bridge_url?: string | null;
+            /** @description Close public ports 80/443/3000 on this primary node (recommended when using Cloudflare Tunnel). */
+            close_ports?: boolean;
+            /**
+             * @description Database mode for this primary node: `bridge` (default, tunnels PostgreSQL over HTTPS/WSS)
+             *     or `direct` (connects directly to a shared PostgreSQL URL).
+             */
+            database_mode?: string | null;
+            /** @description Custom shared PostgreSQL URL when `database_mode` is `direct`. */
+            database_url?: string | null;
+            name: string;
+            /** @description Optional direct HTTP origin URL (e.g. `http://10.0.0.2:8081`) for peer forwarding. */
+            peer_url?: string | null;
+            public_ip?: string | null;
+            /** @description Run `cloudflared` connectors with the shared Cloudflare Tunnel token on this primary. */
+            tunnel_enabled?: boolean | null;
+            /**
+             * Format: int64
+             * @description Number of `cloudflared` connectors (0 to 5) on this primary node.
+             */
+            tunnel_replicas?: number | null;
+        };
         CreateProject: {
             description?: string | null;
             name: string;
@@ -5764,6 +5954,13 @@ export interface components {
             join_command: string;
             join_token: string;
             server: components["schemas"]["BuilderView"];
+        };
+        CreatedPrimaryNode: {
+            /** Format: date-time */
+            expires_at: string;
+            join_command: string;
+            join_token: string;
+            node: components["schemas"]["PrimaryNodeView"];
         };
         CreatedServer: components["schemas"]["ServerView"] & {
             join_command?: string | null;
@@ -7164,6 +7361,19 @@ export interface components {
             internal_ip?: string | null;
             isolation: boolean;
         };
+        NodeTunnelReplicas: {
+            /** Format: int32 */
+            desired_replicas: number;
+            is_self: boolean;
+            kind: string;
+            replicas: components["schemas"]["TunnelReplica"][];
+            running_replicas: number;
+            /** Format: uuid */
+            server_id: string;
+            server_name: string;
+            status: string;
+            tunnel_enabled: boolean;
+        };
         PanelBackupConfig: {
             destination_ids: string[];
             enabled: boolean;
@@ -7363,6 +7573,46 @@ export interface components {
             /** Format: int32 */
             target_port?: number | null;
         };
+        PrimaryJoinToken: {
+            /** Format: date-time */
+            expires_at: string;
+            join_command: string;
+            join_token: string;
+        };
+        PrimaryNodeView: {
+            cluster_version?: string | null;
+            /** Format: int32 */
+            cpu_count?: number | null;
+            /** Format: date-time */
+            created_at: string;
+            docker_version?: string | null;
+            has_pending_join_token: boolean;
+            hostname?: string | null;
+            /** Format: uuid */
+            id: string;
+            is_leader: boolean;
+            is_self: boolean;
+            /** Format: date-time */
+            join_token_expires_at?: string | null;
+            kind: string;
+            /** Format: date-time */
+            last_cluster_sync_at?: string | null;
+            /** Format: date-time */
+            last_heartbeat_at?: string | null;
+            /** Format: int64 */
+            memory_bytes?: number | null;
+            name: string;
+            os_info?: string | null;
+            peer_url?: string | null;
+            public_ip?: string | null;
+            status: string;
+            tunnel_enabled: boolean;
+            /** Format: int32 */
+            tunnel_replicas: number;
+            tunnel_replicas_detail: components["schemas"]["TunnelReplica"][];
+            /** Format: int32 */
+            tunnel_replicas_running: number;
+        };
         ProjectView: {
             /** Format: date-time */
             created_at: string;
@@ -7492,6 +7742,15 @@ export interface components {
             published_at?: string | null;
             version: string;
         };
+        ReplicatedServiceSummary: {
+            current_image?: string | null;
+            nodes_ready: number;
+            nodes_total: number;
+            /** Format: uuid */
+            service_id: string;
+            service_name: string;
+            status: string;
+        };
         /** @description Where a restore writes. */
         RestoreRequest: {
             /** @description Host path for bind and path backups. Defaults to the original path. */
@@ -7514,6 +7773,14 @@ export interface components {
         RollbackBody: {
             /** Format: uuid */
             deployment_id: string;
+        };
+        RotatePrimaryJoinToken: {
+            bridge_url?: string | null;
+            close_ports?: boolean | null;
+            database_mode?: string | null;
+            database_url?: string | null;
+            /** Format: int64 */
+            tunnel_replicas?: number | null;
         };
         RuleAction: {
             /**
@@ -7960,6 +8227,28 @@ export interface components {
             image_r2_keep_count?: number | null;
             /** Format: int32 */
             image_r2_keep_days?: number | null;
+            /** Format: uuid */
+            service_id: string;
+        };
+        ServiceNodeStatus: {
+            container_name?: string | null;
+            /** Format: int32 */
+            generation?: number | null;
+            image_ref?: string | null;
+            last_error?: string | null;
+            /** Format: uuid */
+            server_id: string;
+            server_name: string;
+            server_status: string;
+            state: string;
+            /** Format: date-time */
+            updated_at?: string | null;
+        };
+        ServiceReplicationView: {
+            cluster_replicated: boolean;
+            eligible: boolean;
+            nodes: components["schemas"]["ServiceNodeStatus"][];
+            reason?: string | null;
             /** Format: uuid */
             service_id: string;
         };
@@ -8512,6 +8801,8 @@ export interface components {
             connections: components["schemas"]["TunnelConnection"][];
             image_overridden: boolean;
             latest_release?: components["schemas"]["CloudflaredRelease"] | null;
+            /** @description Per-primary-node connector containers across the cluster. */
+            node_replicas: components["schemas"]["NodeTunnelReplicas"][];
             pinned_version?: string | null;
             replica_error?: string | null;
             replicas: components["schemas"]["TunnelReplica"][];
@@ -8698,6 +8989,14 @@ export interface components {
         UpdatePlugin: {
             version?: string | null;
         };
+        UpdatePrimaryNode: {
+            name?: string | null;
+            peer_url?: string | null;
+            public_ip?: string | null;
+            tunnel_enabled?: boolean | null;
+            /** Format: int64 */
+            tunnel_replicas?: number | null;
+        };
         UpdateRetention: {
             /** @description Days to keep per source, 1 to 365. Sources not listed keep their value. */
             log_days?: {
@@ -8723,6 +9022,9 @@ export interface components {
             image_r2_keep_count?: number | null;
             /** Format: int32 */
             image_r2_keep_days?: number | null;
+        };
+        UpdateServiceReplication: {
+            cluster_replicated: boolean;
         };
         UpdateSettings: {
             auto_update: boolean;
@@ -11120,6 +11422,158 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CloudflareZone"][];
+                };
+            };
+        };
+    };
+    "get_v1_cluster_db-tunnel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authenticated WebSocket tunnel to PostgreSQL for bridged primary nodes */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    post_v1_cluster_join: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ClusterJoinRequest"];
+            };
+        };
+        responses: {
+            /** @description Exchange a one-time primary join token for cluster bootstrap credentials */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterJoinResponse"];
+                };
+            };
+        };
+    };
+    get_v1_cluster_primaries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List primary cluster nodes, shared tunnel status, and replicated services */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterOverview"];
+                };
+            };
+        };
+    };
+    post_v1_cluster_primaries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CreatePrimaryNode"];
+            };
+        };
+        responses: {
+            /** @description Create a peer primary node and generate its single-command deploy command */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedPrimaryNode"];
+                };
+            };
+        };
+    };
+    delete_v1_cluster_primaries__id_: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Remove a peer primary node from the cluster and revoke its cluster token */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    patch_v1_cluster_primaries__id_: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["UpdatePrimaryNode"];
+            };
+        };
+        responses: {
+            /** @description Update a primary node's shared tunnel replicas, enabled flag, or peer URL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrimaryNodeView"];
+                };
+            };
+        };
+    };
+    "post_v1_cluster_primaries__id__join-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RotatePrimaryJoinToken"];
+            };
+        };
+        responses: {
+            /** @description Rotate a primary node's one-time join token and single-command deploy command */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrimaryJoinToken"];
                 };
             };
         };
@@ -14949,6 +15403,50 @@ export interface operations {
             };
         };
     };
+    get_v1_services__id__replication: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Inspect active-active primary replication status for a service */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceReplicationView"];
+                };
+            };
+        };
+    };
+    patch_v1_services__id__replication: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["UpdateServiceReplication"];
+            };
+        };
+        responses: {
+            /** @description Enable or disable active-active replication across all primary nodes for a service */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceReplicationView"];
+                };
+            };
+        };
+    };
     post_v1_services__id__restart: {
         parameters: {
             query?: never;
@@ -16159,6 +16657,24 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Agent install script (text/x-shellscript) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "get__install-primary.sh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Primary cluster node single-command install script (text/x-shellscript) */
             200: {
                 headers: {
                     [name: string]: unknown;

@@ -273,8 +273,15 @@ async fn edge_node(
         .await
         .map_err(ApiError::database)?
         .ok_or_else(|| not_found("server not found"))?;
-    let driver = if kind == "local" {
-        state.local_driver.clone()
+    let driver = if crate::nodes::is_primary_kind(&kind) {
+        if crate::nodes::is_self_server(state, id).await? {
+            state.local_driver.clone()
+        } else {
+            return Err(conflict(
+                "peer_primary_node",
+                "Manage the peer primary node's edge proxy on that node directly.",
+            ));
+        }
     } else {
         state.agents.driver(id).ok_or_else(|| {
             conflict(
@@ -1396,7 +1403,7 @@ async fn server_is_local(state: &AppState, server_id: Uuid) -> Result<bool, ApiE
         .await
         .map_err(ApiError::database)?
         .ok_or_else(|| not_found("server not found"))?;
-    Ok(kind == "local")
+    Ok(crate::nodes::is_primary_kind(&kind))
 }
 
 async fn service_server(state: &AppState, service_id: Uuid) -> Result<Uuid, ApiError> {
@@ -1433,10 +1440,7 @@ async fn service_preview(
 }
 
 async fn local_server_id(state: &AppState) -> Result<Option<Uuid>, ApiError> {
-    sqlx::query_scalar!(r#"SELECT id FROM servers WHERE kind = 'local' LIMIT 1"#)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(ApiError::database)
+    state.self_server_id().await.map_err(ApiError::database)
 }
 
 async fn publish_all_local(state: &AppState) -> Result<(), ApiError> {

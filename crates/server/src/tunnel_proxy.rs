@@ -48,11 +48,21 @@ struct HostRoutes {
     handoff: Option<Arc<Route>>,
 }
 
+const HEADER_PEER_HOP: &str = "x-dymini-peer-hop";
+
+#[derive(Clone, Debug)]
+pub(crate) struct PeerForwardRoute {
+    pub host: String,
+    pub path_prefix: String,
+    pub authority: String,
+}
+
 struct Route {
     prefix: String,
     upstream: Authority,
     gate: bool,
     basic_auth: Option<(String, String)>,
+    is_peer_forward: bool,
 }
 
 impl Default for TunnelProxy {
@@ -78,12 +88,24 @@ impl Default for TunnelProxy {
 }
 
 impl TunnelProxy {
+    #[cfg(test)]
     pub(crate) fn publish(
         &self,
         server_id: Uuid,
         routes: &[ProxyRoute],
         gate: Option<&EdgeGate>,
         hosts: &[String],
+    ) -> Result<(), dymini_panel_core::Error> {
+        self.publish_with_peers(server_id, routes, gate, hosts, &[])
+    }
+
+    pub(crate) fn publish_with_peers(
+        &self,
+        server_id: Uuid,
+        routes: &[ProxyRoute],
+        gate: Option<&EdgeGate>,
+        hosts: &[String],
+        peer_forwards: &[PeerForwardRoute],
     ) -> Result<(), dymini_panel_core::Error> {
         let mut table = Routes {
             server_id: Some(server_id),
@@ -109,6 +131,7 @@ impl TunnelProxy {
                     upstream: authority(&gate.panel_container, gate.panel_port)?,
                     gate: false,
                     basic_auth: None,
+                    is_peer_forward: false,
                 }));
             }
             host.paths.push(Arc::new(Route {
@@ -119,6 +142,33 @@ impl TunnelProxy {
                     .basic_auth_user
                     .clone()
                     .zip(route.basic_auth_hash.clone()),
+                is_peer_forward: false,
+            }));
+        }
+        for peer in peer_forwards
+            .iter()
+            .filter(|peer| hosts.contains(peer.host.as_str()))
+        {
+            let Ok(upstream) = peer.authority.parse::<Authority>() else {
+                continue;
+            };
+            let host = table
+                .hosts
+                .entry(peer.host.to_ascii_lowercase())
+                .or_default();
+            if host
+                .paths
+                .iter()
+                .any(|existing| existing.prefix == peer.path_prefix)
+            {
+                continue;
+            }
+            host.paths.push(Arc::new(Route {
+                prefix: peer.path_prefix.clone(),
+                upstream,
+                gate: false,
+                basic_auth: None,
+                is_peer_forward: true,
             }));
         }
         for host in table.hosts.values_mut() {
@@ -196,6 +246,15 @@ async fn proxy(
     let Some((route, server_id)) = state.tunnel_proxy.lookup(&host, &routing_path) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let peer_hop = request
+        .headers()
+        .get(HEADER_PEER_HOP)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u8>().ok())
+        .unwrap_or(0);
+    if route.is_peer_forward && peer_hop >= 1 {
+        return StatusCode::LOOP_DETECTED.into_response();
+    }
     let Ok(upstream_uri) = upstream_uri(&route.upstream, request.uri(), &path) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -296,6 +355,11 @@ async fn forward(
     request_headers.insert(HEADER_X_FORWARDED_HOST, host);
     request_headers.insert(HEADER_X_FORWARDED_PROTO, HeaderValue::from_static("https"));
     request_headers.insert(HEADER_X_FORWARDED_PORT, HeaderValue::from_static("443"));
+    if route.is_peer_forward {
+        request_headers.insert(HEADER_PEER_HOP, HeaderValue::from_static("1"));
+    } else {
+        request_headers.remove(HEADER_PEER_HOP);
+    }
 
     if route.gate {
         let mut gate_headers = request_headers.clone();

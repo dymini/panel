@@ -1264,7 +1264,9 @@ pub fn spawn_background(state: AppState) {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(60)).await;
         loop {
-            auto_update_tick(&state).await;
+            if state.is_cluster_leader() {
+                auto_update_tick(&state).await;
+            }
             tokio::time::sleep(Duration::from_secs(every)).await;
         }
     });

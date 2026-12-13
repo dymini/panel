@@ -93,6 +93,10 @@ pub struct CloudflareStatus {
     pub ssh_ca_public_key: String,
     /// Why the replicas could not be started, when the last create or scale failed.
     pub replica_error: Option<String>,
+    /// Number of primary nodes registered in the cluster (including this node).
+    pub primary_nodes: usize,
+    /// Total running tunnel replicas reported across all primary nodes.
+    pub cluster_replicas_running: usize,
 }
 
 async fn panel_domain(state: &AppState) -> Result<Option<String>, ApiError> {
@@ -127,13 +131,25 @@ async fn build_status(state: &AppState) -> Result<CloudflareStatus, ApiError> {
         },
         _ => None,
     };
+    let local_running = if settings.tunnel_id.is_some() {
+        cf::replicas_running(state).await
+    } else {
+        0
+    };
+    let self_id = state.self_server_id().await.ok().flatten();
+    let (primary_nodes, peer_running): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), \
+                COALESCE(SUM(CASE WHEN id <> COALESCE($1, '00000000-0000-0000-0000-000000000000'::uuid) \
+                                       AND status = 'online' THEN tunnel_replicas_running ELSE 0 END), 0) \
+         FROM servers WHERE kind IN ('local', 'primary')",
+    )
+    .bind(self_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or((1, 0));
     Ok(CloudflareStatus {
         token_saved: settings.api_token_enc.is_some(),
-        replicas_running: if settings.tunnel_id.is_some() {
-            cf::replicas_running(state).await
-        } else {
-            0
-        },
+        replicas_running: local_running,
         max_replicas: MAX_TUNNEL_REPLICAS,
         connections,
         panel_domain: panel_domain(state).await?,
@@ -156,6 +172,8 @@ async fn build_status(state: &AppState) -> Result<CloudflareStatus, ApiError> {
         ssh_ready: settings.ssh_ready,
         ssh_ca_public_key: settings.ssh_ca_public_key,
         replica_error: None,
+        primary_nodes: primary_nodes.max(1) as usize,
+        cluster_replicas_running: local_running + peer_running.max(0) as usize,
     })
 }
 
@@ -381,6 +399,15 @@ async fn create_tunnel(
     .execute(&state.pool)
     .await
     .map_err(ApiError::database)?;
+    sqlx::query(
+        "UPDATE servers SET tunnel_enabled = TRUE, tunnel_replicas = $1, updated_at = now() \
+         WHERE kind IN ('local', 'primary')",
+    )
+    .bind(i32::from(replicas))
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    let _ = crate::publish::bump_cluster_route_version(&state.pool).await;
     // The tunnel exists at Cloudflare and is saved, so a failure to start the
     // containers is reported in the status and fixed by saving the count again.
     let started = cf::scale_replicas(&state, &token, replicas, false).await;
@@ -419,6 +446,15 @@ async fn set_replicas(
         .execute(&state.pool)
         .await
         .map_err(ApiError::database)?;
+    sqlx::query(
+        "UPDATE servers SET tunnel_replicas = $1, updated_at = now() \
+         WHERE kind IN ('local', 'primary') AND tunnel_enabled = TRUE",
+    )
+    .bind(i32::from(replicas))
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    let _ = crate::publish::bump_cluster_route_version(&state.pool).await;
     let started = cf::scale_replicas(&state, &token, replicas, false).await;
     audit(
         &state,
@@ -447,6 +483,7 @@ async fn publish(
     auth.require_write()?;
     let report = cf::sync(&state, request.overwrite_dns).await?;
     cf::refresh_mode(&state).await;
+    let _ = crate::publish::bump_cluster_route_version(&state.pool).await;
     audit(
         &state,
         &auth,
@@ -567,7 +604,15 @@ async fn remove_tunnel(
     .execute(&state.pool)
     .await
     .map_err(ApiError::database)?;
+    sqlx::query(
+        "UPDATE servers SET tunnel_enabled = FALSE, tunnel_replicas_running = 0, tunnel_status = '[]'::jsonb, updated_at = now() \
+         WHERE kind IN ('local', 'primary')",
+    )
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
     cf::refresh_mode(&state).await;
+    let _ = crate::publish::bump_cluster_route_version(&state.pool).await;
     zone_guard.rollback().await.map_err(ApiError::database)?;
     if let Err(error) = crate::publish::publish_local(&state).await {
         report.warnings.push(error.public_message());
@@ -709,6 +754,7 @@ async fn setup_access(
     .await
     .map_err(ApiError::database)?;
     cf::refresh_mode(&state).await;
+    let _ = crate::publish::bump_cluster_route_version(&state.pool).await;
     audit(
         &state,
         &auth,
@@ -768,6 +814,7 @@ async fn set_enforcement(
     .await
     .map_err(ApiError::database)?;
     cf::refresh_mode(&state).await;
+    let _ = crate::publish::bump_cluster_route_version(&state.pool).await;
     audit(
         &state,
         &auth,

@@ -140,6 +140,15 @@ pub struct Config {
     /// Allow notification webhooks and custom Telegram API endpoints to resolve to private networks.
     /// Off by default because notification delivery is server-side egress.
     pub notification_allow_private: bool,
+    /// Explicit primary node ID (`servers.id`) for multi-primary deployments.
+    /// When unset, the panel binds to the default `kind = 'local'` server row.
+    pub node_id: Option<uuid::Uuid>,
+    /// True when this primary node reaches PostgreSQL through a peer DB bridge
+    /// rather than hosting PostgreSQL directly; prevents `/api/v1/cluster/db-tunnel` loops.
+    pub db_bridge_mode: bool,
+    /// Optional direct peer origin URL (e.g. `http://10.0.0.2:8081`) advertised to
+    /// peer primary nodes for forwarding single-node tunnel routes.
+    pub peer_url: Option<String>,
 }
 
 /// Release signing key compiled into official builds.
@@ -416,6 +425,40 @@ impl Config {
             .filter(|v| !v.is_empty());
         let notification_allow_private =
             parse_bool(vars, "DYMINI_PANEL_NOTIFICATION_ALLOW_PRIVATE", false)?;
+        let node_id = match vars
+            .get("DYMINI_PANEL_NODE_ID")
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+        {
+            Some(raw) => Some(
+                raw.parse::<uuid::Uuid>()
+                    .map_err(|_| ConfigError::Invalid {
+                        name: "DYMINI_PANEL_NODE_ID",
+                        reason: "expected a UUID".into(),
+                    })?,
+            ),
+            None => None,
+        };
+        let db_bridge_default = url::Url::parse(&database_url)
+            .ok()
+            .and_then(|u| {
+                u.host_str()
+                    .map(|h| h.eq_ignore_ascii_case("dymini-panel-db-bridge"))
+            })
+            .unwrap_or(false);
+        let db_bridge_mode = parse_bool(vars, "DYMINI_PANEL_DB_BRIDGE", db_bridge_default)?;
+        let peer_url = vars
+            .get("DYMINI_PANEL_PEER_URL")
+            .map(|v| v.trim().trim_end_matches('/').to_owned())
+            .filter(|v| !v.is_empty());
+        if let Some(url) = &peer_url {
+            if !url.starts_with("http://") && !url.starts_with("https://") {
+                return Err(ConfigError::Invalid {
+                    name: "DYMINI_PANEL_PEER_URL",
+                    reason: "expected an http:// or https:// URL".into(),
+                });
+            }
+        }
         Ok(Self {
             database_url,
             bind,
@@ -451,6 +494,9 @@ impl Config {
             cloudflared_image_overridden,
             setup_token,
             notification_allow_private,
+            node_id,
+            db_bridge_mode,
+            peer_url,
         })
     }
 }
@@ -510,6 +556,9 @@ impl fmt::Debug for Config {
             .field("github_api_url", &self.github_api_url)
             .field("update_public_key", &self.update_public_key.is_some())
             .field("self_container", &self.self_container)
+            .field("node_id", &self.node_id)
+            .field("db_bridge_mode", &self.db_bridge_mode)
+            .field("peer_url", &self.peer_url)
             .finish()
     }
 }

@@ -145,8 +145,8 @@ pub async fn job_server(state: &AppState, job: &Job) -> Result<Uuid, ApiError> {
     if let Some(server_id) = job.server_id {
         return Ok(server_id);
     }
-    sqlx::query_scalar!(r#"SELECT id FROM servers WHERE kind = 'local' LIMIT 1"#)
-        .fetch_optional(&state.pool)
+    state
+        .self_server_id()
         .await
         .map_err(ApiError::database)?
         .ok_or_else(|| not_found("local server not found"))

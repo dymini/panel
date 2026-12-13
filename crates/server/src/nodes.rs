@@ -17,14 +17,31 @@ pub async fn server_kind(state: &AppState, server_id: Uuid) -> Result<String, Ap
         .ok_or_else(|| not_found("server not found"))
 }
 
-/// Local servers use the Docker socket. Remote servers use their agent session.
+pub fn is_primary_kind(kind: &str) -> bool {
+    matches!(kind, "local" | "primary")
+}
+
+/// True when `server_id` is the primary node that this running panel process sits on.
+pub async fn is_self_server(state: &AppState, server_id: Uuid) -> Result<bool, ApiError> {
+    let self_id = state.self_server_id().await.map_err(ApiError::database)?;
+    Ok(self_id == Some(server_id))
+}
+
+/// Local primary uses the Docker socket. Remote servers use their agent session.
+/// Peer primary nodes manage their own local Docker daemon via cluster reconciliation.
 pub async fn driver_for(
     state: &AppState,
     server_id: Uuid,
 ) -> Result<Arc<dyn NodeDriver>, ApiError> {
     let kind = server_kind(state, server_id).await?;
-    if kind == "local" {
-        return Ok(state.local_driver.clone());
+    if is_primary_kind(&kind) {
+        if is_self_server(state, server_id).await? {
+            return Ok(state.local_driver.clone());
+        }
+        return Err(conflict(
+            "peer_primary_node",
+            "this server is a peer primary node; direct Docker actions run on that primary node or via active-active service replication",
+        ));
     }
     state.agents.driver(server_id).ok_or_else(|| {
         conflict(

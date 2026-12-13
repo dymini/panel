@@ -13,12 +13,14 @@ const USAGE: &str = "usage:
   dymini-panel-server openapi              print the OpenAPI document
   dymini-panel-server backup --out FILE [--passphrase-file FILE] [--include-history]
   dymini-panel-server restore --file FILE [--passphrase-file FILE] [--master-key-file FILE] [--force]
+  dymini-panel-server db-bridge --upstream URL --token-file FILE [--listen 0.0.0.0:5432]
   dymini-panel-server self-update ...      internal: run by the panel's updater container
 
 backup reads the passphrase from --passphrase-file or DYMINI_PANEL_BACKUP_PASSPHRASE.
 restore reads it from --passphrase-file or DYMINI_PANEL_RESTORE_PASSPHRASE, restores into
 DATABASE_URL, and writes the backup's master key to --master-key-file
-(default DYMINI_PANEL_MASTER_KEY_FILE).";
+(default DYMINI_PANEL_MASTER_KEY_FILE).
+db-bridge listens locally and tunnels PostgreSQL connections over WebSocket to a primary node.";
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -29,6 +31,7 @@ fn main() -> anyhow::Result<()> {
         }
         Some("backup") => runtime()?.block_on(backup(&args[1..])),
         Some("restore") => runtime()?.block_on(restore(&args[1..])),
+        Some("db-bridge") => runtime()?.block_on(db_bridge(&args[1..])),
         Some("self-update") => runtime()?.block_on(self_update(&args[1..])),
         Some("--help" | "-h" | "help") => {
             println!("{USAGE}");
@@ -201,4 +204,25 @@ async fn self_update(args: &[String]) -> anyhow::Result<()> {
     } else {
         bail!("the update did not succeed; see the panel's update history")
     }
+}
+
+async fn db_bridge(args: &[String]) -> anyhow::Result<()> {
+    let flags = Flags::parse(args, &["--upstream", "--token-file", "--listen"], &[])?;
+    let upstream = flags
+        .value("--upstream")
+        .context("--upstream is required")?
+        .to_owned();
+    let token_file = flags
+        .value("--token-file")
+        .context("--token-file is required")?;
+    let token = std::fs::read_to_string(token_file)
+        .with_context(|| format!("read {token_file}"))?
+        .trim()
+        .to_owned();
+    let listen: std::net::SocketAddr = flags
+        .value("--listen")
+        .unwrap_or("0.0.0.0:5432")
+        .parse()
+        .context("--listen must be host:port")?;
+    dymini_panel_server::run_db_bridge(&upstream, &token, listen).await
 }

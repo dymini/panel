@@ -225,7 +225,7 @@ pub(crate) async fn effective_image(state: &AppState) -> Result<String, ApiError
     ))
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct TunnelReplica {
     pub id: String,
     pub name: String,
@@ -237,6 +237,19 @@ pub struct TunnelReplica {
     pub restarts: i64,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct NodeTunnelReplicas {
+    pub server_id: uuid::Uuid,
+    pub server_name: String,
+    pub kind: String,
+    pub status: String,
+    pub is_self: bool,
+    pub tunnel_enabled: bool,
+    pub desired_replicas: i32,
+    pub running_replicas: usize,
+    pub replicas: Vec<TunnelReplica>,
+}
+
 #[derive(Serialize, ToSchema)]
 pub struct TunnelStatus {
     pub tunnel_id: Option<String>,
@@ -244,6 +257,8 @@ pub struct TunnelStatus {
     pub connection_error: Option<String>,
     pub replicas: Vec<TunnelReplica>,
     pub replica_error: Option<String>,
+    /// Per-primary-node connector containers across the cluster.
+    pub node_replicas: Vec<NodeTunnelReplicas>,
     pub pinned_version: Option<String>,
     pub latest_release: Option<CloudflaredRelease>,
     pub checked_at: Option<DateTime<Utc>>,
@@ -354,6 +369,49 @@ pub(crate) async fn build_status(state: &AppState) -> Result<TunnelStatus, ApiEr
         Ok(Err(error)) => replica_error = Some(error.to_string()),
         Err(_) => replica_error = Some("Docker did not answer within eight seconds".into()),
     }
+    let self_id = state.self_server_id().await.ok().flatten();
+    #[derive(sqlx::FromRow)]
+    struct PrimaryNodeTunnelRow {
+        id: uuid::Uuid,
+        name: String,
+        kind: String,
+        status: String,
+        tunnel_enabled: bool,
+        tunnel_replicas: i32,
+        tunnel_status: Option<Value>,
+    }
+    let primary_rows: Vec<PrimaryNodeTunnelRow> = sqlx::query_as(
+        "SELECT id, name, kind, status, tunnel_enabled, tunnel_replicas, tunnel_status \
+         FROM servers WHERE kind IN ('local', 'primary') ORDER BY (kind = 'local') DESC, created_at",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    let node_replicas: Vec<NodeTunnelReplicas> = primary_rows
+        .into_iter()
+        .map(|row| {
+            let is_self = self_id == Some(row.id);
+            let list = if is_self {
+                replicas.clone()
+            } else {
+                row.tunnel_status
+                    .and_then(|v| serde_json::from_value::<Vec<TunnelReplica>>(v).ok())
+                    .unwrap_or_default()
+            };
+            let running = list.iter().filter(|r| r.state == "running").count();
+            NodeTunnelReplicas {
+                server_id: row.id,
+                server_name: row.name,
+                kind: row.kind,
+                status: row.status,
+                is_self,
+                tunnel_enabled: row.tunnel_enabled,
+                desired_replicas: row.tunnel_replicas,
+                running_replicas: running,
+                replicas: list,
+            }
+        })
+        .collect();
     let latest: Option<CloudflaredRelease> = cached
         .cloudflared_release
         .and_then(|v| serde_json::from_value(v).ok());
@@ -375,6 +433,7 @@ pub(crate) async fn build_status(state: &AppState) -> Result<TunnelStatus, ApiEr
         connection_error,
         replicas,
         replica_error,
+        node_replicas,
         pinned_version: cached.cloudflared_version,
         latest_release: latest,
         checked_at: cached.cloudflared_checked_at,

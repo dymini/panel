@@ -490,3 +490,60 @@ async fn published_static_hosts_work_through_tunnel_origin(pool: sqlx::PgPool) {
     panel.abort();
     std::fs::remove_dir_all(&state.config.data_dir).unwrap();
 }
+
+#[tokio::test]
+async fn forwards_peer_primary_routes_and_blocks_forwarding_loops() {
+    let state = state(
+        sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/panel")
+            .unwrap(),
+    );
+    let peer_app = axum::Router::new().fallback(|req: axum::extract::Request| async move {
+        let hop = req
+            .headers()
+            .get("x-dymini-peer-hop")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        format!("peer-ok:{hop}")
+    });
+    let (peer_addr, peer_task) = serve(peer_app).await;
+    state
+        .tunnel_proxy
+        .publish_with_peers(
+            Uuid::new_v4(),
+            &[],
+            None,
+            &["single.example.com".into()],
+            &[PeerForwardRoute {
+                host: "single.example.com".into(),
+                path_prefix: "/".into(),
+                authority: peer_addr.to_string(),
+            }],
+        )
+        .unwrap();
+    let (proxy_addr, proxy_task) = serve(router(state)).await;
+    let client = reqwest::Client::new();
+
+    // First hop succeeds and tags X-Dymini-Peer-Hop: 1.
+    let ok = client
+        .get(format!("http://{proxy_addr}/hello"))
+        .header(header::HOST, "single.example.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert_eq!(ok.text().await.unwrap(), "peer-ok:1");
+
+    // Request already carrying X-Dymini-Peer-Hop: 1 is rejected with 508 Loop Detected.
+    let loop_resp = client
+        .get(format!("http://{proxy_addr}/hello"))
+        .header(header::HOST, "single.example.com")
+        .header("x-dymini-peer-hop", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(loop_resp.status(), StatusCode::LOOP_DETECTED);
+
+    proxy_task.abort();
+    peer_task.abort();
+}
