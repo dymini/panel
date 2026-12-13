@@ -94,6 +94,23 @@ fn valid_host(host: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
 }
 
+// An IP-based install can retain its original HTTP URL after the operator
+// publishes the panel through a tunnel. Only trust a configured domain here.
+pub(super) async fn join_url(state: &AppState, headers: &HeaderMap) -> Result<String, ApiError> {
+    let base = panel_url(state, headers);
+    if base.starts_with("https://") {
+        return Ok(base);
+    }
+    let domain = super::cloudflare::panel_domain(state).await?;
+    Ok(https_join_domain(domain.as_deref()).unwrap_or(base))
+}
+
+fn https_join_domain(domain: Option<&str>) -> Option<String> {
+    domain
+        .filter(|host| valid_host(host) && !host.contains(':'))
+        .map(|host| format!("https://{host}"))
+}
+
 /// The one-line installer shown after adding a server. The token is the only secret.
 /// It pins the agent CA's fingerprint, so enrollment cannot be answered by anyone
 /// else even if the connection to the panel is intercepted.
@@ -102,7 +119,7 @@ pub async fn join_command(
     headers: &HeaderMap,
     token: &str,
 ) -> Result<String, ApiError> {
-    let panel = panel_url(state, headers);
+    let panel = join_url(state, headers).await?;
     let ca = pki::AgentCa::load_or_create(&state.pool, &state.cipher)
         .await
         .map_err(ca_unavailable)?;
@@ -392,7 +409,24 @@ async fn download(State(state): State<AppState>, Path(file): Path<String>) -> Re
 
 #[cfg(test)]
 mod tests {
-    use super::{authority_host, valid_host};
+    use super::{authority_host, https_join_domain, valid_host};
+
+    #[test]
+    fn join_domain_requires_a_configured_hostname() {
+        assert_eq!(
+            https_join_domain(Some("panel.example.com")).as_deref(),
+            Some("https://panel.example.com")
+        );
+        for domain in [
+            None,
+            Some(""),
+            Some("host;cmd"),
+            Some("host/path"),
+            Some("host:3000"),
+        ] {
+            assert_eq!(https_join_domain(domain), None);
+        }
+    }
 
     #[test]
     fn authority_host_drops_ports() {

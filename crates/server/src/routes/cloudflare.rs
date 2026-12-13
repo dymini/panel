@@ -99,7 +99,7 @@ pub struct CloudflareStatus {
     pub cluster_replicas_running: usize,
 }
 
-async fn panel_domain(state: &AppState) -> Result<Option<String>, ApiError> {
+pub(super) async fn panel_domain(state: &AppState) -> Result<Option<String>, ApiError> {
     let domain: Option<String> =
         sqlx::query_scalar("SELECT panel_domain FROM panel_settings WHERE id = TRUE")
             .fetch_one(&state.pool)

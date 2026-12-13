@@ -5690,6 +5690,7 @@ export interface components {
         ClusterJoinResponse: {
             bridge_token?: string | null;
             bridge_upstream?: string | null;
+            bridge_url_explicit: boolean;
             cache_image: string;
             close_ports: boolean;
             cookie_secure: boolean;

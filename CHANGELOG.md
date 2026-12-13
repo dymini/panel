@@ -8,6 +8,10 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Fixed
+
+- **Join nodes through a Cloudflare Tunnel after closing public ports.** Agent and primary install commands use the configured HTTPS panel domain when the original install URL uses HTTP. New primaries keep the HTTPS address for the database bridge unless you set a separate bridge URL.
+
 ## [0.29.0] - 2026-12-13
 
 ### Added

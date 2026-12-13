@@ -48,6 +48,8 @@ Cloudflare Tunnel token** on every primary node.
 
 ## Deploy the 2nd primary node with one command
 
+If the original install URL still points to an HTTP address, the deploy command uses the configured HTTPS panel domain. If no domain is configured, use your reachable HTTPS address for both the installer download and `--server`. The installer uses that address in place of the old HTTP public URL and default database bridge. An explicit **Direct bridge URL** takes precedence for the database connection. This applies to new installations. Existing bridge containers keep their current configuration.
+
 1. On Primary Node 1, open **Servers** or **Security → Cloudflare → Tunnel &
    connectors** and scroll to **Dual-primary cluster (Shared Cloudflare Tunnel)**.
 2. Enter a name for the second primary node (for example `primary-2`), choose:
