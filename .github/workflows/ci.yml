@@ -47,6 +47,9 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
 
+      - name: Primary installer bootstrap
+        run: python3 deploy/test-install-primary.py
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 

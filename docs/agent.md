@@ -17,6 +17,8 @@ the end-to-end mTLS handshake is unchanged.
 
 ## Add a server
 
+If the installation URL still uses HTTP, join commands use the HTTPS panel domain configured in the panel settings when available.
+
 1. In **Servers**, add a server with kind `remote`. The panel shows a one-line command with a one-time join token that expires in an hour.
 2. Run the command on the server as root:
 

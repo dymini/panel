@@ -121,7 +121,16 @@ async fn dual_primary_join_shared_tunnel_and_service_replication(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let state = test_state(pool.clone(), &[]);
+    // A tunnel was added after an IP-based install. Commands and bootstrap
+    // must agree on the reachable HTTPS address.
+    sqlx::query("UPDATE panel_settings SET panel_domain = 'panel.example.com' WHERE id = TRUE")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let state = test_state(
+        pool.clone(),
+        &[("DYMINI_PANEL_PUBLIC_URL", "http://192.0.2.1:3000")],
+    );
     state.set_self_server_id(local_id);
 
     let tunnel_secret = "eyJhIjoiYWNjb3VudCIsInQiOiJ0dW5uZWwtMTIzIiwicyI6InNlY3JldCJ9";
@@ -219,6 +228,8 @@ async fn dual_primary_join_shared_tunnel_and_service_replication(pool: PgPool) {
         join_data["bridge_upstream"].as_str().unwrap(),
         "https://panel.example.com/mcp/api/v1/cluster/db-tunnel"
     );
+    assert_eq!(join_data["public_url"], "https://panel.example.com");
+    assert_eq!(join_data["bridge_url_explicit"], false);
     assert_eq!(join_data["close_ports"].as_bool(), Some(true));
     assert_eq!(
         join_data["tunnel"]["tunnel_id"].as_str().unwrap(),

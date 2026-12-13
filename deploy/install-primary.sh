@@ -169,7 +169,7 @@ done
 
 # Extract bootstrap fields securely into files (secrets stay in 0600 files).
 umask 077
-python3 - "$tmp/join-resp.json" "$tmp" <<'PY'
+python3 - "$tmp/join-resp.json" "$tmp" "$server" <<'PY'
 import json, os, sys
 
 data = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -187,8 +187,16 @@ write("master_key", data["master_key_hex"])
 write("database_mode", data["database_mode"])
 write("database_url", data["database_url"])
 write("bridge_token", data.get("bridge_token") or "")
-write("bridge_upstream", data.get("bridge_upstream") or "")
-write("public_url", data.get("public_url") or "")
+# Never fall back to a stale HTTP install address after joining over HTTPS.
+server = sys.argv[3]
+public = data.get("public_url") or ""
+upstream = data.get("bridge_upstream") or ""
+if server.startswith("https://") and not public.startswith("https://"):
+    public = server
+    if data["database_mode"] == "bridge" and not data.get("bridge_url_explicit"):
+        upstream = server + "/mcp/api/v1/cluster/db-tunnel"
+write("bridge_upstream", upstream)
+write("public_url", public)
 write("cookie_secure", "true" if data.get("cookie_secure", True) else "false")
 write("close_ports", "1" if data.get("close_ports", False) else "0")
 write("peer_url", data.get("peer_url") or "")

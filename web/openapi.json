@@ -7,7 +7,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "0.29.0"
+    "version": "0.29.1"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -10851,6 +10851,7 @@
           "master_key_hex",
           "database_mode",
           "database_url",
+          "bridge_url_explicit",
           "public_url",
           "cookie_secure",
           "close_ports",
@@ -10871,6 +10872,9 @@
               "string",
               "null"
             ]
+          },
+          "bridge_url_explicit": {
+            "type": "boolean"
           },
           "cache_image": {
             "type": "string"

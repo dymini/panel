@@ -22,7 +22,7 @@ use crate::audit;
 use crate::auth::{self, AuthUser};
 use crate::cloudflare as cf;
 use crate::error::ApiError;
-use crate::routes::agents::panel_url;
+use crate::routes::agents::join_url;
 use crate::routes::catalog::{bad, conflict, core_error, not_found};
 use crate::state::AppState;
 use crate::tunnel::TunnelReplica;
@@ -180,6 +180,7 @@ pub struct ClusterJoinResponse {
     pub database_url: String,
     pub bridge_token: Option<String>,
     pub bridge_upstream: Option<String>,
+    pub bridge_url_explicit: bool,
     pub public_url: String,
     pub cookie_secure: bool,
     pub close_ports: bool,
@@ -561,7 +562,7 @@ async fn create_primary(
         Err(error) => return Err(ApiError::database(error)),
     };
 
-    let panel = panel_url(&state, &headers);
+    let panel = join_url(&state, &headers).await?;
     let join_command = primary_join_command(&panel, &join_token);
     audit::record(
         &state.pool,
@@ -746,7 +747,7 @@ async fn rotate_primary_join_token(
     .await
     .map_err(ApiError::database)?;
 
-    let panel = panel_url(&state, &headers);
+    let panel = join_url(&state, &headers).await?;
     let join_command = primary_join_command(&panel, &join_token);
     audit::record(
         &state.pool,
@@ -921,7 +922,7 @@ async fn join_cluster(
             close_ports: false,
         });
 
-    let panel = panel_url(&state, &headers);
+    let panel = join_url(&state, &headers).await?;
     let (database_url, bridge_token, bridge_upstream) = if stored.database_mode == "direct" {
         let url = match stored.database_url_enc_b64 {
             Some(b64) => {
@@ -1007,6 +1008,7 @@ async fn join_cluster(
         database_url,
         bridge_token,
         bridge_upstream,
+        bridge_url_explicit: stored.bridge_url.is_some(),
         public_url: panel,
         cookie_secure: state.config.cookie_secure,
         close_ports: stored.close_ports,
