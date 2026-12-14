@@ -1454,6 +1454,40 @@ impl LocalDriver {
         }
     }
 
+    /// Idempotently connect an existing container to `PROXY_NETWORK` without restarting it.
+    /// Used when an extracted Compose database is enabled for parallel HA so the panel's
+    /// authenticated database tunnel can reach it while preserving its original Compose networks.
+    pub async fn attach_to_proxy_network(&self, container: &str) -> Result<(), Error> {
+        let docker = self.docker()?;
+        let inspected = docker
+            .inspect_container(container, None)
+            .await
+            .map_err(Self::node)?;
+        let already = inspected
+            .network_settings
+            .as_ref()
+            .and_then(|s| s.networks.as_ref())
+            .is_some_and(|nets| nets.contains_key(PROXY_NETWORK));
+        if already {
+            return Ok(());
+        }
+        self.ensure_network(PROXY_NETWORK).await?;
+        let connect = docker
+            .connect_network(
+                PROXY_NETWORK,
+                bollard::models::NetworkConnectRequest {
+                    container: container.to_owned(),
+                    endpoint_config: None,
+                },
+            )
+            .await;
+        match connect {
+            Ok(()) => Ok(()),
+            Err(error) if error.to_string().contains("already exists") => Ok(()),
+            Err(error) => Err(Self::node(error)),
+        }
+    }
+
     async fn ensure_image(&self, image: &str) -> Result<(), Error> {
         if self.docker()?.inspect_image(image).await.is_ok() {
             return Ok(());

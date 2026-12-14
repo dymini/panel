@@ -837,4 +837,58 @@ async fn auto_converts_databases_to_parallel_ha_when_new_primary_node_joins(pool
     assert_eq!(status, StatusCode::OK);
     assert_eq!(settings["auto_database_ha"], false);
     assert_eq!(settings["auto_database_ha_failover"], true);
+
+    // Extracted Compose databases (`adopted: true`) are also eligible for parallel HA
+    // and auto-convert when auto_database_ha is re-enabled.
+    let extracted_pg_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO services (environment_id, server_id, name, kind, status, spec, source_type) \
+         VALUES ($1, $2, 'extracted-compose-pg', 'database', 'running', $3, 'database') RETURNING id",
+    )
+    .bind(env_id)
+    .bind(local_id)
+    .bind(json!({
+        "engine": "postgres",
+        "version": "16.4",
+        "image": "postgres:16-alpine",
+        "database": "knotree",
+        "username": "postgres",
+        "container": "knotree-api-abc123-postgres-1",
+        "volume": "knotree-api-abc123_pgdata",
+        "data_directory": "/var/lib/postgresql/data",
+        "port": 5432,
+        "adopted": true
+    }))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let (status, settings_on) = authed_json(
+        &app,
+        "PATCH",
+        "/api/v1/cluster/settings",
+        &cookie,
+        &csrf,
+        Some(json!({ "auto_database_ha": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(settings_on["auto_converted_count"], 1);
+
+    let (status, ext_ha) = authed_json(
+        &app,
+        "GET",
+        &format!("/api/v1/services/{extracted_pg_id}/database-ha"),
+        &cookie,
+        &csrf,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ext_ha["ha_enabled"], true);
+    assert_eq!(ext_ha["ha_mode"], "auto");
+    assert_eq!(ext_ha["eligible"], true);
+    assert_eq!(
+        ext_ha["read_replica_host"],
+        "knotree-api-abc123-postgres-1-replica"
+    );
 }

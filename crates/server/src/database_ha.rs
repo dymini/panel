@@ -45,12 +45,6 @@ pub fn eligibility_reason(kind: &str, server_kind: &str, spec: &Value) -> Option
                 .into(),
         );
     }
-    if spec.get("adopted").and_then(Value::as_bool) == Some(true) {
-        return Some(
-            "Adopted Compose databases cannot be converted to managed parallel HA automatically."
-                .into(),
-        );
-    }
     let engine_str = spec.get("engine").and_then(Value::as_str).unwrap_or("");
     match Engine::parse(engine_str) {
         Ok(engine) if engine.supports_parallel_ha() => None,
@@ -672,6 +666,23 @@ async fn reconcile_primary_node(
         }
     };
 
+    if info.adopted {
+        // Ensure extracted Compose database containers are reachable on the panel proxy network
+        // without restarting them, preserving their original Compose networks and DNS names.
+        if let Err(error) = state
+            .local_driver
+            .attach_to_proxy_network(&active_container)
+            .await
+        {
+            tracing::warn!(
+                service_id = %info.service_id,
+                container = %active_container,
+                %error,
+                "could not attach extracted database container to proxy network"
+            );
+        }
+    }
+
     let repl_secret = ensure_replication_secret(state, info.service_id)
         .await
         .map_err(|e| anyhow::anyhow!(e.public_message()))?;
@@ -713,6 +724,11 @@ async fn prepare_primary_for_replication(
 ) {
     match info.engine {
         Engine::Postgres => {
+            let data_dir = info
+                .data_directory
+                .as_deref()
+                .filter(|d| !d.is_empty())
+                .unwrap_or("/var/lib/postgresql/data");
             let escaped = repl_secret.replace('\'', "''");
             let sql = format!(
                 "DO $$ BEGIN \
@@ -729,6 +745,10 @@ async fn prepare_primary_for_replication(
                     container,
                     vec![
                         "psql".into(),
+                        "-h".into(),
+                        "127.0.0.1".into(),
+                        "-p".into(),
+                        info.port.to_string(),
                         "-U".into(),
                         info.username.clone(),
                         "-d".into(),
@@ -740,8 +760,8 @@ async fn prepare_primary_for_replication(
             )
             .await;
             let hba_script = format!(
-                "grep -q 'host replication {HA_REPLICATION_USER}' /var/lib/postgresql/data/pg_hba.conf || \
-                 printf '\\nhost replication {HA_REPLICATION_USER} all scram-sha-256\\n' >> /var/lib/postgresql/data/pg_hba.conf"
+                "grep -q 'host replication {HA_REPLICATION_USER}' '{data_dir}/pg_hba.conf' || \
+                 printf '\\nhost replication {HA_REPLICATION_USER} all scram-sha-256\\n' >> '{data_dir}/pg_hba.conf'"
             );
             let _ = tokio::time::timeout(
                 Duration::from_secs(5),
@@ -756,6 +776,10 @@ async fn prepare_primary_for_replication(
                     container,
                     vec![
                         "psql".into(),
+                        "-h".into(),
+                        "127.0.0.1".into(),
+                        "-p".into(),
+                        info.port.to_string(),
                         "-U".into(),
                         info.username.clone(),
                         "-d".into(),
@@ -789,6 +813,9 @@ async fn prepare_primary_for_replication(
                     container,
                     vec![
                         bin.into(),
+                        "--protocol=TCP".into(),
+                        "--host=127.0.0.1".into(),
+                        format!("--port={}", info.port),
                         "-uroot".into(),
                         format!("-p{root_pw}"),
                         "-e".into(),
@@ -863,7 +890,11 @@ async fn reconcile_standby_node(
 ) -> anyhow::Result<()> {
     let bridge_name = ha_bridge_container_name(&info.service_id.to_string());
     let replica_name = ha_replica_container_name(&info.container);
-    let replica_vol = ha_replica_volume_name(&info.volume);
+    let replica_vol = if info.volume.is_empty() {
+        format!("db-{}-replica", info.container)
+    } else {
+        ha_replica_volume_name(&info.volume)
+    };
 
     // 1. Ensure the authenticated WSS TCP bridge container is running on this peer primary node.
     ensure_service_db_bridge(state, info, &bridge_name).await?;
@@ -1012,7 +1043,11 @@ async fn start_standby_container(
     replica_name: &str,
     replica_volume: &str,
 ) -> anyhow::Result<()> {
-    let image = format!("{}:{}", info.engine.as_str(), info.version);
+    let image = if info.image.is_empty() {
+        format!("{}:{}", info.engine.as_str(), info.version)
+    } else {
+        info.image.clone()
+    };
     state.local_driver.pull_image(&image, None).await?;
     let _ = state
         .local_driver
