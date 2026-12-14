@@ -82,8 +82,10 @@ pub use compose::{
 };
 pub use crypto::Cipher;
 pub use database::{
-    configure_database_loopback, connection_string, database_runtime, DatabaseRequest,
-    DatabaseRuntime, Engine,
+    configure_database_loopback, connection_string, database_runtime, ha_bridge_container_name,
+    ha_replica_container_name, ha_replica_volume_name, mysql_replica_server_id,
+    parse_mysql_replica_status, parse_postgres_standby_status, parse_redis_replication_info,
+    DatabaseHaLag, DatabaseRequest, DatabaseRuntime, Engine, HA_REPLICATION_USER,
 };
 pub use driver::{
     validate_host_path, ArchiveSource, ByteStream, ComposeDatabaseMount, ComposeDatabaseRuntime,

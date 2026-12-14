@@ -47,6 +47,14 @@ impl Engine {
         }
     }
 
+    /// Engines that support automatic parallel HA standby replication across primary nodes.
+    pub fn supports_parallel_ha(self) -> bool {
+        matches!(
+            self,
+            Self::Postgres | Self::Mysql | Self::Mariadb | Self::Redis
+        )
+    }
+
     fn versions(self) -> &'static [&'static str] {
         match self {
             Self::Postgres => &["16", "17"],
@@ -235,6 +243,147 @@ pub fn configure_database_loopback(
     }
 }
 
+/// Dedicated replication user created on primary SQL databases for HA standbys.
+pub const HA_REPLICATION_USER: &str = "rudder_repl";
+
+/// Container name for the parallel standby replica on a peer primary node.
+pub fn ha_replica_container_name(base_container: &str) -> String {
+    format!("{base_container}-replica")
+}
+
+/// Docker volume name for the parallel standby replica on a peer primary node.
+pub fn ha_replica_volume_name(base_volume: &str) -> String {
+    format!("{base_volume}-replica")
+}
+
+/// Container name for the authenticated TCP-over-WebSocket bridge on a peer primary node.
+pub fn ha_bridge_container_name(service_id: &str) -> String {
+    let short: String = service_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(12)
+        .collect();
+    format!("dymini-panel-dbha-bridge-{short}")
+}
+
+/// Deterministic MySQL/MariaDB `--server-id` for a replica node (always >= 2, <= i32::MAX).
+pub fn mysql_replica_server_id(node_bytes: &[u8]) -> u32 {
+    let mut hash: u32 = 2_166_136_261;
+    for &b in node_bytes {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    let bounded = hash & 0x7FFF_FFFF;
+    if bounded < 2 {
+        bounded + 2
+    } else {
+        bounded
+    }
+}
+
+/// Parsed replication health and lag from a standby database probe.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DatabaseHaLag {
+    pub streaming: bool,
+    pub lag_bytes: Option<i64>,
+    pub lag_seconds: Option<f64>,
+    pub wal_lsn: Option<String>,
+}
+
+/// Parse `psql -t -A -F '|' -c "SELECT pg_is_in_recovery(), COALESCE(pg_last_wal_replay_lsn()::text, ''), COALESCE(pg_wal_lsn_diff(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn())::bigint, 0), COALESCE(EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp())), 0)"`.
+pub fn parse_postgres_standby_status(output: &str) -> DatabaseHaLag {
+    let line = output
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let parts: Vec<&str> = line.split('|').collect();
+    if parts.len() < 4 {
+        return DatabaseHaLag::default();
+    }
+    let in_recovery = matches!(parts[0].trim(), "t" | "true" | "1");
+    let lsn = parts[1].trim();
+    let lag_bytes = parts[2].trim().parse::<i64>().ok().map(|v| v.max(0));
+    let lag_seconds = parts[3].trim().parse::<f64>().ok().map(|v| v.max(0.0));
+    DatabaseHaLag {
+        streaming: in_recovery,
+        lag_bytes,
+        lag_seconds,
+        wal_lsn: (!lsn.is_empty()).then(|| lsn.to_owned()),
+    }
+}
+
+/// Parse `redis-cli INFO replication` output for a standby replica.
+pub fn parse_redis_replication_info(output: &str) -> DatabaseHaLag {
+    let mut role = "";
+    let mut link_up = false;
+    let mut offset: Option<String> = None;
+    let mut last_io: Option<f64> = None;
+    for raw in output.lines() {
+        let line = raw.trim();
+        if let Some((k, v)) = line.split_once(':') {
+            match k.trim() {
+                "role" => role = v.trim(),
+                "master_link_status" => link_up = v.trim() == "up",
+                "slave_repl_offset" | "master_repl_offset" => {
+                    if !v.trim().is_empty() {
+                        offset = Some(v.trim().to_owned());
+                    }
+                }
+                "master_last_io_seconds_ago" => {
+                    last_io = v.trim().parse::<f64>().ok().filter(|n| *n >= 0.0);
+                }
+                _ => {}
+            }
+        }
+    }
+    DatabaseHaLag {
+        streaming: role == "slave" && link_up,
+        lag_bytes: Some(0).filter(|_| role == "slave" && link_up),
+        lag_seconds: last_io,
+        wal_lsn: offset,
+    }
+}
+
+/// Parse `SHOW REPLICA STATUS\G` / `SHOW SLAVE STATUS\G` output from MySQL or MariaDB.
+pub fn parse_mysql_replica_status(output: &str) -> DatabaseHaLag {
+    let mut io_running = false;
+    let mut sql_running = false;
+    let mut lag_seconds: Option<f64> = None;
+    let mut position: Option<String> = None;
+    for raw in output.lines() {
+        let line = raw.trim();
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim();
+            let val = v.trim();
+            match key {
+                "Replica_IO_Running" | "Slave_IO_Running" => io_running = val == "Yes",
+                "Replica_SQL_Running" | "Slave_SQL_Running" => sql_running = val == "Yes",
+                "Seconds_Behind_Source" | "Seconds_Behind_Master" => {
+                    lag_seconds = val.parse::<f64>().ok().map(|n| n.max(0.0));
+                }
+                "Executed_Gtid_Set" | "Gtid_Slave_Pos" => {
+                    if !val.is_empty() && val != "NULL" {
+                        position = Some(val.to_owned());
+                    }
+                }
+                "Read_Source_Log_Pos" | "Read_Master_Log_Pos" if position.is_none() => {
+                    if !val.is_empty() && val != "NULL" {
+                        position = Some(val.to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    DatabaseHaLag {
+        streaming: io_running && sql_running,
+        lag_bytes: None,
+        lag_seconds,
+        wal_lsn: position,
+    }
+}
+
 fn validate_ident(value: &str, label: &str) -> Result<(), Error> {
     let ok = !value.is_empty()
         && value.len() <= 63
@@ -353,5 +502,56 @@ mod tests {
         );
         assert_eq!(redis("app", "p@ss"), "redis://app:p%40ss@db:6379/0");
         assert_eq!(redis("", ""), "redis://db:6379/0");
+    }
+
+    #[test]
+    fn engine_parallel_ha_support_and_naming() {
+        assert!(Engine::Postgres.supports_parallel_ha());
+        assert!(Engine::Mysql.supports_parallel_ha());
+        assert!(Engine::Mariadb.supports_parallel_ha());
+        assert!(Engine::Redis.supports_parallel_ha());
+        assert!(!Engine::Mongo.supports_parallel_ha());
+
+        assert_eq!(ha_replica_container_name("appdb-1a2b3c"), "appdb-1a2b3c-replica");
+        assert_eq!(ha_replica_volume_name("db-appdb-1a2b3c"), "db-appdb-1a2b3c-replica");
+        assert_eq!(
+            ha_bridge_container_name("550e8400-e29b-41d4-a716-446655440000"),
+            "dymini-panel-dbha-bridge-550e8400e29b"
+        );
+        let id1 = mysql_replica_server_id(b"node-1");
+        let id2 = mysql_replica_server_id(b"node-2");
+        assert!(id1 >= 2);
+        assert!(id2 >= 2);
+        assert_ne!(id1, id2);
+    }
+
+    #[test]
+    fn parses_standby_replication_status_outputs() {
+        let pg = parse_postgres_standby_status("t|0/16B3748|128|0.25\n");
+        assert!(pg.streaming);
+        assert_eq!(pg.wal_lsn.as_deref(), Some("0/16B3748"));
+        assert_eq!(pg.lag_bytes, Some(128));
+        assert_eq!(pg.lag_seconds, Some(0.25));
+
+        let redis = parse_redis_replication_info(
+            "# Replication\r\nrole:slave\r\nmaster_link_status:up\r\nslave_repl_offset:4096\r\nmaster_last_io_seconds_ago:1\r\n",
+        );
+        assert!(redis.streaming);
+        assert_eq!(redis.wal_lsn.as_deref(), Some("4096"));
+        assert_eq!(redis.lag_seconds, Some(1.0));
+
+        let mysql = parse_mysql_replica_status(
+            "*************************** 1. row ***************************\n\
+             Replica_IO_Running: Yes\n\
+             Replica_SQL_Running: Yes\n\
+             Seconds_Behind_Source: 0\n\
+             Executed_Gtid_Set: 3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5\n",
+        );
+        assert!(mysql.streaming);
+        assert_eq!(mysql.lag_seconds, Some(0.0));
+        assert_eq!(
+            mysql.wal_lsn.as_deref(),
+            Some("3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5")
+        );
     }
 }
