@@ -11308,9 +11308,15 @@
           "network_names",
           "storage_kind",
           "storage_name",
-          "data_directory"
+          "data_directory",
+          "ha_eligible",
+          "auto_ha_will_enable"
         ],
         "properties": {
+          "auto_ha_will_enable": {
+            "type": "boolean",
+            "description": "True when the cluster has `auto_database_ha` enabled with >= 2 online primaries,\nso extracting without an explicit override will enable parallel HA automatically."
+          },
           "container_id": {
             "type": "string"
           },
@@ -11326,6 +11332,17 @@
           },
           "engine": {
             "type": "string"
+          },
+          "ha_eligible": {
+            "type": "boolean",
+            "description": "Whether this database can run parallel HA standby replicas after extraction."
+          },
+          "ha_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Explanation when `ha_eligible` is false."
           },
           "image": {
             "type": "string"
@@ -14254,6 +14271,13 @@
           "expected_container_id"
         ],
         "properties": {
+          "enable_ha": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Optional explicit parallel HA choice after extraction (`true` enables HA right away,\n`false` opts out of auto-HA, omitted follows the cluster's `auto_database_ha` setting)."
+          },
           "expected_container_id": {
             "type": "string",
             "description": "The running container ID returned by the preview."

@@ -3049,5 +3049,12 @@ export const vi: Record<string, string> = {
   "Peer read-replica hostname:": "Tên máy chủ bản sao chỉ đọc trên node phụ:",
   "Promote standby on {node} to become the active primary for this database?": "Nâng cấp bản sao dự phòng trên {node} lên làm node chính đang hoạt động cho cơ sở dữ liệu này?",
   "Promote to primary": "Nâng cấp làm chính",
+  "Database converted to a managed service with parallel HA enabled": "Đã chuyển cơ sở dữ liệu thành dịch vụ được quản lý và bật HA song song",
+  "Parallel HA": "HA song song",
+  "Ready — will enable parallel HA across primary nodes": "Sẵn sàng — sẽ bật HA song song trên các node chính",
+  "Ready after conversion": "Sẵn sàng sau khi chuyển đổi",
+  "Not eligible": "Không đủ điều kiện",
+  "Enable parallel HA standby replication on peer primary nodes right after conversion": "Bật nhân bản dự phòng HA song song trên các node chính khác ngay sau khi chuyển đổi",
+  "Convert to managed HA service": "Chuyển thành dịch vụ HA được quản lý",
 
 };

@@ -5840,12 +5840,21 @@ export interface components {
             suggested_username?: string | null;
         };
         ComposeDatabaseExtraction: {
+            /**
+             * @description True when the cluster has `auto_database_ha` enabled with >= 2 online primaries,
+             *     so extracting without an explicit override will enable parallel HA automatically.
+             */
+            auto_ha_will_enable: boolean;
             container_id: string;
             container_name: string;
             data_directory: string;
             /** Format: uuid */
             database_id: string;
             engine: string;
+            /** @description Whether this database can run parallel HA standby replicas after extraction. */
+            ha_eligible: boolean;
+            /** @description Explanation when `ha_eligible` is false. */
+            ha_reason?: string | null;
             image: string;
             network_names: string[];
             /** Format: int32 */
@@ -6710,6 +6719,11 @@ export interface components {
             title: string;
         };
         ExtractComposeDatabase: {
+            /**
+             * @description Optional explicit parallel HA choice after extraction (`true` enables HA right away,
+             *     `false` opts out of auto-HA, omitted follows the cluster's `auto_database_ha` setting).
+             */
+            enable_ha?: boolean | null;
             /** @description The running container ID returned by the preview. */
             expected_container_id: string;
             /** @description New service name in the stack's environment. */

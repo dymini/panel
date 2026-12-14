@@ -100,8 +100,14 @@ through the same Docker networks. The console ID, charts, encrypted password,
 agent access and query limits carry over.
 
 The new database has its own lifecycle actions, logs, console, and backups.
-It retains its existing image, startup configuration and storage. Make sure
-Redis has snapshots or append-only persistence enabled before extracting it.
+It retains its existing image, startup configuration and storage. For
+PostgreSQL, MySQL, MariaDB, and Redis databases hosted on a primary cluster
+node, the extraction preview reports **Parallel HA** readiness and lets you
+enable parallel standby replication right after conversion (or pass
+`"enable_ha": true` on `POST .../extraction`); the existing container is
+attached to `dymini-panel-proxy` without restarting so peer primary nodes can
+replicate from it while Compose apps keep their existing network and hostname.
+Make sure Redis has snapshots or append-only persistence enabled before extracting it.
 The preview requires a writable data mount and a saved login that can inspect
 the database's storage settings. Update the agent before extracting on a remote
 server. A component with a panel domain or with another component sharing its
