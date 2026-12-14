@@ -1770,7 +1770,7 @@ mod tests {
             .connect(&admin_url)
             .await
             .expect("connect");
-        sqlx::raw_sql(&format!("CREATE DATABASE {name}"))
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
             .execute(&admin)
             .await
             .expect("create database");

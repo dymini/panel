@@ -2,6 +2,8 @@
 
 Dymini Panel updates itself from signed GitHub Releases. The panel replaces its own container, then brings every agent and cache to the same version. Each step checks its health and goes back to the previous version on failure.
 
+Version 0.30.1 removes an optional dependency on RSA 0.9.10. Existing Ed25519 deploy keys need no changes. If you build the panel from source, use Rust 1.94 or newer for SQLx 0.9.
+
 ## What a release contains
 
 Version 0.3.0 was published without installation assets after its release build failed. Use 0.3.1 or newer for installation and updates. Version 0.3.1 includes the load guard and dashboard changes intended for 0.3.0, and waits for the agent's staged binary to close before executing its version check.

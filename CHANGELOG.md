@@ -8,6 +8,10 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Security
+
+- **Removed an outdated RSA library.** The panel now resolves only the patched RSA library for CVE-2023-49092. Existing Git deploy keys continue to work. Building from source now requires Rust 1.94 or newer.
+
 ## [0.30.0] - 2026-12-14
 
 ### Added

@@ -222,9 +222,11 @@ async fn drop_partitions(
     let today = Utc::now().date_naive();
     for name in dymini_panel_core::partitions_to_drop(&prefix, &names, today, keep_days) {
         let quoted = format!("\"{}\"", name.replace('"', "\"\""));
-        sqlx::query(&format!("DROP TABLE IF EXISTS {quoted}"))
-            .execute(pool)
-            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP TABLE IF EXISTS {quoted}"
+        )))
+        .execute(pool)
+        .await?;
         report.dropped_partitions.push(name);
     }
     Ok(())

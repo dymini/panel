@@ -116,7 +116,7 @@ API được mô tả bằng tài liệu OpenAPI phục vụ tại `/api/openapi
 
 ## Phát triển
 
-Bạn cần Rust 1.88, pnpm 10, Node 22, PostgreSQL 16 và Docker. Chép `.env.example` và export các biến, rồi:
+Bạn cần Rust 1.94, pnpm 10, Node 22, PostgreSQL 16 và Docker. Chép `.env.example` và export các biến, rồi:
 
 ```bash
 cargo fmt --all
