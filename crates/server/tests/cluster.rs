@@ -915,4 +915,141 @@ async fn auto_converts_databases_to_parallel_ha_when_new_primary_node_joins(pool
         ext_ha["read_replica_host"],
         "knotree-api-abc123-postgres-1-replica"
     );
+    assert_eq!(ext_ha["ha_transition_state"], "converting");
+
+    // 1. Successful transition: when primary is ready and standby is streaming, transition becomes `active`.
+    sqlx::query(
+        "UPDATE database_ha_nodes SET state = 'streaming', last_sync_at = now() \
+         WHERE service_id = $1 AND server_id = $2",
+    )
+    .bind(extracted_pg_id)
+    .bind(peer_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let rolled = dymini_panel_server::database_ha::evaluate_ha_transitions(&state)
+        .await
+        .unwrap();
+    assert_eq!(rolled, 0);
+    let (status, ext_active) = authed_json(
+        &app,
+        "GET",
+        &format!("/api/v1/services/{extracted_pg_id}/database-ha"),
+        &cookie,
+        &csrf,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ext_active["ha_transition_state"], "active");
+
+    // 2. Automatic zero-downtime rollback on failure: re-enable Postgres HA (`converting`),
+    // simulate a primary error, and verify automatic rollback to standalone single-database mode.
+    let (status, pg_re_enabled) = authed_json(
+        &app,
+        "PATCH",
+        &format!("/api/v1/services/{pg_id}/database-ha"),
+        &cookie,
+        &csrf,
+        Some(json!({ "ha_enabled": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(pg_re_enabled["ha_transition_state"], "converting");
+
+    sqlx::query(
+        "UPDATE database_ha_nodes SET state = 'error', last_error = 'wal_level is minimal' \
+         WHERE service_id = $1 AND server_id = $2",
+    )
+    .bind(pg_id)
+    .bind(local_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let rolled = dymini_panel_server::database_ha::evaluate_ha_transitions(&state)
+        .await
+        .unwrap();
+    assert_eq!(rolled, 1);
+
+    let (status, pg_rolled) = authed_json(
+        &app,
+        "GET",
+        &format!("/api/v1/services/{pg_id}/database-ha"),
+        &cookie,
+        &csrf,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(pg_rolled["ha_enabled"], false);
+    assert_eq!(pg_rolled["ha_mode"], "standalone");
+    assert_eq!(pg_rolled["ha_opt_out"], true);
+    assert_eq!(pg_rolled["ha_transition_state"], "rolled_back");
+    assert!(pg_rolled["ha_last_error"]
+        .as_str()
+        .unwrap()
+        .contains("wal_level is minimal"));
+    assert!(pg_rolled["ha_rolled_back_at"].is_string());
+
+    // Standby row is left in `stopped` state so peer node cleans up its replica & bridge containers.
+    let standby_state: String = sqlx::query_scalar(
+        "SELECT state FROM database_ha_nodes WHERE service_id = $1 AND server_id = $2",
+    )
+    .bind(pg_id)
+    .bind(peer_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(standby_state, "stopped");
+
+    // Auto-enabler does NOT re-loop on a rolled-back database.
+    let converted_after_rb = dymini_panel_server::database_ha::auto_enable_for_cluster(&state)
+        .await
+        .unwrap();
+    assert_eq!(converted_after_rb, 0);
+
+    // 3. Automatic rollback on conversion timeout: retry Postgres HA, backdate start timestamp,
+    // and verify timeout triggers rollback to standalone.
+    let (status, pg_retry) = authed_json(
+        &app,
+        "PATCH",
+        &format!("/api/v1/services/{pg_id}/database-ha"),
+        &cookie,
+        &csrf,
+        Some(json!({ "ha_enabled": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(pg_retry["ha_transition_state"], "converting");
+    assert!(pg_retry["ha_last_error"].is_null());
+
+    sqlx::query(
+        "UPDATE services SET ha_transition_started_at = now() - INTERVAL '10 minutes' WHERE id = $1",
+    )
+    .bind(pg_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let rolled_timeout = dymini_panel_server::database_ha::evaluate_ha_transitions(&state)
+        .await
+        .unwrap();
+    assert_eq!(rolled_timeout, 1);
+
+    let (status, pg_timed_out) = authed_json(
+        &app,
+        "GET",
+        &format!("/api/v1/services/{pg_id}/database-ha"),
+        &cookie,
+        &csrf,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(pg_timed_out["ha_enabled"], false);
+    assert_eq!(pg_timed_out["ha_transition_state"], "rolled_back");
+    assert!(pg_timed_out["ha_last_error"]
+        .as_str()
+        .unwrap()
+        .contains("timed out"));
 }

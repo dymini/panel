@@ -393,6 +393,7 @@ async fn extract(
     .await;
 
     // Optionally convert the extracted managed database directly into parallel HA.
+    // If enabling HA fails, roll back safely to single-database standalone mode with the error recorded.
     match body.enable_ha {
         Some(true) => {
             if crate::nodes::is_self_server(&state, server_id)
@@ -404,14 +405,22 @@ async fn extract(
                     .attach_to_proxy_network(&plan.runtime.name)
                     .await;
             }
-            crate::database_ha::enable_ha(
+            if let Err(error) = crate::database_ha::enable_ha(
                 &state,
                 id,
                 "manual",
                 Some(auth.id),
                 Some("compose_extract"),
             )
-            .await?;
+            .await
+            {
+                let _ = crate::database_ha::rollback_ha_to_standalone(
+                    &state,
+                    id,
+                    &error.public_message(),
+                )
+                .await;
+            }
         }
         Some(false) => {
             let _ = sqlx::query(

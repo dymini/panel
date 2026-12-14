@@ -31,6 +31,8 @@ use crate::state::AppState;
 
 const BRIDGE_TOKEN_HOST_PATH: &str = "/etc/dymini-panel/bridge.token";
 const BRIDGE_TOKEN_CONTAINER_PATH: &str = "/etc/dymini-panel/bridge.token";
+/// Maximum seconds an HA conversion may stay in `converting` before automatically rolling back to standalone.
+pub const HA_CONVERSION_TIMEOUT_SECS: i64 = 180;
 
 /// Execute a command inside a local container with environment variables (keeping secrets out of argv).
 async fn exec_with_env(
@@ -169,6 +171,10 @@ pub async fn enable_ha(
              ha_opt_out = FALSE, \
              ha_mode = $2, \
              ha_primary_server_id = $3, \
+             ha_transition_state = 'converting', \
+             ha_transition_started_at = now(), \
+             ha_last_error = NULL, \
+             ha_rolled_back_at = NULL, \
              updated_at = now() \
          WHERE id = $1",
     )
@@ -271,6 +277,10 @@ pub async fn disable_ha(
          SET ha_enabled = FALSE, \
              ha_opt_out = TRUE, \
              ha_mode = 'standalone', \
+             ha_transition_state = 'idle', \
+             ha_transition_started_at = NULL, \
+             ha_last_error = NULL, \
+             ha_rolled_back_at = NULL, \
              updated_at = now() \
          WHERE id = $1",
     )
@@ -308,6 +318,177 @@ pub async fn disable_ha(
     )
     .await;
     Ok(())
+}
+
+/// Safely roll a failed or timed-out HA conversion back to single-database standalone mode
+/// without touching or restarting the running primary container, recording the exact failure reason.
+pub async fn rollback_ha_to_standalone(
+    state: &AppState,
+    service_id: Uuid,
+    reason: &str,
+) -> anyhow::Result<()> {
+    let trimmed: String = reason.trim().chars().take(500).collect();
+    let trimmed = if trimmed.is_empty() {
+        "HA conversion failed; automatically rolled back to single-database standalone mode"
+            .to_owned()
+    } else {
+        trimmed
+    };
+
+    sqlx::query(
+        "UPDATE services \
+         SET ha_enabled = FALSE, \
+             ha_opt_out = TRUE, \
+             ha_mode = 'standalone', \
+             ha_transition_state = 'rolled_back', \
+             ha_last_error = $2, \
+             ha_rolled_back_at = now(), \
+             updated_at = now() \
+         WHERE id = $1",
+    )
+    .bind(service_id)
+    .bind(&trimmed)
+    .execute(&state.pool)
+    .await?;
+
+    // Leave standby rows in `stopped` state so peer primary nodes immediately clean up
+    // their standby and bridge containers, while the primary container stays untouched.
+    sqlx::query("DELETE FROM database_ha_nodes WHERE service_id = $1 AND role = 'primary'")
+        .bind(service_id)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query(
+        "UPDATE database_ha_nodes \
+         SET state = 'stopped', updated_at = now() \
+         WHERE service_id = $1 AND role = 'standby'",
+    )
+    .bind(service_id)
+    .execute(&state.pool)
+    .await?;
+
+    let _ = crate::publish::bump_cluster_route_version(&state.pool).await;
+    audit::record(
+        &state.pool,
+        None,
+        "database.ha.auto_rollback",
+        "service",
+        Some(&service_id.to_string()),
+        json!({
+            "reason": trimmed,
+            "rolled_back_to": "standalone",
+        }),
+        None,
+    )
+    .await;
+    tracing::warn!(
+        %service_id,
+        reason = %trimmed,
+        "HA database conversion failed; automatically rolled back to single-database standalone mode"
+    );
+    Ok(())
+}
+
+/// Evaluate all databases currently in `ha_transition_state = 'converting'`:
+/// - Promote to `active` once primary is healthy and at least one standby is `streaming`.
+/// - Automatically roll back to standalone single-database mode if primary or any standby
+///   reports an error, or if conversion exceeds `HA_CONVERSION_TIMEOUT_SECS`.
+pub async fn evaluate_ha_transitions(state: &AppState) -> anyhow::Result<usize> {
+    #[derive(sqlx::FromRow)]
+    struct ConvertingRow {
+        id: Uuid,
+        timed_out: bool,
+    }
+    let converting: Vec<ConvertingRow> = sqlx::query_as(
+        "SELECT id, \
+                (ha_transition_started_at IS NOT NULL \
+                 AND ha_transition_started_at < now() - make_interval(secs => $1)) AS timed_out \
+         FROM services \
+         WHERE kind = 'database' \
+           AND ha_enabled = TRUE \
+           AND ha_transition_state = 'converting'",
+    )
+    .bind(HA_CONVERSION_TIMEOUT_SECS as f64)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut rolled_back = 0usize;
+    for row in converting {
+        #[derive(sqlx::FromRow)]
+        struct NodeStateRow {
+            role: String,
+            state: String,
+            server_name: String,
+            last_error: Option<String>,
+        }
+        let nodes: Vec<NodeStateRow> = sqlx::query_as(
+            "SELECT n.role, n.state, sv.name AS server_name, n.last_error \
+             FROM database_ha_nodes n \
+             JOIN servers sv ON sv.id = n.server_id \
+             WHERE n.service_id = $1",
+        )
+        .bind(row.id)
+        .fetch_all(&state.pool)
+        .await?;
+
+        // 1. Any primary or standby error triggers immediate automatic rollback to standalone.
+        if let Some(failed) = nodes.iter().find(|n| n.state == "error") {
+            let detail = failed
+                .last_error
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("replication setup failed");
+            let reason = format!(
+                "{} node '{}' failed during HA conversion: {detail}",
+                failed.role, failed.server_name
+            );
+            rollback_ha_to_standalone(state, row.id, &reason).await?;
+            rolled_back += 1;
+            continue;
+        }
+
+        // 2. If primary is healthy and at least one standby is streaming, mark conversion active!
+        let primary_ready = nodes
+            .iter()
+            .any(|n| n.role == "primary" && n.state == "primary");
+        let standby_streaming = nodes
+            .iter()
+            .any(|n| n.role == "standby" && n.state == "streaming");
+        if primary_ready && standby_streaming {
+            sqlx::query(
+                "UPDATE services \
+                 SET ha_transition_state = 'active', ha_last_error = NULL, updated_at = now() \
+                 WHERE id = $1",
+            )
+            .bind(row.id)
+            .execute(&state.pool)
+            .await?;
+            audit::record(
+                &state.pool,
+                None,
+                "database.ha.active",
+                "service",
+                Some(&row.id.to_string()),
+                json!({ "status": "active" }),
+                None,
+            )
+            .await;
+            tracing::info!(
+                service_id = %row.id,
+                "parallel database HA conversion completed and is now active"
+            );
+            continue;
+        }
+
+        // 3. If conversion exceeded timeout without reaching streaming, roll back safely.
+        if row.timed_out {
+            let reason = format!(
+                "HA conversion timed out after {HA_CONVERSION_TIMEOUT_SECS}s without a streaming standby; automatically rolled back to single-database mode"
+            );
+            rollback_ha_to_standalone(state, row.id, &reason).await?;
+            rolled_back += 1;
+        }
+    }
+    Ok(rolled_back)
 }
 
 /// Promote a standby primary node to become the new active primary for an HA database.
@@ -629,6 +810,9 @@ pub async fn reconcile_ha_databases(state: &AppState, self_id: Uuid) -> anyhow::
     if state.is_cluster_leader() {
         if let Err(error) = auto_enable_for_cluster(state).await {
             tracing::debug!(%error, "auto database HA check failed");
+        }
+        if let Err(error) = evaluate_ha_transitions(state).await {
+            tracing::debug!(%error, "HA database transition evaluation failed");
         }
         if let Err(error) = maybe_auto_failover(state).await {
             tracing::debug!(%error, "auto database HA failover check failed");

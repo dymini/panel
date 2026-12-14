@@ -110,6 +110,9 @@ pub struct HaDatabaseSummary {
     pub engine: String,
     pub status: String,
     pub ha_mode: String,
+    pub ha_transition_state: String,
+    pub ha_last_error: Option<String>,
+    pub ha_rolled_back_at: Option<DateTime<Utc>>,
     pub primary_server_id: Option<Uuid>,
     pub primary_server_name: Option<String>,
     pub nodes_ready: usize,
@@ -176,6 +179,10 @@ pub struct DatabaseHaView {
     pub ha_enabled: bool,
     pub ha_opt_out: bool,
     pub ha_mode: String,
+    pub ha_transition_state: String,
+    pub ha_last_error: Option<String>,
+    pub ha_transition_started_at: Option<DateTime<Utc>>,
+    pub ha_rolled_back_at: Option<DateTime<Utc>>,
     pub eligible: bool,
     pub reason: Option<String>,
     pub primary_server_id: Option<Uuid>,
@@ -552,19 +559,23 @@ async fn list_primaries(
         engine: String,
         status: String,
         ha_mode: String,
+        ha_transition_state: String,
+        ha_last_error: Option<String>,
+        ha_rolled_back_at: Option<DateTime<Utc>>,
         primary_server_id: Option<Uuid>,
         primary_server_name: Option<String>,
         nodes_ready: i64,
     }
     let ha_rows: Vec<HaDbRow> = sqlx::query_as(
         "SELECT s.id, s.name, COALESCE(s.spec->>'engine', 'unknown') AS engine, s.status, s.ha_mode, \
+                s.ha_transition_state, s.ha_last_error, s.ha_rolled_back_at, \
                 COALESCE(s.ha_primary_server_id, s.server_id) AS primary_server_id, \
                 psv.name AS primary_server_name, \
                 (SELECT COUNT(*) FROM database_ha_nodes n \
                  WHERE n.service_id = s.id AND n.state IN ('primary', 'streaming')) AS nodes_ready \
          FROM services s \
          LEFT JOIN servers psv ON psv.id = COALESCE(s.ha_primary_server_id, s.server_id) \
-         WHERE s.kind = 'database' AND s.ha_enabled = TRUE \
+         WHERE s.kind = 'database' AND (s.ha_enabled = TRUE OR s.ha_transition_state = 'rolled_back') \
          ORDER BY s.name",
     )
     .fetch_all(&state.pool)
@@ -578,6 +589,9 @@ async fn list_primaries(
             engine: r.engine,
             status: r.status,
             ha_mode: r.ha_mode,
+            ha_transition_state: r.ha_transition_state,
+            ha_last_error: r.ha_last_error,
+            ha_rolled_back_at: r.ha_rolled_back_at,
             primary_server_id: r.primary_server_id,
             primary_server_name: r.primary_server_name,
             nodes_ready: r.nodes_ready.max(0) as usize,
@@ -1627,11 +1641,17 @@ async fn build_database_ha_view(
         ha_enabled: bool,
         ha_opt_out: bool,
         ha_mode: String,
+        ha_transition_state: String,
+        ha_last_error: Option<String>,
+        ha_transition_started_at: Option<DateTime<Utc>>,
+        ha_rolled_back_at: Option<DateTime<Utc>>,
         ha_primary_server_id: Option<Uuid>,
     }
     let meta: Option<DbMeta> = sqlx::query_as(
         "SELECT s.kind, s.server_id, sv.kind AS server_kind, s.spec, \
-                s.ha_enabled, s.ha_opt_out, s.ha_mode, s.ha_primary_server_id \
+                s.ha_enabled, s.ha_opt_out, s.ha_mode, s.ha_transition_state, \
+                s.ha_last_error, s.ha_transition_started_at, s.ha_rolled_back_at, \
+                s.ha_primary_server_id \
          FROM services s JOIN servers sv ON sv.id = s.server_id \
          WHERE s.id = $1",
     )
@@ -1739,6 +1759,10 @@ async fn build_database_ha_view(
         ha_enabled: meta.ha_enabled,
         ha_opt_out: meta.ha_opt_out,
         ha_mode: meta.ha_mode,
+        ha_transition_state: meta.ha_transition_state,
+        ha_last_error: meta.ha_last_error,
+        ha_transition_started_at: meta.ha_transition_started_at,
+        ha_rolled_back_at: meta.ha_rolled_back_at,
         eligible: reason.is_none(),
         reason,
         primary_server_id,
