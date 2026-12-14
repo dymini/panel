@@ -334,6 +334,11 @@ async fn reconcile_once(
         }
     }
     let _ = crate::deploy::cleanup_unreplicated_node_containers(state, self_id).await;
+
+    // 5. Reconcile automatic parallel HA databases across primary nodes.
+    if let Err(error) = crate::database_ha::reconcile_ha_databases(state, self_id).await {
+        tracing::warn!(%error, "could not reconcile HA databases on primary node");
+    }
     Ok(())
 }
 

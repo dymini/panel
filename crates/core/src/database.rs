@@ -339,7 +339,7 @@ pub fn parse_redis_replication_info(output: &str) -> DatabaseHaLag {
     }
     DatabaseHaLag {
         streaming: role == "slave" && link_up,
-        lag_bytes: Some(0).filter(|_| role == "slave" && link_up),
+        lag_bytes: (role == "slave" && link_up).then_some(0),
         lag_seconds: last_io,
         wal_lsn: offset,
     }
@@ -367,10 +367,10 @@ pub fn parse_mysql_replica_status(output: &str) -> DatabaseHaLag {
                         position = Some(val.to_owned());
                     }
                 }
-                "Read_Source_Log_Pos" | "Read_Master_Log_Pos" if position.is_none() => {
-                    if !val.is_empty() && val != "NULL" {
-                        position = Some(val.to_owned());
-                    }
+                "Read_Source_Log_Pos" | "Read_Master_Log_Pos"
+                    if position.is_none() && !val.is_empty() && val != "NULL" =>
+                {
+                    position = Some(val.to_owned());
                 }
                 _ => {}
             }
@@ -512,8 +512,14 @@ mod tests {
         assert!(Engine::Redis.supports_parallel_ha());
         assert!(!Engine::Mongo.supports_parallel_ha());
 
-        assert_eq!(ha_replica_container_name("appdb-1a2b3c"), "appdb-1a2b3c-replica");
-        assert_eq!(ha_replica_volume_name("db-appdb-1a2b3c"), "db-appdb-1a2b3c-replica");
+        assert_eq!(
+            ha_replica_container_name("appdb-1a2b3c"),
+            "appdb-1a2b3c-replica"
+        );
+        assert_eq!(
+            ha_replica_volume_name("db-appdb-1a2b3c"),
+            "db-appdb-1a2b3c-replica"
+        );
         assert_eq!(
             ha_bridge_container_name("550e8400-e29b-41d4-a716-446655440000"),
             "dymini-panel-dbha-bridge-550e8400e29b"

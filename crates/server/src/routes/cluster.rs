@@ -9,7 +9,7 @@ use axum::routing::{get, patch, post};
 use axum::Json;
 use bytes::Bytes;
 use chrono::{DateTime, Duration, Utc};
-use dymini_panel_core::{validate_name, MAX_TUNNEL_REPLICAS};
+use dymini_panel_core::{validate_name, NodeDriver, MAX_TUNNEL_REPLICAS};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -46,10 +46,23 @@ pub fn router() -> axum::Router<AppState> {
         )
         .route("/api/v1/cluster/join", post(join_cluster))
         .route("/api/v1/cluster/db-tunnel", get(db_tunnel))
+        .route(
+            "/api/v1/cluster/service-db-tunnel/{id}",
+            get(service_db_tunnel),
+        )
+        .route("/api/v1/cluster/settings", patch(update_cluster_settings))
         .route("/install-primary.sh", get(install_primary_script))
         .route(
             "/api/v1/services/{id}/replication",
             get(get_service_replication).patch(update_service_replication),
+        )
+        .route(
+            "/api/v1/services/{id}/database-ha",
+            get(get_database_ha).patch(update_database_ha),
+        )
+        .route(
+            "/api/v1/services/{id}/database-ha/promote",
+            post(promote_database_ha),
         )
 }
 
@@ -91,14 +104,83 @@ pub struct ReplicatedServiceSummary {
 }
 
 #[derive(Serialize, ToSchema)]
+pub struct HaDatabaseSummary {
+    pub service_id: Uuid,
+    pub service_name: String,
+    pub engine: String,
+    pub status: String,
+    pub ha_mode: String,
+    pub primary_server_id: Option<Uuid>,
+    pub primary_server_name: Option<String>,
+    pub nodes_ready: usize,
+    pub nodes_total: usize,
+}
+
+#[derive(Serialize, ToSchema)]
 pub struct ClusterOverview {
     pub self_node_id: Option<Uuid>,
     pub tunnel_id: Option<String>,
     pub tunnel_name: String,
     pub tunnel_published: bool,
     pub total_connections: Option<usize>,
+    pub auto_database_ha: bool,
+    pub auto_database_ha_failover: bool,
     pub primaries: Vec<PrimaryNodeView>,
     pub replicated_services: Vec<ReplicatedServiceSummary>,
+    pub ha_databases: Vec<HaDatabaseSummary>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct UpdateClusterSettings {
+    pub auto_database_ha: Option<bool>,
+    pub auto_database_ha_failover: Option<bool>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ClusterSettingsView {
+    pub auto_database_ha: bool,
+    pub auto_database_ha_failover: bool,
+    pub auto_converted_count: usize,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct UpdateDatabaseHa {
+    pub ha_enabled: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct PromoteDatabaseHa {
+    pub target_server_id: Uuid,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct DatabaseHaNodeStatus {
+    pub server_id: Uuid,
+    pub server_name: String,
+    pub server_status: String,
+    pub role: String,
+    pub container_name: Option<String>,
+    pub state: String,
+    pub replication_lag_bytes: Option<i64>,
+    pub replication_lag_seconds: Option<f64>,
+    pub wal_lsn: Option<String>,
+    pub last_sync_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct DatabaseHaView {
+    pub service_id: Uuid,
+    pub engine: String,
+    pub ha_enabled: bool,
+    pub ha_opt_out: bool,
+    pub ha_mode: String,
+    pub eligible: bool,
+    pub reason: Option<String>,
+    pub primary_server_id: Option<Uuid>,
+    pub read_replica_host: Option<String>,
+    pub nodes: Vec<DatabaseHaNodeStatus>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -457,14 +539,112 @@ async fn list_primaries(
             nodes_total: primary_count,
         })
         .collect();
+    let (auto_database_ha, auto_database_ha_failover): (bool, bool) = sqlx::query_as(
+        "SELECT auto_database_ha, auto_database_ha_failover FROM panel_settings WHERE id = TRUE",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    #[derive(sqlx::FromRow)]
+    struct HaDbRow {
+        id: Uuid,
+        name: String,
+        engine: String,
+        status: String,
+        ha_mode: String,
+        primary_server_id: Option<Uuid>,
+        primary_server_name: Option<String>,
+        nodes_ready: i64,
+    }
+    let ha_rows: Vec<HaDbRow> = sqlx::query_as(
+        "SELECT s.id, s.name, COALESCE(s.spec->>'engine', 'unknown') AS engine, s.status, s.ha_mode, \
+                COALESCE(s.ha_primary_server_id, s.server_id) AS primary_server_id, \
+                psv.name AS primary_server_name, \
+                (SELECT COUNT(*) FROM database_ha_nodes n \
+                 WHERE n.service_id = s.id AND n.state IN ('primary', 'streaming')) AS nodes_ready \
+         FROM services s \
+         LEFT JOIN servers psv ON psv.id = COALESCE(s.ha_primary_server_id, s.server_id) \
+         WHERE s.kind = 'database' AND s.ha_enabled = TRUE \
+         ORDER BY s.name",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    let ha_databases = ha_rows
+        .into_iter()
+        .map(|r| HaDatabaseSummary {
+            service_id: r.id,
+            service_name: r.name,
+            engine: r.engine,
+            status: r.status,
+            ha_mode: r.ha_mode,
+            primary_server_id: r.primary_server_id,
+            primary_server_name: r.primary_server_name,
+            nodes_ready: r.nodes_ready.max(0) as usize,
+            nodes_total: primary_count,
+        })
+        .collect();
     Ok(Json(ClusterOverview {
         self_node_id: self_id,
         tunnel_id: settings.tunnel_id,
         tunnel_name: settings.tunnel_name,
         tunnel_published: settings.tunnel_published,
         total_connections,
+        auto_database_ha,
+        auto_database_ha_failover,
         primaries,
         replicated_services,
+        ha_databases,
+    }))
+}
+
+async fn update_cluster_settings(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<UpdateClusterSettings>,
+) -> Result<Json<ClusterSettingsView>, ApiError> {
+    auth.require_admin()?;
+    auth.require_write()?;
+    let (auto_database_ha, auto_database_ha_failover): (bool, bool) = sqlx::query_as(
+        "UPDATE panel_settings \
+         SET auto_database_ha = COALESCE($1, auto_database_ha), \
+             auto_database_ha_failover = COALESCE($2, auto_database_ha_failover), \
+             updated_at = now() \
+         WHERE id = TRUE \
+         RETURNING auto_database_ha, auto_database_ha_failover",
+    )
+    .bind(body.auto_database_ha)
+    .bind(body.auto_database_ha_failover)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+
+    let auto_converted_count = if auto_database_ha {
+        crate::database_ha::auto_enable_for_cluster(&state)
+            .await
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let _ = crate::publish::bump_cluster_route_version(&state.pool).await;
+    audit::record(
+        &state.pool,
+        Some(auth.id),
+        "cluster.settings.update",
+        "cluster",
+        None,
+        json!({
+            "auto_database_ha": auto_database_ha,
+            "auto_database_ha_failover": auto_database_ha_failover,
+            "auto_converted_count": auto_converted_count,
+        }),
+        None,
+    )
+    .await;
+    Ok(Json(ClusterSettingsView {
+        auto_database_ha,
+        auto_database_ha_failover,
+        auto_converted_count,
     }))
 }
 
@@ -1110,6 +1290,143 @@ async fn db_tunnel(
     upgrade.on_upgrade(move |socket| pipe_to_postgres(socket, pg_host, pg_port))
 }
 
+/// Authenticated WebSocket byte-pipe to a managed HA database's primary container on this node.
+/// Peer primary nodes use this endpoint to stream replication over Cloudflare Tunnel with zero open ports.
+async fn service_db_tunnel(
+    State(state): State<AppState>,
+    auth::OptionalPeer(peer): auth::OptionalPeer,
+    headers: HeaderMap,
+    Path(service_id): Path<Uuid>,
+    upgrade: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
+) -> Response {
+    let ip = auth::client_ip(&headers, peer, &state.config.trusted_proxies);
+    if state
+        .login_limiter
+        .check_key(&format!("cluster-service-db-tunnel:{ip}"))
+        .is_err()
+    {
+        return ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "too many service database tunnel connection attempts",
+        )
+        .into_response();
+    }
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| {
+            raw.strip_prefix("Bearer ")
+                .or_else(|| raw.strip_prefix("bearer "))
+        })
+        .map(str::trim)
+        .filter(|v| v.starts_with("pnode_") && v.len() <= 200);
+    let Some(token) = token else {
+        return ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "a valid primary cluster node token is required",
+        )
+        .into_response();
+    };
+    let hash = auth::sha256_hex(token);
+    let node_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM servers WHERE kind IN ('local', 'primary') AND cluster_token_hash = $1",
+    )
+    .bind(&hash)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten();
+    let Some(node_id) = node_id else {
+        return ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "cluster node token is unknown or revoked",
+        )
+        .into_response();
+    };
+
+    #[derive(sqlx::FromRow)]
+    struct TargetRow {
+        ha_enabled: bool,
+        primary_server_id: Uuid,
+        spec: Value,
+    }
+    let target: Option<TargetRow> = sqlx::query_as(
+        "SELECT ha_enabled, COALESCE(ha_primary_server_id, server_id) AS primary_server_id, spec \
+         FROM services WHERE id = $1 AND kind = 'database'",
+    )
+    .bind(service_id)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten();
+    let Some(target) = target else {
+        return not_found("database service not found").into_response();
+    };
+    if !target.ha_enabled {
+        return conflict(
+            "ha_not_enabled",
+            "parallel HA is not enabled on this database",
+        )
+        .into_response();
+    }
+    let self_id = state.self_server_id().await.ok().flatten();
+    if self_id != Some(target.primary_server_id) {
+        let mut resp = ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "not_db_host",
+            "this primary node does not host the active primary for this database",
+        )
+        .into_response();
+        resp.headers_mut()
+            .insert("x-dymini-not-db-host", HeaderValue::from_static("1"));
+        return resp;
+    }
+
+    let container = target
+        .spec
+        .get("container")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let port = target
+        .spec
+        .get("port")
+        .and_then(Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok())
+        .unwrap_or(5432);
+    if container.is_empty() {
+        return ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "invalid_database_spec",
+            "database container name is missing",
+        )
+        .into_response();
+    }
+    let active_host = if state
+        .local_driver
+        .container_running(&container)
+        .await
+        .unwrap_or(false)
+    {
+        container
+    } else {
+        dymini_panel_core::ha_replica_container_name(&container)
+    };
+    let Ok(upgrade) = upgrade else {
+        return ApiError::new(
+            StatusCode::UPGRADE_REQUIRED,
+            "upgrade_required",
+            "WebSocket upgrade is required for service-db-tunnel",
+        )
+        .into_response();
+    };
+    tracing::debug!(%node_id, %service_id, %active_host, port, "accepted HA database tunnel connection");
+    upgrade.on_upgrade(move |socket| pipe_to_postgres(socket, active_host, port))
+}
+
 async fn pipe_to_postgres(socket: WebSocket, pg_host: String, pg_port: u16) {
     let tcp = match TcpStream::connect((pg_host.as_str(), pg_port)).await {
         Ok(tcp) => tcp,
@@ -1293,6 +1610,182 @@ async fn update_service_replication(
     build_service_replication_view(&state, service_id)
         .await
         .map(Json)
+}
+
+// ------------------------------------------------ Parallel database HA
+
+async fn build_database_ha_view(
+    state: &AppState,
+    service_id: Uuid,
+) -> Result<DatabaseHaView, ApiError> {
+    #[derive(sqlx::FromRow)]
+    struct DbMeta {
+        kind: String,
+        server_id: Uuid,
+        server_kind: String,
+        spec: Value,
+        ha_enabled: bool,
+        ha_opt_out: bool,
+        ha_mode: String,
+        ha_primary_server_id: Option<Uuid>,
+    }
+    let meta: Option<DbMeta> = sqlx::query_as(
+        "SELECT s.kind, s.server_id, sv.kind AS server_kind, s.spec, \
+                s.ha_enabled, s.ha_opt_out, s.ha_mode, s.ha_primary_server_id \
+         FROM services s JOIN servers sv ON sv.id = s.server_id \
+         WHERE s.id = $1",
+    )
+    .bind(service_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    let Some(meta) = meta else {
+        return Err(not_found("service not found"));
+    };
+    let engine = meta
+        .spec
+        .get("engine")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_owned();
+    let container = meta
+        .spec
+        .get("container")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let reason = crate::database_ha::eligibility_reason(&meta.kind, &meta.server_kind, &meta.spec);
+    let primary_server_id = Some(meta.ha_primary_server_id.unwrap_or(meta.server_id));
+    let read_replica_host = (meta.ha_enabled && !container.is_empty())
+        .then(|| dymini_panel_core::ha_replica_container_name(&container));
+
+    #[derive(sqlx::FromRow)]
+    struct NodeRow {
+        server_id: Uuid,
+        server_name: String,
+        server_status: String,
+        role: Option<String>,
+        container_name: Option<String>,
+        state: Option<String>,
+        replication_lag_bytes: Option<i64>,
+        replication_lag_seconds: Option<f64>,
+        wal_lsn: Option<String>,
+        last_sync_at: Option<DateTime<Utc>>,
+        last_error: Option<String>,
+        updated_at: Option<DateTime<Utc>>,
+    }
+    let rows: Vec<NodeRow> = sqlx::query_as(
+        "SELECT sv.id AS server_id, sv.name AS server_name, sv.status AS server_status, \
+                n.role, n.container_name, n.state, n.replication_lag_bytes, \
+                n.replication_lag_seconds, n.wal_lsn, n.last_sync_at, n.last_error, n.updated_at \
+         FROM servers sv \
+         LEFT JOIN database_ha_nodes n \
+           ON n.server_id = sv.id AND n.service_id = $1 \
+         WHERE sv.kind IN ('local', 'primary') \
+         ORDER BY (sv.id = $2) DESC, (sv.kind = 'local') DESC, sv.created_at",
+    )
+    .bind(service_id)
+    .bind(primary_server_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+
+    let nodes = rows
+        .into_iter()
+        .map(|r| {
+            let is_primary = Some(r.server_id) == primary_server_id;
+            let role = r.role.unwrap_or_else(|| {
+                if is_primary {
+                    "primary".into()
+                } else {
+                    "standby".into()
+                }
+            });
+            let state = r.state.unwrap_or_else(|| {
+                if !meta.ha_enabled {
+                    if is_primary {
+                        "primary".into()
+                    } else {
+                        "inactive".into()
+                    }
+                } else if is_primary {
+                    "primary".into()
+                } else {
+                    "pending".into()
+                }
+            });
+            DatabaseHaNodeStatus {
+                server_id: r.server_id,
+                server_name: r.server_name,
+                server_status: r.server_status,
+                role,
+                container_name: r.container_name,
+                state,
+                replication_lag_bytes: r.replication_lag_bytes,
+                replication_lag_seconds: r.replication_lag_seconds,
+                wal_lsn: r.wal_lsn,
+                last_sync_at: r.last_sync_at,
+                last_error: r.last_error,
+                updated_at: r.updated_at,
+            }
+        })
+        .collect();
+
+    Ok(DatabaseHaView {
+        service_id,
+        engine,
+        ha_enabled: meta.ha_enabled,
+        ha_opt_out: meta.ha_opt_out,
+        ha_mode: meta.ha_mode,
+        eligible: reason.is_none(),
+        reason,
+        primary_server_id,
+        read_replica_host,
+        nodes,
+    })
+}
+
+async fn get_database_ha(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Path(service_id): Path<Uuid>,
+) -> Result<Json<DatabaseHaView>, ApiError> {
+    build_database_ha_view(&state, service_id).await.map(Json)
+}
+
+async fn update_database_ha(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(service_id): Path<Uuid>,
+    Json(body): Json<UpdateDatabaseHa>,
+) -> Result<Json<DatabaseHaView>, ApiError> {
+    auth.require_write()?;
+    if body.ha_enabled {
+        crate::database_ha::enable_ha(&state, service_id, "manual", Some(auth.id), Some("manual"))
+            .await?;
+    } else {
+        crate::database_ha::disable_ha(&state, service_id, Some(auth.id)).await?;
+    }
+    build_database_ha_view(&state, service_id).await.map(Json)
+}
+
+async fn promote_database_ha(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(service_id): Path<Uuid>,
+    Json(body): Json<PromoteDatabaseHa>,
+) -> Result<Json<DatabaseHaView>, ApiError> {
+    auth.require_admin()?;
+    auth.require_write()?;
+    crate::database_ha::promote_standby(
+        &state,
+        service_id,
+        body.target_server_id,
+        Some(auth.id),
+        false,
+    )
+    .await?;
+    build_database_ha_view(&state, service_id).await.map(Json)
 }
 
 #[cfg(test)]

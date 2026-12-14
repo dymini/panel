@@ -552,3 +552,289 @@ async fn db_bridge_tunnels_tcp_bytes_over_authenticated_websocket(pool: PgPool) 
     panel_task.abort();
     pg_task.abort();
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn auto_converts_databases_to_parallel_ha_when_new_primary_node_joins(pool: PgPool) {
+    let local_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO servers (name, kind, status, description, tunnel_enabled, tunnel_replicas) \
+         VALUES ('local', 'local', 'online', 'Primary 1', TRUE, 2) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let state = test_state(pool.clone(), &[]);
+    state.set_self_server_id(local_id);
+    let app = dymini_panel_server::router(state.clone());
+    let (cookie, csrf) = setup_admin(&app).await;
+
+    // Seed a project + environment + three running databases: Postgres, Redis, and MongoDB.
+    let project_id: Uuid =
+        sqlx::query_scalar("INSERT INTO projects (name) VALUES ('ha-demo') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let env_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO environments (project_id, name) VALUES ($1, 'production') RETURNING id",
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let pg_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO services (environment_id, server_id, name, kind, status, spec, source_type) \
+         VALUES ($1, $2, 'main-pg', 'database', 'running', $3, 'database') RETURNING id",
+    )
+    .bind(env_id)
+    .bind(local_id)
+    .bind(json!({
+        "engine": "postgres",
+        "version": "16",
+        "database": "app",
+        "username": "app",
+        "container": "main-pg-abc123",
+        "volume": "db-main-pg-abc123",
+        "port": 5432
+    }))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let redis_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO services (environment_id, server_id, name, kind, status, spec, source_type) \
+         VALUES ($1, $2, 'main-redis', 'database', 'running', $3, 'database') RETURNING id",
+    )
+    .bind(env_id)
+    .bind(local_id)
+    .bind(json!({
+        "engine": "redis",
+        "version": "7.4",
+        "database": "app",
+        "username": "",
+        "container": "main-redis-def456",
+        "volume": "db-main-redis-def456",
+        "port": 6379
+    }))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let mongo_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO services (environment_id, server_id, name, kind, status, spec, source_type) \
+         VALUES ($1, $2, 'main-mongo', 'database', 'running', $3, 'database') RETURNING id",
+    )
+    .bind(env_id)
+    .bind(local_id)
+    .bind(json!({
+        "engine": "mongo",
+        "version": "8",
+        "database": "app",
+        "username": "app",
+        "container": "main-mongo-789012",
+        "volume": "db-main-mongo-789012",
+        "port": 27017
+    }))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // With only 1 primary node online, auto-conversion does nothing.
+    let converted_single = dymini_panel_server::database_ha::auto_enable_for_cluster(&state)
+        .await
+        .unwrap();
+    assert_eq!(converted_single, 0);
+
+    // Add a second primary node, join it, and mark it online (simulating successful join + heartbeat).
+    let (status, created) = authed_json(
+        &app,
+        "POST",
+        "/api/v1/cluster/primaries",
+        &cookie,
+        &csrf,
+        Some(json!({ "name": "primary-2", "database_mode": "bridge" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let peer_id = Uuid::parse_str(created["node"]["id"].as_str().unwrap()).unwrap();
+    let join_token = created["join_token"].as_str().unwrap().to_owned();
+
+    let join_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/cluster/join")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "join_token": join_token, "hostname": "primary-2.internal" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(join_resp.status(), StatusCode::OK);
+    let join_body = json_body(join_resp).await;
+    let peer_bridge_token = join_body["bridge_token"].as_str().unwrap().to_owned();
+
+    sqlx::query("UPDATE servers SET status = 'online', last_heartbeat_at = now() WHERE id = $1")
+        .bind(peer_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Now that the 2nd primary node is online, auto-conversion automatically enables HA for Postgres and Redis,
+    // while leaving MongoDB standalone.
+    let converted = dymini_panel_server::database_ha::auto_enable_for_cluster(&state)
+        .await
+        .unwrap();
+    assert_eq!(converted, 2);
+
+    // Inspect Postgres HA status via API.
+    let (status, pg_ha) = authed_json(
+        &app,
+        "GET",
+        &format!("/api/v1/services/{pg_id}/database-ha"),
+        &cookie,
+        &csrf,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(pg_ha["ha_enabled"], true);
+    assert_eq!(pg_ha["ha_mode"], "auto");
+    assert_eq!(pg_ha["eligible"], true);
+    assert_eq!(pg_ha["read_replica_host"], "main-pg-abc123-replica");
+    assert_eq!(pg_ha["nodes"].as_array().unwrap().len(), 2);
+
+    // Inspect MongoDB HA status: ineligible with clear reason.
+    let (status, mongo_ha) = authed_json(
+        &app,
+        "GET",
+        &format!("/api/v1/services/{mongo_id}/database-ha"),
+        &cookie,
+        &csrf,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mongo_ha["ha_enabled"], false);
+    assert_eq!(mongo_ha["eligible"], false);
+    assert!(mongo_ha["reason"].as_str().unwrap().contains("PostgreSQL"));
+
+    // Cluster overview includes auto_database_ha and ha_databases.
+    let (status, overview) = authed_json(
+        &app,
+        "GET",
+        "/api/v1/cluster/primaries",
+        &cookie,
+        &csrf,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(overview["auto_database_ha"], true);
+    assert_eq!(overview["auto_database_ha_failover"], false);
+    assert_eq!(overview["ha_databases"].as_array().unwrap().len(), 2);
+
+    // Service DB tunnel authenticates peer token and reaches active primary (426 without WS upgrade).
+    let unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/cluster/service-db-tunnel/{pg_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let no_ws = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/cluster/service-db-tunnel/{pg_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {peer_bridge_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(no_ws.status(), StatusCode::UPGRADE_REQUIRED);
+
+    // Disabling HA on Postgres sets ha_opt_out = true so auto-enabler does NOT override the operator.
+    let (status, disabled) = authed_json(
+        &app,
+        "PATCH",
+        &format!("/api/v1/services/{pg_id}/database-ha"),
+        &cookie,
+        &csrf,
+        Some(json!({ "ha_enabled": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(disabled["ha_enabled"], false);
+    assert_eq!(disabled["ha_opt_out"], true);
+    assert_eq!(disabled["ha_mode"], "standalone");
+
+    let converted_again = dymini_panel_server::database_ha::auto_enable_for_cluster(&state)
+        .await
+        .unwrap();
+    assert_eq!(converted_again, 0);
+
+    // Promote standby on Redis to Primary 2.
+    let (status, promoted) = authed_json(
+        &app,
+        "POST",
+        &format!("/api/v1/services/{redis_id}/database-ha/promote"),
+        &cookie,
+        &csrf,
+        Some(json!({ "target_server_id": peer_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        promoted["primary_server_id"].as_str().unwrap(),
+        peer_id.to_string()
+    );
+
+    // Now that Primary 2 owns Redis, hitting service-db-tunnel on Primary 1 returns 503 with x-dymini-not-db-host.
+    let wrong_host = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/cluster/service-db-tunnel/{redis_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {peer_bridge_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wrong_host.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        wrong_host
+            .headers()
+            .get("x-dymini-not-db-host")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+
+    // Cluster settings endpoint can toggle auto_database_ha and auto_database_ha_failover.
+    let (status, settings) = authed_json(
+        &app,
+        "PATCH",
+        "/api/v1/cluster/settings",
+        &cookie,
+        &csrf,
+        Some(json!({ "auto_database_ha": false, "auto_database_ha_failover": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(settings["auto_database_ha"], false);
+    assert_eq!(settings["auto_database_ha_failover"], true);
+}

@@ -13,6 +13,7 @@ mod cloudflare;
 mod cloudflare_zones;
 mod cluster;
 mod config;
+pub mod database_ha;
 mod db;
 mod deploy;
 mod docs;

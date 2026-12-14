@@ -1530,6 +1530,7 @@ pub fn is_cli_or_api_client_request(path: &str, headers: &axum::http::HeaderMap)
         || path == "/api/v1/cli/auth/poll"
         || path == "/api/v1/cluster/join"
         || path == "/api/v1/cluster/db-tunnel"
+        || path.starts_with("/api/v1/cluster/service-db-tunnel/")
     {
         return true;
     }

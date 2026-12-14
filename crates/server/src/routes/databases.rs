@@ -471,11 +471,14 @@ async fn create_database(
         if server_kind(&state, body.server_id).await? == "local" {
             if let Err(error) = start_service(&state, service_id).await {
                 tracing::warn!(%service_id, message = %error.public_message(), "database did not start");
+            } else {
+                crate::database_ha::maybe_auto_enable_new_database(&state, service_id).await;
             }
         } else {
             // The row stays so the database starts once the agent connects.
             driver_for(&state, body.server_id).await?;
             start_service(&state, service_id).await?;
+            crate::database_ha::maybe_auto_enable_new_database(&state, service_id).await;
         }
     }
     let view = super::catalog::load_service_view(&state, service_id).await?;
