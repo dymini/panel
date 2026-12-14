@@ -353,7 +353,7 @@ export function PrimaryClusterPanel() {
               <ul className="divide-y divide-line rounded-md border border-line text-sm">
                 {data.ha_databases.map((db) => (
                   <li key={db.service_id} className="flex flex-wrap items-center justify-between gap-2 p-2.5">
-                    <div>
+                    <div className="space-y-0.5">
                       <span className="font-medium">{db.service_name}</span>{" "}
                       <span className="font-mono text-xs text-muted">{db.engine}</span>{" "}
                       <Badge value={db.ha_mode} tone="outline" />
@@ -364,10 +364,27 @@ export function PrimaryClusterPanel() {
                           total: db.nodes_total,
                         })}
                       </p>
+                      {db.ha_transition_state === "rolled_back" && db.ha_last_error ? (
+                        <p className="text-xs text-danger">
+                          {t("Rolled back to single DB: {reason}", { reason: db.ha_last_error })}
+                        </p>
+                      ) : null}
                     </div>
                     <Badge
-                      value={db.nodes_ready >= 2 ? t("HA active") : t("Syncing")}
-                      tone={db.nodes_ready >= 2 ? "success" : "warning"}
+                      value={
+                        db.ha_transition_state === "rolled_back"
+                          ? t("Rolled back")
+                          : db.ha_transition_state === "active" || db.nodes_ready >= 2
+                            ? t("HA active")
+                            : t("Converting…")
+                      }
+                      tone={
+                        db.ha_transition_state === "rolled_back"
+                          ? "danger"
+                          : db.ha_transition_state === "active" || db.nodes_ready >= 2
+                            ? "success"
+                            : "warning"
+                      }
                     />
                   </li>
                 ))}
@@ -646,17 +663,60 @@ export function DatabaseHaCard({ serviceId }: { serviceId: string }) {
       actions={
         <Badge
           value={
-            data.ha_enabled
-              ? data.ha_mode === "auto"
-                ? t("HA (auto)")
-                : t("HA (manual)")
-              : t("Standalone")
+            data.ha_transition_state === "rolled_back"
+              ? t("Rolled back to single DB")
+              : data.ha_enabled
+                ? data.ha_transition_state === "converting"
+                  ? t("Converting to HA…")
+                  : data.ha_mode === "auto"
+                    ? t("HA (auto)")
+                    : t("HA (manual)")
+                : t("Standalone")
           }
-          tone={data.ha_enabled ? "success" : "neutral"}
+          tone={
+            data.ha_transition_state === "rolled_back"
+              ? "danger"
+              : data.ha_enabled
+                ? data.ha_transition_state === "converting"
+                  ? "warning"
+                  : "success"
+                : "neutral"
+          }
         />
       }
     >
       <div className="space-y-3">
+        {data.ha_transition_state === "rolled_back" && data.ha_last_error ? (
+          <Alert
+            tone="warning"
+            title={t("HA conversion failed — automatically rolled back to single database")}
+          >
+            <div className="space-y-2">
+              <p>
+                {t(
+                  "Your primary database stayed online without interruption. Fix the issue below, then retry HA conversion.",
+                )}
+              </p>
+              <p className="font-mono text-xs">{data.ha_last_error}</p>
+              {data.ha_rolled_back_at ? (
+                <p className="text-xs text-muted">
+                  {t("Rolled back at {time}", { time: formatTime(data.ha_rolled_back_at) })}
+                </p>
+              ) : null}
+              {data.eligible ? (
+                <div>
+                  <Button
+                    quiet
+                    disabled={toggle.isPending}
+                    onClick={() => toggle.mutate(true)}
+                  >
+                    {t("Retry HA conversion")}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          </Alert>
+        ) : null}
         {data.reason ? (
           <p className="text-sm text-muted">{data.reason}</p>
         ) : (

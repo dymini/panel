@@ -12218,6 +12218,7 @@
           "ha_enabled",
           "ha_opt_out",
           "ha_mode",
+          "ha_transition_state",
           "eligible",
           "nodes"
         ],
@@ -12231,11 +12232,34 @@
           "ha_enabled": {
             "type": "boolean"
           },
+          "ha_last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "ha_mode": {
             "type": "string"
           },
           "ha_opt_out": {
             "type": "boolean"
+          },
+          "ha_rolled_back_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "ha_transition_started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "ha_transition_state": {
+            "type": "string"
           },
           "nodes": {
             "type": "array",
@@ -14748,6 +14772,7 @@
           "engine",
           "status",
           "ha_mode",
+          "ha_transition_state",
           "nodes_ready",
           "nodes_total"
         ],
@@ -14755,7 +14780,23 @@
           "engine": {
             "type": "string"
           },
+          "ha_last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "ha_mode": {
+            "type": "string"
+          },
+          "ha_rolled_back_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "ha_transition_state": {
             "type": "string"
           },
           "nodes_ready": {

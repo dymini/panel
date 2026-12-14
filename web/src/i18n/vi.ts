@@ -3056,5 +3056,14 @@ export const vi: Record<string, string> = {
   "Not eligible": "Không đủ điều kiện",
   "Enable parallel HA standby replication on peer primary nodes right after conversion": "Bật nhân bản dự phòng HA song song trên các node chính khác ngay sau khi chuyển đổi",
   "Convert to managed HA service": "Chuyển thành dịch vụ HA được quản lý",
+  "Rolled back to single DB: {reason}": "Đã tự động quay về 1 DB đơn lẻ: {reason}",
+  "Rolled back": "Đã quay về đơn lẻ",
+  "Converting…": "Đang chuyển sang HA…",
+  "Rolled back to single DB": "Đã quay về 1 DB đơn lẻ",
+  "Converting to HA…": "Đang chuyển sang HA…",
+  "HA conversion failed — automatically rolled back to single database": "Chuyển đổi sang HA thất bại — đã tự động quay về chế độ 1 cơ sở dữ liệu",
+  "Your primary database stayed online without interruption. Fix the issue below, then retry HA conversion.": "Cơ sở dữ liệu chính vẫn hoạt động liên tục không bị gián đoạn. Hãy xử lý lỗi bên dưới rồi thử chuyển đổi lại sang HA.",
+  "Rolled back at {time}": "Tự động quay về lúc {time}",
+  "Retry HA conversion": "Thử chuyển đổi HA lại",
 
 };

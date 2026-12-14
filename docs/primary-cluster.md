@@ -120,8 +120,20 @@ parallel HA mode:
    with a dedicated local Docker volume (`db-<container>-replica`) continuously
    streaming from the primary (`pg_basebackup` + WAL streaming for PostgreSQL,
    `--replicaof` for Redis, and binlog/GTID replication for MySQL/MariaDB).
-3. **Operator control & failover.** Disabling HA on a specific database sets
+3. **Automatic zero-downtime rollback on failure.** While a database is
+   converting (`ha_transition_state = converting`), the original primary
+   container continues serving live traffic untouched. Once a peer standby
+   reaches `streaming`, the transition is marked `active`. If primary
+   preparation fails, a standby errors, or conversion times out (after 180s),
+   Rudder records the exact failure reason (`ha_last_error`), automatically
+   rolls the database back to single-database standalone mode
+   (`ha_transition_state = rolled_back`, `ha_enabled = false`), cleans up
+   standby and bridge containers on peer nodes, and prevents retry loops until
+   you fix the issue and click **Retry HA conversion**.
+4. **Operator control & failover.** Disabling HA on a specific database sets
    `ha_opt_out = true` so the auto-enabler respects your choice. Administrators
-   can promote any online standby with **Promote to primary** (or opt into
-   automatic failover promotion when a primary node goes offline under
-   **Dual-primary cluster → Automatic parallel database HA**).
+   can promote any online streaming standby with **Promote to primary** (or opt
+   into automatic failover promotion when a primary node goes offline under
+   **Dual-primary cluster → Automatic parallel database HA**). Promotion refuses
+   standbys that are not yet `streaming` and stops the demoted primary container
+   (preserving its volume) to prevent split-brain.

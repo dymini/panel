@@ -6095,8 +6095,14 @@ export interface components {
             eligible: boolean;
             engine: string;
             ha_enabled: boolean;
+            ha_last_error?: string | null;
             ha_mode: string;
             ha_opt_out: boolean;
+            /** Format: date-time */
+            ha_rolled_back_at?: string | null;
+            /** Format: date-time */
+            ha_transition_started_at?: string | null;
+            ha_transition_state: string;
             nodes: components["schemas"]["DatabaseHaNodeStatus"][];
             /** Format: uuid */
             primary_server_id?: string | null;
@@ -6883,7 +6889,11 @@ export interface components {
         };
         HaDatabaseSummary: {
             engine: string;
+            ha_last_error?: string | null;
             ha_mode: string;
+            /** Format: date-time */
+            ha_rolled_back_at?: string | null;
+            ha_transition_state: string;
             nodes_ready: number;
             nodes_total: number;
             /** Format: uuid */
