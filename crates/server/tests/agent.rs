@@ -263,7 +263,7 @@ async fn dial(identity: &Identity, cert_pem: &str, key_pem: &str) -> Result<(), 
     }
 }
 
-async fn count(pool: &PgPool, sql: &str, server_id: &str) -> i64 {
+async fn count(pool: &PgPool, sql: &'static str, server_id: &str) -> i64 {
     sqlx::query_scalar(sql)
         .bind(server_id.parse::<Uuid>().unwrap())
         .fetch_one(pool)
@@ -271,7 +271,7 @@ async fn count(pool: &PgPool, sql: &str, server_id: &str) -> i64 {
         .unwrap()
 }
 
-async fn wait_for_count(pool: &PgPool, sql: &str, server_id: &str) -> i64 {
+async fn wait_for_count(pool: &PgPool, sql: &'static str, server_id: &str) -> i64 {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
         let n = count(pool, sql, server_id).await;

@@ -508,7 +508,7 @@ async fn panel_backup_restores_into_a_fresh_database(pool: PgPool) {
     let archive = dir.join("panel.tar.zst.enc");
     std::fs::write(&archive, &reply.raw).unwrap();
     let target = format!("dymini_panel_restore_{}", uuid::Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE DATABASE {target}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {target}")))
         .execute(&pool)
         .await
         .unwrap();
@@ -610,10 +610,12 @@ async fn panel_backup_restores_into_a_fresh_database(pool: PgPool) {
         MASTER_HEX
     );
 
-    sqlx::query(&format!("DROP DATABASE {target} WITH (FORCE)"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE {target} WITH (FORCE)"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -950,7 +952,7 @@ async fn docker_panel_jobs_upload_to_s3(pool: PgPool) {
     let archive = dir.join("from-s3.tar.zst.enc");
     std::fs::write(&archive, &download.raw).unwrap();
     let target = format!("dymini_panel_restore_{}", uuid::Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE DATABASE {target}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {target}")))
         .execute(&pool)
         .await
         .unwrap();
@@ -986,10 +988,12 @@ async fn docker_panel_jobs_upload_to_s3(pool: PgPool) {
     let export: Value = serde_json::from_slice(&json_bytes).unwrap();
     assert_eq!(export["projects"][0]["name"], "blog");
 
-    sqlx::query(&format!("DROP DATABASE {target} WITH (FORCE)"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE {target} WITH (FORCE)"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 

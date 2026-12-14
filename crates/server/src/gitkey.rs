@@ -13,7 +13,7 @@ pub struct DeployKeyMaterial {
 }
 
 pub fn generate_deploy_key() -> Result<DeployKeyMaterial, ApiError> {
-    let mut rng = rand_core06::OsRng;
+    let mut rng = ssh_key::rand_core::UnwrapErr(ssh_key::getrandom::SysRng);
     let key = PrivateKey::random(&mut rng, Algorithm::Ed25519).map_err(|_| {
         ApiError::new(
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,

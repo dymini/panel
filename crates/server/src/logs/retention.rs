@@ -126,9 +126,11 @@ pub async fn run_once(pool: &PgPool) -> Result<RetentionReport, sqlx::Error> {
         keep.saturating_add(1),
     ) {
         let quoted = format!("\"{}\"", name.replace('"', "\"\""));
-        sqlx::query(&format!("DROP TABLE IF EXISTS {quoted}"))
-            .execute(pool)
-            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP TABLE IF EXISTS {quoted}"
+        )))
+        .execute(pool)
+        .await?;
         report.dropped_partitions.push(name);
     }
     Ok(report)
