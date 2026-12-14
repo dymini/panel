@@ -1527,6 +1527,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cluster/service-db-tunnel/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Authenticated WebSocket tunnel to an HA database primary container for peer standbys */
+        get: operations["get_v1_cluster_service-db-tunnel__id_"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cluster/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update cluster-wide automatic parallel database HA and failover settings */
+        patch: operations["patch_v1_cluster_settings"];
+        trace?: never;
+    };
     "/api/v1/database-engines": {
         parameters: {
             query?: never;
@@ -3523,6 +3557,41 @@ export interface paths {
         head?: never;
         /** Update database ports and limits */
         patch: operations["patch_v1_services__id__database"];
+        trace?: never;
+    };
+    "/api/v1/services/{id}/database-ha": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect parallel HA replication topology and lag for a database service */
+        get: operations["get_v1_services__id__database-ha"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Enable or disable parallel HA replication across primary nodes for a database service */
+        patch: operations["patch_v1_services__id__database-ha"];
+        trace?: never;
+    };
+    "/api/v1/services/{id}/database-ha/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Promote a standby primary node to become the active primary for an HA database */
+        post: operations["post_v1_services__id__database-ha_promote"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/services/{id}/db/activity": {
@@ -5715,6 +5784,9 @@ export interface components {
             tunnel_token: string;
         };
         ClusterOverview: {
+            auto_database_ha: boolean;
+            auto_database_ha_failover: boolean;
+            ha_databases: components["schemas"]["HaDatabaseSummary"][];
             primaries: components["schemas"]["PrimaryNodeView"][];
             replicated_services: components["schemas"]["ReplicatedServiceSummary"][];
             /** Format: uuid */
@@ -5723,6 +5795,11 @@ export interface components {
             tunnel_id?: string | null;
             tunnel_name: string;
             tunnel_published: boolean;
+        };
+        ClusterSettingsView: {
+            auto_converted_count: number;
+            auto_database_ha: boolean;
+            auto_database_ha_failover: boolean;
         };
         CompleteGithubApp: {
             code: string;
@@ -5985,6 +6062,39 @@ export interface components {
             default_port: number;
             engine: string;
             versions: string[];
+        };
+        DatabaseHaNodeStatus: {
+            container_name?: string | null;
+            last_error?: string | null;
+            /** Format: date-time */
+            last_sync_at?: string | null;
+            /** Format: int64 */
+            replication_lag_bytes?: number | null;
+            /** Format: double */
+            replication_lag_seconds?: number | null;
+            role: string;
+            /** Format: uuid */
+            server_id: string;
+            server_name: string;
+            server_status: string;
+            state: string;
+            /** Format: date-time */
+            updated_at?: string | null;
+            wal_lsn?: string | null;
+        };
+        DatabaseHaView: {
+            eligible: boolean;
+            engine: string;
+            ha_enabled: boolean;
+            ha_mode: string;
+            ha_opt_out: boolean;
+            nodes: components["schemas"]["DatabaseHaNodeStatus"][];
+            /** Format: uuid */
+            primary_server_id?: string | null;
+            read_replica_host?: string | null;
+            reason?: string | null;
+            /** Format: uuid */
+            service_id: string;
         };
         DatabaseInventoryEntry: {
             /** Format: double */
@@ -6756,6 +6866,19 @@ export interface components {
              * @description Builds and stack actions the guard stopped since the panel started.
              */
             stopped_builds: number;
+        };
+        HaDatabaseSummary: {
+            engine: string;
+            ha_mode: string;
+            nodes_ready: number;
+            nodes_total: number;
+            /** Format: uuid */
+            primary_server_id?: string | null;
+            primary_server_name?: string | null;
+            /** Format: uuid */
+            service_id: string;
+            service_name: string;
+            status: string;
         };
         HealthResponse: {
             product: string;
@@ -7621,6 +7744,10 @@ export interface components {
             /** Format: uuid */
             id: string;
             name: string;
+        };
+        PromoteDatabaseHa: {
+            /** Format: uuid */
+            target_server_id: string;
         };
         /** @description How one control-plane container is protected. */
         ProtectionView: {
@@ -8880,6 +9007,10 @@ export interface components {
             /** @description The latest release's signature and checksums were verified. */
             verified: boolean;
         };
+        UpdateClusterSettings: {
+            auto_database_ha?: boolean | null;
+            auto_database_ha_failover?: boolean | null;
+        };
         UpdateDatabase: {
             clear_public_port?: boolean | null;
             /** Format: int64 */
@@ -8888,6 +9019,9 @@ export interface components {
             nano_cpus?: number | null;
             /** Format: int32 */
             public_port?: number | null;
+        };
+        UpdateDatabaseHa: {
+            ha_enabled: boolean;
         };
         UpdateDomain: {
             basic_auth_password?: string | null;
@@ -11575,6 +11709,48 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PrimaryJoinToken"];
+                };
+            };
+        };
+    };
+    "get_v1_cluster_service-db-tunnel__id_": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authenticated WebSocket tunnel to an HA database primary container for peer standbys */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    patch_v1_cluster_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["UpdateClusterSettings"];
+            };
+        };
+        responses: {
+            /** @description Update cluster-wide automatic parallel database HA and failover settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterSettingsView"];
                 };
             };
         };
@@ -14567,6 +14743,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ServiceView"];
+                };
+            };
+        };
+    };
+    "get_v1_services__id__database-ha": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Inspect parallel HA replication topology and lag for a database service */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseHaView"];
+                };
+            };
+        };
+    };
+    "patch_v1_services__id__database-ha": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["UpdateDatabaseHa"];
+            };
+        };
+        responses: {
+            /** @description Enable or disable parallel HA replication across primary nodes for a database service */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseHaView"];
+                };
+            };
+        };
+    };
+    "post_v1_services__id__database-ha_promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PromoteDatabaseHa"];
+            };
+        };
+        responses: {
+            /** @description Promote a standby primary node to become the active primary for an HA database */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseHaView"];
                 };
             };
         };

@@ -92,10 +92,36 @@ replication endpoints use the `catalog` scope.
 
 | Method | Path | Scope | Purpose |
 | --- | --- | --- | --- |
-| GET | `/api/v1/cluster/primaries` | `system:read` | List primary nodes, shared tunnel status, and replicated services |
+| GET | `/api/v1/cluster/primaries` | `system:read` | List primary nodes, shared tunnel status, replicated services, and HA databases |
 | POST | `/api/v1/cluster/primaries` | `system:write` | Add a primary node and generate its 1-command deploy script |
 | PATCH | `/api/v1/cluster/primaries/{id}` | `system:write` | Toggle tunnel sharing, change per-node replica count, or update `peer_url` |
+| PATCH | `/api/v1/cluster/settings` | `system:write` | Toggle automatic parallel database HA and automatic failover promotion |
 | POST | `/api/v1/cluster/primaries/{id}/join-token` | `system:write` | Issue a fresh one-time join token and 1-command deploy script |
 | DELETE | `/api/v1/cluster/primaries/{id}` | `system:write` | Remove a peer primary node and immediately revoke its cluster token |
 | GET | `/api/v1/services/{id}/replication` | `catalog:read` | Inspect active-active replication status across primary nodes |
 | PATCH | `/api/v1/services/{id}/replication` | `catalog:write` | Enable or disable active-active replication across all primary nodes |
+| GET | `/api/v1/services/{id}/database-ha` | `databases:read` | Inspect parallel database HA topology, role, and replication lag |
+| PATCH | `/api/v1/services/{id}/database-ha` | `databases:write` | Enable or disable parallel HA replication for a database service |
+| POST | `/api/v1/services/{id}/database-ha/promote` | `databases:write` | Promote an online standby primary node to become the active primary |
+
+## Automatic parallel database HA
+
+By default (`auto_database_ha = true`), as soon as a second primary node joins and
+reports online, the cluster leader automatically converts eligible standalone
+managed databases (**PostgreSQL**, **MySQL**, **MariaDB**, and **Redis**) into
+parallel HA mode:
+
+1. **Zero-config authenticated tunnel.** Each peer primary node starts a local
+   `dymini-panel-dbha-bridge-<id>` container tunnelling to the database's active
+   primary over `/mcp/api/v1/cluster/service-db-tunnel/{id}` using its cluster
+   bearer token, so replication works even when all inbound database ports are
+   closed behind Cloudflare Tunnel.
+2. **Parallel streaming standbys.** Peer primary nodes run `<container>-replica`
+   with a dedicated local Docker volume (`db-<container>-replica`) continuously
+   streaming from the primary (`pg_basebackup` + WAL streaming for PostgreSQL,
+   `--replicaof` for Redis, and binlog/GTID replication for MySQL/MariaDB).
+3. **Operator control & failover.** Disabling HA on a specific database sets
+   `ha_opt_out = true` so the auto-enabler respects your choice. Administrators
+   can promote any online standby with **Promote to primary** (or opt into
+   automatic failover promotion when a primary node goes offline under
+   **Dual-primary cluster → Automatic parallel database HA**).

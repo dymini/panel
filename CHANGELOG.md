@@ -8,6 +8,10 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Added
+
+- **Automatic parallel database HA when a new primary node joins.** When a second (or additional) primary node comes online in the cluster, eligible managed PostgreSQL, MySQL, MariaDB, and Redis databases are automatically converted to parallel high-availability mode with live streaming standby replicas running on peer primary nodes over the authenticated cluster tunnel (`/mcp/api/v1/cluster/service-db-tunnel/{id}`). Operators can view per-node replication state and lag, toggle cluster-wide auto-HA or opt-in automatic failover under **Servers → Dual-primary cluster**, override HA per database under **Database → General → Parallel database HA**, and promote a healthy standby to primary with one click. All controls are available on the HTTP API and MCP under the `system` and `databases` scopes.
+
 ## [0.29.1] - 2026-12-13
 
 ### Fixed

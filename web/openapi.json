@@ -2691,6 +2691,50 @@
         }
       }
     },
+    "/api/v1/cluster/service-db-tunnel/{id}": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Authenticated WebSocket tunnel to an HA database primary container for peer standbys",
+        "operationId": "get_v1_cluster_service-db-tunnel__id_",
+        "responses": {
+          "101": {
+            "description": "Authenticated WebSocket tunnel to an HA database primary container for peer standbys"
+          }
+        }
+      }
+    },
+    "/api/v1/cluster/settings": {
+      "patch": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Update cluster-wide automatic parallel database HA and failover settings",
+        "operationId": "patch_v1_cluster_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateClusterSettings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Update cluster-wide automatic parallel database HA and failover settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterSettingsView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/database-engines": {
       "get": {
         "tags": [
@@ -5969,6 +6013,85 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ServiceView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/database-ha": {
+      "get": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Inspect parallel HA replication topology and lag for a database service",
+        "operationId": "get_v1_services__id__database-ha",
+        "responses": {
+          "200": {
+            "description": "Inspect parallel HA replication topology and lag for a database service",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseHaView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Enable or disable parallel HA replication across primary nodes for a database service",
+        "operationId": "patch_v1_services__id__database-ha",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDatabaseHa"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Enable or disable parallel HA replication across primary nodes for a database service",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseHaView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/database-ha/promote": {
+      "post": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Promote a standby primary node to become the active primary for an HA database",
+        "operationId": "post_v1_services__id__database-ha_promote",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteDatabaseHa"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Promote a standby primary node to become the active primary for an HA database",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseHaView"
                 }
               }
             }
@@ -10960,10 +11083,25 @@
         "required": [
           "tunnel_name",
           "tunnel_published",
+          "auto_database_ha",
+          "auto_database_ha_failover",
           "primaries",
-          "replicated_services"
+          "replicated_services",
+          "ha_databases"
         ],
         "properties": {
+          "auto_database_ha": {
+            "type": "boolean"
+          },
+          "auto_database_ha_failover": {
+            "type": "boolean"
+          },
+          "ha_databases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HaDatabaseSummary"
+            }
+          },
           "primaries": {
             "type": "array",
             "items": {
@@ -11000,6 +11138,26 @@
             "type": "string"
           },
           "tunnel_published": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ClusterSettingsView": {
+        "type": "object",
+        "required": [
+          "auto_database_ha",
+          "auto_database_ha_failover",
+          "auto_converted_count"
+        ],
+        "properties": {
+          "auto_converted_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "auto_database_ha": {
+            "type": "boolean"
+          },
+          "auto_database_ha_failover": {
             "type": "boolean"
           }
         }
@@ -11958,6 +12116,138 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "DatabaseHaNodeStatus": {
+        "type": "object",
+        "required": [
+          "server_id",
+          "server_name",
+          "server_status",
+          "role",
+          "state"
+        ],
+        "properties": {
+          "container_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_sync_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "replication_lag_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "replication_lag_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "role": {
+            "type": "string"
+          },
+          "server_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "server_name": {
+            "type": "string"
+          },
+          "server_status": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "wal_lsn": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DatabaseHaView": {
+        "type": "object",
+        "required": [
+          "service_id",
+          "engine",
+          "ha_enabled",
+          "ha_opt_out",
+          "ha_mode",
+          "eligible",
+          "nodes"
+        ],
+        "properties": {
+          "eligible": {
+            "type": "boolean"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "ha_enabled": {
+            "type": "boolean"
+          },
+          "ha_mode": {
+            "type": "string"
+          },
+          "ha_opt_out": {
+            "type": "boolean"
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DatabaseHaNodeStatus"
+            }
+          },
+          "primary_server_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "read_replica_host": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },
@@ -14423,6 +14713,57 @@
             "format": "int64",
             "description": "Builds and stack actions the guard stopped since the panel started.",
             "minimum": 0
+          }
+        }
+      },
+      "HaDatabaseSummary": {
+        "type": "object",
+        "required": [
+          "service_id",
+          "service_name",
+          "engine",
+          "status",
+          "ha_mode",
+          "nodes_ready",
+          "nodes_total"
+        ],
+        "properties": {
+          "engine": {
+            "type": "string"
+          },
+          "ha_mode": {
+            "type": "string"
+          },
+          "nodes_ready": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "nodes_total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "primary_server_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "primary_server_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "service_name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
           }
         }
       },
@@ -17408,6 +17749,18 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "PromoteDatabaseHa": {
+        "type": "object",
+        "required": [
+          "target_server_id"
+        ],
+        "properties": {
+          "target_server_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },
@@ -21754,6 +22107,23 @@
           }
         }
       },
+      "UpdateClusterSettings": {
+        "type": "object",
+        "properties": {
+          "auto_database_ha": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "auto_database_ha_failover": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
       "UpdateDatabase": {
         "type": "object",
         "properties": {
@@ -21784,6 +22154,17 @@
             ],
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "UpdateDatabaseHa": {
+        "type": "object",
+        "required": [
+          "ha_enabled"
+        ],
+        "properties": {
+          "ha_enabled": {
+            "type": "boolean"
           }
         }
       },
