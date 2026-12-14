@@ -285,6 +285,15 @@ async fn extract(
             "The database container changed. Review a new preview.",
         ));
     }
+    if body.enable_ha == Some(true) && !plan.preview.ha_eligible {
+        return Err(bad(
+            "ha_ineligible",
+            plan.preview
+                .ha_reason
+                .clone()
+                .unwrap_or_else(|| "This database cannot be enabled for parallel HA.".into()),
+        ));
+    }
     let id = connection.id;
     let volume = match &plan.storage {
         ArchiveSource::Volume { name } => Some(name.as_str()),

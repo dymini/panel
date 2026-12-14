@@ -786,6 +786,30 @@ async fn auto_converts_databases_to_parallel_ha_when_new_primary_node_joins(pool
         .unwrap();
     assert_eq!(converted_again, 0);
 
+    // Promoting a standby that is still `pending` (not yet streaming) MUST be rejected to prevent data loss.
+    let (status, not_ready) = authed_json(
+        &app,
+        "POST",
+        &format!("/api/v1/services/{redis_id}/database-ha/promote"),
+        &cookie,
+        &csrf,
+        Some(json!({ "target_server_id": peer_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(not_ready["error"]["code"], "standby_not_ready");
+
+    // Once the standby reports `streaming`, promotion succeeds cleanly.
+    sqlx::query(
+        "UPDATE database_ha_nodes SET state = 'streaming', last_sync_at = now() \
+         WHERE service_id = $1 AND server_id = $2",
+    )
+    .bind(redis_id)
+    .bind(peer_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
     // Promote standby on Redis to Primary 2.
     let (status, promoted) = authed_json(
         &app,

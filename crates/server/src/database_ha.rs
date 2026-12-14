@@ -17,8 +17,8 @@ use std::time::Duration;
 use dymini_panel_core::{
     ha_bridge_container_name, ha_replica_container_name, ha_replica_volume_name,
     mysql_replica_server_id, parse_mysql_replica_status, parse_postgres_standby_status,
-    parse_redis_replication_info, ContainerSpec, DatabaseHaLag, Engine, NodeDriver, VolumeMount,
-    HA_REPLICATION_USER, PROXY_NETWORK,
+    parse_redis_replication_info, ContainerSpec, DatabaseHaLag, Engine, ExecOutput, ExecSpec,
+    NodeDriver, VolumeMount, HA_REPLICATION_USER, PROXY_NETWORK,
 };
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -31,6 +31,29 @@ use crate::state::AppState;
 
 const BRIDGE_TOKEN_HOST_PATH: &str = "/etc/dymini-panel/bridge.token";
 const BRIDGE_TOKEN_CONTAINER_PATH: &str = "/etc/dymini-panel/bridge.token";
+
+/// Execute a command inside a local container with environment variables (keeping secrets out of argv).
+async fn exec_with_env(
+    state: &AppState,
+    container: &str,
+    command: Vec<String>,
+    env: Vec<(String, String)>,
+    timeout: Duration,
+) -> Result<ExecOutput, String> {
+    let spec = ExecSpec {
+        command,
+        env,
+        user: None,
+    };
+    let empty_stdin = Box::pin(futures_util::stream::empty());
+    tokio::time::timeout(
+        timeout,
+        state.local_driver.exec_write(container, spec, empty_stdin),
+    )
+    .await
+    .map_err(|_| "command timed out".to_owned())?
+    .map_err(|e| e.to_string())
+}
 
 /// Return `None` when a service is eligible for parallel database HA, or a user-facing reason otherwise.
 pub fn eligibility_reason(kind: &str, server_kind: &str, spec: &Value) -> Option<String> {
@@ -256,11 +279,22 @@ pub async fn disable_ha(
     .await
     .map_err(ApiError::database)?;
 
-    sqlx::query("DELETE FROM database_ha_nodes WHERE service_id = $1")
+    // Keep standby rows in `stopped` state until each peer primary node's reconciler
+    // removes its local standby & bridge containers and deletes the row.
+    sqlx::query("DELETE FROM database_ha_nodes WHERE service_id = $1 AND role = 'primary'")
         .bind(service_id)
         .execute(&state.pool)
         .await
         .map_err(ApiError::database)?;
+    sqlx::query(
+        "UPDATE database_ha_nodes \
+         SET state = 'stopped', updated_at = now() \
+         WHERE service_id = $1 AND role = 'standby'",
+    )
+    .bind(service_id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
 
     let _ = crate::publish::bump_cluster_route_version(&state.pool).await;
     audit::record(
@@ -337,6 +371,33 @@ pub async fn promote_standby(
             "target_offline",
             "cannot promote an offline primary node",
         ));
+    }
+
+    // Refuse to promote a standby that is not actively streaming replicated data.
+    let standby_state: Option<(String, String)> = sqlx::query_as(
+        "SELECT role, state FROM database_ha_nodes WHERE service_id = $1 AND server_id = $2",
+    )
+    .bind(service_id)
+    .bind(target_server_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    match standby_state {
+        Some((role, st)) if role == "standby" && st == "streaming" => {}
+        Some((_, st)) => {
+            return Err(conflict(
+                "standby_not_ready",
+                format!(
+                    "cannot promote standby while its replication state is '{st}'; wait until it is 'streaming'"
+                ),
+            ));
+        }
+        None => {
+            return Err(conflict(
+                "standby_not_ready",
+                "target node has no synced standby replica yet; wait until replication is 'streaming'",
+            ));
+        }
     }
 
     let mut tx = state.pool.begin().await.map_err(ApiError::database)?;
@@ -686,7 +747,21 @@ async fn reconcile_primary_node(
     let repl_secret = ensure_replication_secret(state, info.service_id)
         .await
         .map_err(|e| anyhow::anyhow!(e.public_message()))?;
-    prepare_primary_for_replication(state, info, &active_container, &repl_secret).await;
+    if let Err(reason) =
+        prepare_primary_for_replication(state, info, &active_container, &repl_secret).await
+    {
+        record_ha_node_error(
+            &state.pool,
+            info.service_id,
+            self_id,
+            "primary",
+            &active_container,
+            None,
+            &reason,
+        )
+        .await;
+        return Ok(());
+    }
 
     let wal_lsn = probe_primary_position(state, info, &active_container).await;
     sqlx::query(
@@ -721,14 +796,59 @@ async fn prepare_primary_for_replication(
     info: &DatabaseInfo,
     container: &str,
     repl_secret: &str,
-) {
+) -> Result<(), String> {
     match info.engine {
         Engine::Postgres => {
-            let data_dir = info
-                .data_directory
-                .as_deref()
-                .filter(|d| !d.is_empty())
-                .unwrap_or("/var/lib/postgresql/data");
+            let pg_env = vec![("PGPASSWORD".into(), info.password.clone())];
+            // 1. Verify wal_level != minimal and max_wal_senders >= 1 before touching anything.
+            let check = exec_with_env(
+                state,
+                container,
+                vec![
+                    "psql".into(),
+                    "-h".into(),
+                    "127.0.0.1".into(),
+                    "-p".into(),
+                    info.port.to_string(),
+                    "-U".into(),
+                    info.username.clone(),
+                    "-d".into(),
+                    info.database.clone(),
+                    "-t".into(),
+                    "-A".into(),
+                    "-F".into(),
+                    "|".into(),
+                    "-c".into(),
+                    "SELECT current_setting('wal_level'), current_setting('max_wal_senders')::int"
+                        .into(),
+                ],
+                pg_env.clone(),
+                Duration::from_secs(10),
+            )
+            .await?;
+            if check.exit_code != 0 {
+                return Err(format!(
+                    "PostgreSQL primary login check failed: {}",
+                    check.output.trim()
+                ));
+            }
+            if let Some(line) = check.output.lines().map(str::trim).find(|l| !l.is_empty()) {
+                let parts: Vec<&str> = line.split('|').collect();
+                if parts.len() >= 2 {
+                    if parts[0] == "minimal" {
+                        return Err(
+                            "PostgreSQL wal_level is 'minimal'; set wal_level=replica to enable HA replication".into(),
+                        );
+                    }
+                    if parts[1].parse::<i32>().unwrap_or(0) < 1 {
+                        return Err(
+                            "PostgreSQL max_wal_senders is 0; set max_wal_senders >= 2 to enable HA replication".into(),
+                        );
+                    }
+                }
+            }
+
+            // 2. Ensure dedicated replication role exists.
             let escaped = repl_secret.replace('\'', "''");
             let sql = format!(
                 "DO $$ BEGIN \
@@ -739,93 +859,162 @@ async fn prepare_primary_for_replication(
                  END IF; \
                  END $$;"
             );
-            let _ = tokio::time::timeout(
+            let role_out = exec_with_env(
+                state,
+                container,
+                vec![
+                    "psql".into(),
+                    "-h".into(),
+                    "127.0.0.1".into(),
+                    "-p".into(),
+                    info.port.to_string(),
+                    "-U".into(),
+                    info.username.clone(),
+                    "-d".into(),
+                    info.database.clone(),
+                    "-c".into(),
+                    sql,
+                ],
+                pg_env.clone(),
                 Duration::from_secs(10),
-                state.local_driver.exec(
-                    container,
-                    vec![
-                        "psql".into(),
-                        "-h".into(),
-                        "127.0.0.1".into(),
-                        "-p".into(),
-                        info.port.to_string(),
-                        "-U".into(),
-                        info.username.clone(),
-                        "-d".into(),
-                        info.database.clone(),
-                        "-c".into(),
-                        sql,
-                    ],
-                ),
             )
-            .await;
+            .await?;
+            if role_out.exit_code != 0 {
+                return Err(format!(
+                    "Could not create replication role '{HA_REPLICATION_USER}' (login may require SUPERUSER or CREATEROLE): {}",
+                    role_out.output.trim()
+                ));
+            }
+
+            // 3. Prepend replication rule to pg_hba.conf so earlier catch-all rules cannot shadow it,
+            // preserving ownership/permissions, then reload config.
+            let data_dir = info
+                .data_directory
+                .as_deref()
+                .filter(|d| !d.is_empty())
+                .unwrap_or("/var/lib/postgresql/data");
             let hba_script = format!(
-                "grep -q 'host replication {HA_REPLICATION_USER}' '{data_dir}/pg_hba.conf' || \
-                 printf '\\nhost replication {HA_REPLICATION_USER} all scram-sha-256\\n' >> '{data_dir}/pg_hba.conf'"
+                "set -e; HBA='{data_dir}/pg_hba.conf'; \
+                 if ! grep -q '^host replication {HA_REPLICATION_USER} ' \"$HBA\"; then \
+                   TMP=\"$HBA.rudder.tmp\"; \
+                   {{ printf 'host replication {HA_REPLICATION_USER} all scram-sha-256\\n'; cat \"$HBA\"; }} > \"$TMP\"; \
+                   cat \"$TMP\" > \"$HBA\"; \
+                   rm -f \"$TMP\"; \
+                 fi"
             );
-            let _ = tokio::time::timeout(
+            let hba_out = exec_with_env(
+                state,
+                container,
+                vec!["sh".into(), "-c".into(), hba_script],
+                Vec::new(),
                 Duration::from_secs(5),
-                state
-                    .local_driver
-                    .exec(container, vec!["sh".into(), "-c".into(), hba_script]),
             )
-            .await;
-            let _ = tokio::time::timeout(
+            .await?;
+            if hba_out.exit_code != 0 {
+                return Err(format!(
+                    "Could not update pg_hba.conf in '{data_dir}': {}",
+                    hba_out.output.trim()
+                ));
+            }
+
+            let reload = exec_with_env(
+                state,
+                container,
+                vec![
+                    "psql".into(),
+                    "-h".into(),
+                    "127.0.0.1".into(),
+                    "-p".into(),
+                    info.port.to_string(),
+                    "-U".into(),
+                    info.username.clone(),
+                    "-d".into(),
+                    info.database.clone(),
+                    "-t".into(),
+                    "-A".into(),
+                    "-c".into(),
+                    "SELECT pg_reload_conf();".into(),
+                ],
+                pg_env,
                 Duration::from_secs(5),
-                state.local_driver.exec(
-                    container,
-                    vec![
-                        "psql".into(),
-                        "-h".into(),
-                        "127.0.0.1".into(),
-                        "-p".into(),
-                        info.port.to_string(),
-                        "-U".into(),
-                        info.username.clone(),
-                        "-d".into(),
-                        info.database.clone(),
-                        "-c".into(),
-                        "SELECT pg_reload_conf();".into(),
-                    ],
-                ),
             )
-            .await;
+            .await?;
+            if reload.exit_code != 0 {
+                return Err(format!("pg_reload_conf() failed: {}", reload.output.trim()));
+            }
+            Ok(())
         }
         Engine::Mysql | Engine::Mariadb => {
             let root_pw = info
                 .root_password
                 .as_deref()
                 .unwrap_or(info.password.as_str());
+            let env = vec![("MYSQL_PWD".into(), root_pw.to_owned())];
+            let bin = if info.engine == Engine::Mariadb {
+                "mariadb"
+            } else {
+                "mysql"
+            };
+            let binlog_check = exec_with_env(
+                state,
+                container,
+                vec![
+                    bin.into(),
+                    "--protocol=TCP".into(),
+                    "--host=127.0.0.1".into(),
+                    format!("--port={}", info.port),
+                    "-uroot".into(),
+                    "-N".into(),
+                    "-B".into(),
+                    "-e".into(),
+                    "SELECT @@log_bin;".into(),
+                ],
+                env.clone(),
+                Duration::from_secs(10),
+            )
+            .await?;
+            if binlog_check.exit_code != 0 {
+                return Err(format!(
+                    "MySQL/MariaDB primary check failed: {}",
+                    binlog_check.output.trim()
+                ));
+            }
+            if binlog_check.output.trim() == "0" {
+                return Err(
+                    "Binary logging (log_bin) is disabled on this primary; enable --log-bin to use HA replication".into(),
+                );
+            }
             let escaped = repl_secret.replace('\'', "''");
             let sql = format!(
                 "CREATE USER IF NOT EXISTS '{HA_REPLICATION_USER}'@'%' IDENTIFIED BY '{escaped}'; \
                  GRANT REPLICATION SLAVE ON *.* TO '{HA_REPLICATION_USER}'@'%'; \
                  FLUSH PRIVILEGES;"
             );
-            let bin = if info.engine == Engine::Mariadb {
-                "mariadb"
-            } else {
-                "mysql"
-            };
-            let _ = tokio::time::timeout(
+            let grant = exec_with_env(
+                state,
+                container,
+                vec![
+                    bin.into(),
+                    "--protocol=TCP".into(),
+                    "--host=127.0.0.1".into(),
+                    format!("--port={}", info.port),
+                    "-uroot".into(),
+                    "-e".into(),
+                    sql,
+                ],
+                env,
                 Duration::from_secs(10),
-                state.local_driver.exec(
-                    container,
-                    vec![
-                        bin.into(),
-                        "--protocol=TCP".into(),
-                        "--host=127.0.0.1".into(),
-                        format!("--port={}", info.port),
-                        "-uroot".into(),
-                        format!("-p{root_pw}"),
-                        "-e".into(),
-                        sql,
-                    ],
-                ),
             )
-            .await;
+            .await?;
+            if grant.exit_code != 0 {
+                return Err(format!(
+                    "Could not create MySQL/MariaDB replication user: {}",
+                    grant.output.trim()
+                ));
+            }
+            Ok(())
         }
-        Engine::Redis | Engine::Mongo => {}
+        Engine::Redis | Engine::Mongo => Ok(()),
     }
 }
 
@@ -836,46 +1025,52 @@ async fn probe_primary_position(
 ) -> Option<String> {
     match info.engine {
         Engine::Postgres => {
-            let out = tokio::time::timeout(
+            let out = exec_with_env(
+                state,
+                container,
+                vec![
+                    "psql".into(),
+                    "-h".into(),
+                    "127.0.0.1".into(),
+                    "-p".into(),
+                    info.port.to_string(),
+                    "-t".into(),
+                    "-A".into(),
+                    "-U".into(),
+                    info.username.clone(),
+                    "-d".into(),
+                    info.database.clone(),
+                    "-c".into(),
+                    "SELECT pg_current_wal_lsn()::text".into(),
+                ],
+                vec![("PGPASSWORD".into(), info.password.clone())],
                 Duration::from_secs(5),
-                state.local_driver.exec(
-                    container,
-                    vec![
-                        "psql".into(),
-                        "-t".into(),
-                        "-A".into(),
-                        "-U".into(),
-                        info.username.clone(),
-                        "-d".into(),
-                        info.database.clone(),
-                        "-c".into(),
-                        "SELECT pg_current_wal_lsn()::text".into(),
-                    ],
-                ),
             )
             .await
-            .ok()?
             .ok()?;
             let trimmed = out.output.trim();
             (!trimmed.is_empty() && out.exit_code == 0).then(|| trimmed.to_owned())
         }
         Engine::Redis => {
-            let out = tokio::time::timeout(
+            let env = if info.password.is_empty() {
+                Vec::new()
+            } else {
+                vec![("REDISCLI_AUTH".into(), info.password.clone())]
+            };
+            let out = exec_with_env(
+                state,
+                container,
+                vec![
+                    "redis-cli".into(),
+                    "-p".into(),
+                    info.port.to_string(),
+                    "INFO".into(),
+                    "replication".into(),
+                ],
+                env,
                 Duration::from_secs(5),
-                state.local_driver.exec(
-                    container,
-                    vec![
-                        "redis-cli".into(),
-                        "-a".into(),
-                        info.password.clone(),
-                        "--no-auth-warning".into(),
-                        "INFO".into(),
-                        "replication".into(),
-                    ],
-                ),
             )
             .await
-            .ok()?
             .ok()?;
             parse_redis_replication_info(&out.output).wal_lsn
         }
@@ -895,6 +1090,22 @@ async fn reconcile_standby_node(
     } else {
         ha_replica_volume_name(&info.volume)
     };
+
+    // 0. Split-brain protection: if this node used to host the primary container before a
+    // promotion moved leadership elsewhere, stop the stale primary container (keeping its volume intact).
+    if state
+        .local_driver
+        .container_running(&info.container)
+        .await
+        .unwrap_or(false)
+    {
+        tracing::warn!(
+            service_id = %info.service_id,
+            container = %info.container,
+            "stopping demoted primary container on standby node to prevent split-brain"
+        );
+        let _ = state.local_driver.stop_container(&info.container, 15).await;
+    }
 
     // 1. Ensure the authenticated WSS TCP bridge container is running on this peer primary node.
     ensure_service_db_bridge(state, info, &bridge_name).await?;
@@ -918,7 +1129,15 @@ async fn reconcile_standby_node(
     }
 
     // 3. Probe replication status & lag.
-    let lag = probe_standby_lag(state, info, &replica_name).await;
+    let mut lag = probe_standby_lag(state, info, &replica_name).await;
+    // For MySQL/MariaDB, retry linking once the newly booted standby accepts connections.
+    if !lag.streaming && matches!(info.engine, Engine::Mysql | Engine::Mariadb) {
+        if let Ok(repl_secret) = ensure_replication_secret(state, info.service_id).await {
+            configure_mysql_standby_link(state, info, &replica_name, &bridge_name, &repl_secret)
+                .await;
+            lag = probe_standby_lag(state, info, &replica_name).await;
+        }
+    }
     let node_state = if lag.streaming {
         "streaming"
     } else {
@@ -1059,35 +1278,41 @@ async fn start_standby_container(
         .map_err(|e| anyhow::anyhow!(e.public_message()))?;
 
     let (env, command, volume_target) = match info.engine {
-        Engine::Redis => (
-            Vec::new(),
-            vec![
-                "redis-server".into(),
-                "--requirepass".into(),
-                info.password.clone(),
-                "--masterauth".into(),
-                info.password.clone(),
+        Engine::Redis => {
+            let mut cmd = vec!["redis-server".into()];
+            if !info.password.is_empty() {
+                cmd.extend([
+                    "--requirepass".into(),
+                    info.password.clone(),
+                    "--masterauth".into(),
+                    info.password.clone(),
+                ]);
+            }
+            cmd.extend([
                 "--replicaof".into(),
                 bridge_host.to_owned(),
                 info.port.to_string(),
                 "--appendonly".into(),
                 "yes".into(),
-            ],
-            "/data".to_owned(),
-        ),
+            ]);
+            (Vec::new(), cmd, "/data".to_owned())
+        }
         Engine::Postgres => {
             let app_name = format!("standby_{}", &self_id.simple().to_string()[..8]);
+            // Only clone with `pg_basebackup -R` when the standby volume is empty.
+            // `pg_basebackup -R` writes `standby.signal` and `primary_conninfo` into `postgresql.auto.conf`,
+            // so if this standby is later promoted with `pg_promote()`, a container restart will NOT
+            // force it back into standby mode!
             let bootstrap_script = format!(
                 "set -e; \
                  if [ ! -s /var/lib/postgresql/data/PG_VERSION ]; then \
                    rm -rf /var/lib/postgresql/data/*; \
                    PGPASSWORD=\"$REPL_PASSWORD\" pg_basebackup -h {bridge_host} -p {port} -U {HA_REPLICATION_USER} -D /var/lib/postgresql/data -Fp -Xs -P -R; \
+                   printf \"\\nprimary_conninfo = 'host={bridge_host} port={port} user={HA_REPLICATION_USER} password=%s application_name={app_name}'\\n\" \"$REPL_PASSWORD\" >> /var/lib/postgresql/data/postgresql.auto.conf; \
                    chown -R postgres:postgres /var/lib/postgresql/data; \
                    chmod 0700 /var/lib/postgresql/data; \
                  fi; \
-                 touch /var/lib/postgresql/data/standby.signal; \
-                 chown postgres:postgres /var/lib/postgresql/data/standby.signal; \
-                 exec docker-entrypoint.sh postgres -c hot_standby=on -c primary_conninfo=\"host={bridge_host} port={port} user={HA_REPLICATION_USER} password=$REPL_PASSWORD application_name={app_name}\"",
+                 exec docker-entrypoint.sh postgres -c hot_standby=on",
                 port = info.port,
             );
             (
@@ -1202,18 +1427,12 @@ async fn configure_mysql_standby_link(
             ),
         )
     };
-    let _ = tokio::time::timeout(
+    let _ = exec_with_env(
+        state,
+        replica_name,
+        vec![bin.into(), "-uroot".into(), "-e".into(), sql],
+        vec![("MYSQL_PWD".into(), root_pw.to_owned())],
         Duration::from_secs(10),
-        state.local_driver.exec(
-            replica_name,
-            vec![
-                bin.into(),
-                "-uroot".into(),
-                format!("-p{root_pw}"),
-                "-e".into(),
-                sql,
-            ],
-        ),
     )
     .await;
 }
@@ -1229,24 +1448,28 @@ async fn probe_standby_lag(
                 COALESCE(pg_last_wal_replay_lsn()::text, ''), \
                 COALESCE(pg_wal_lsn_diff(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn())::bigint, 0), \
                 COALESCE(EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp())), 0)";
-            let Ok(Ok(out)) = tokio::time::timeout(
+            let Ok(out) = exec_with_env(
+                state,
+                replica_name,
+                vec![
+                    "psql".into(),
+                    "-h".into(),
+                    "127.0.0.1".into(),
+                    "-p".into(),
+                    "5432".into(),
+                    "-t".into(),
+                    "-A".into(),
+                    "-F".into(),
+                    "|".into(),
+                    "-U".into(),
+                    info.username.clone(),
+                    "-d".into(),
+                    info.database.clone(),
+                    "-c".into(),
+                    query.into(),
+                ],
+                vec![("PGPASSWORD".into(), info.password.clone())],
                 Duration::from_secs(5),
-                state.local_driver.exec(
-                    replica_name,
-                    vec![
-                        "psql".into(),
-                        "-t".into(),
-                        "-A".into(),
-                        "-F".into(),
-                        "|".into(),
-                        "-U".into(),
-                        info.username.clone(),
-                        "-d".into(),
-                        info.database.clone(),
-                        "-c".into(),
-                        query.into(),
-                    ],
-                ),
             )
             .await
             else {
@@ -1258,19 +1481,17 @@ async fn probe_standby_lag(
             parse_postgres_standby_status(&out.output)
         }
         Engine::Redis => {
-            let Ok(Ok(out)) = tokio::time::timeout(
+            let env = if info.password.is_empty() {
+                Vec::new()
+            } else {
+                vec![("REDISCLI_AUTH".into(), info.password.clone())]
+            };
+            let Ok(out) = exec_with_env(
+                state,
+                replica_name,
+                vec!["redis-cli".into(), "INFO".into(), "replication".into()],
+                env,
                 Duration::from_secs(5),
-                state.local_driver.exec(
-                    replica_name,
-                    vec![
-                        "redis-cli".into(),
-                        "-a".into(),
-                        info.password.clone(),
-                        "--no-auth-warning".into(),
-                        "INFO".into(),
-                        "replication".into(),
-                    ],
-                ),
             )
             .await
             else {
@@ -1291,18 +1512,12 @@ async fn probe_standby_lag(
             } else {
                 ("mysql", "SHOW REPLICA STATUS\\G")
             };
-            let Ok(Ok(out)) = tokio::time::timeout(
+            let Ok(out) = exec_with_env(
+                state,
+                replica_name,
+                vec![bin.into(), "-uroot".into(), "-e".into(), sql.into()],
+                vec![("MYSQL_PWD".into(), root_pw.to_owned())],
                 Duration::from_secs(5),
-                state.local_driver.exec(
-                    replica_name,
-                    vec![
-                        bin.into(),
-                        "-uroot".into(),
-                        format!("-p{root_pw}"),
-                        "-e".into(),
-                        sql.into(),
-                    ],
-                ),
             )
             .await
             else {
@@ -1326,78 +1541,125 @@ async fn promote_local_standby(
     let replica_name = ha_replica_container_name(&info.container);
     let bridge_name = ha_bridge_container_name(&info.service_id.to_string());
 
-    if state
+    if !state
         .local_driver
         .container_running(&replica_name)
         .await
         .unwrap_or(false)
     {
-        match info.engine {
-            Engine::Postgres => {
-                let _ = state
-                    .local_driver
-                    .exec(
-                        &replica_name,
-                        vec![
-                            "psql".into(),
-                            "-U".into(),
-                            info.username.clone(),
-                            "-d".into(),
-                            info.database.clone(),
-                            "-c".into(),
-                            "SELECT pg_promote();".into(),
-                        ],
-                    )
-                    .await;
-            }
-            Engine::Redis => {
-                let _ = state
-                    .local_driver
-                    .exec(
-                        &replica_name,
-                        vec![
-                            "redis-cli".into(),
-                            "-a".into(),
-                            info.password.clone(),
-                            "--no-auth-warning".into(),
-                            "REPLICAOF".into(),
-                            "NO".into(),
-                            "ONE".into(),
-                        ],
-                    )
-                    .await;
-            }
-            Engine::Mysql | Engine::Mariadb => {
-                let root_pw = info
-                    .root_password
-                    .as_deref()
-                    .unwrap_or(info.password.as_str());
-                let (bin, sql) = if info.engine == Engine::Mariadb {
-                    (
-                        "mariadb",
-                        "STOP SLAVE; RESET SLAVE ALL; SET GLOBAL read_only = OFF;",
-                    )
-                } else {
-                    (
-                        "mysql",
-                        "STOP REPLICA; RESET REPLICA ALL; SET GLOBAL read_only = OFF;",
-                    )
-                };
-                let _ = state
-                    .local_driver
-                    .exec(
-                        &replica_name,
-                        vec![
-                            bin.into(),
-                            "-uroot".into(),
-                            format!("-p{root_pw}"),
-                            "-e".into(),
-                            sql.into(),
-                        ],
-                    )
-                    .await;
-            }
-            Engine::Mongo => {}
+        record_ha_node_error(
+            &state.pool,
+            info.service_id,
+            self_id,
+            "primary",
+            &replica_name,
+            Some(&bridge_name),
+            "standby container is not running on target node; cannot promote",
+        )
+        .await;
+        anyhow::bail!("standby container {replica_name} is not running");
+    }
+
+    let promo_result = match info.engine {
+        Engine::Postgres => {
+            exec_with_env(
+                state,
+                &replica_name,
+                vec![
+                    "psql".into(),
+                    "-h".into(),
+                    "127.0.0.1".into(),
+                    "-p".into(),
+                    "5432".into(),
+                    "-U".into(),
+                    info.username.clone(),
+                    "-d".into(),
+                    info.database.clone(),
+                    "-c".into(),
+                    "SELECT pg_promote();".into(),
+                ],
+                vec![("PGPASSWORD".into(), info.password.clone())],
+                Duration::from_secs(15),
+            )
+            .await
+        }
+        Engine::Redis => {
+            let env = if info.password.is_empty() {
+                Vec::new()
+            } else {
+                vec![("REDISCLI_AUTH".into(), info.password.clone())]
+            };
+            exec_with_env(
+                state,
+                &replica_name,
+                vec![
+                    "redis-cli".into(),
+                    "REPLICAOF".into(),
+                    "NO".into(),
+                    "ONE".into(),
+                ],
+                env,
+                Duration::from_secs(10),
+            )
+            .await
+        }
+        Engine::Mysql | Engine::Mariadb => {
+            let root_pw = info
+                .root_password
+                .as_deref()
+                .unwrap_or(info.password.as_str());
+            let (bin, sql) = if info.engine == Engine::Mariadb {
+                (
+                    "mariadb",
+                    "STOP SLAVE; RESET SLAVE ALL; SET GLOBAL read_only = OFF;",
+                )
+            } else {
+                (
+                    "mysql",
+                    "STOP REPLICA; RESET REPLICA ALL; SET GLOBAL read_only = OFF;",
+                )
+            };
+            exec_with_env(
+                state,
+                &replica_name,
+                vec![bin.into(), "-uroot".into(), "-e".into(), sql.into()],
+                vec![("MYSQL_PWD".into(), root_pw.to_owned())],
+                Duration::from_secs(15),
+            )
+            .await
+        }
+        Engine::Mongo => Err("MongoDB promotion is not supported".into()),
+    };
+
+    match promo_result {
+        Ok(out) if out.exit_code == 0 => {}
+        Ok(out) => {
+            let msg = format!("standby promotion failed: {}", out.output.trim());
+            record_ha_node_error(
+                &state.pool,
+                info.service_id,
+                self_id,
+                "primary",
+                &replica_name,
+                Some(&bridge_name),
+                &msg,
+            )
+            .await;
+            anyhow::bail!("{msg}");
+        }
+        Err(err) => {
+            let msg = format!("standby promotion failed: {err}");
+            record_ha_node_error(
+                &state.pool,
+                info.service_id,
+                self_id,
+                "primary",
+                &replica_name,
+                Some(&bridge_name),
+                &msg,
+            )
+            .await;
+            anyhow::bail!("{msg}");
         }
     }
 

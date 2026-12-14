@@ -1701,19 +1701,21 @@ async fn build_database_ha_view(
                     "standby".into()
                 }
             });
-            let state = r.state.unwrap_or_else(|| {
-                if !meta.ha_enabled {
+            let state = if !meta.ha_enabled {
+                if is_primary {
+                    "primary".into()
+                } else {
+                    "inactive".into()
+                }
+            } else {
+                r.state.unwrap_or_else(|| {
                     if is_primary {
                         "primary".into()
                     } else {
-                        "inactive".into()
+                        "pending".into()
                     }
-                } else if is_primary {
-                    "primary".into()
-                } else {
-                    "pending".into()
-                }
-            });
+                })
+            };
             DatabaseHaNodeStatus {
                 server_id: r.server_id,
                 server_name: r.server_name,

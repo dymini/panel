@@ -707,7 +707,8 @@ export function DatabaseHaCard({ serviceId }: { serviceId: string }) {
                   <Badge value={node.state} />
                   {data.ha_enabled &&
                   node.role === "standby" &&
-                  node.server_status === "online" ? (
+                  node.server_status === "online" &&
+                  node.state === "streaming" ? (
                     <Button
                       quiet
                       disabled={promote.isPending}
