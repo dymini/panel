@@ -157,6 +157,7 @@ use crate::tunnel::{
     TunnelUpdateProgress,
 };
 use crate::tunnel_update::UpdateTunnel;
+use crate::update::primary::PrimaryUpdateStarted;
 use crate::update::{ComponentStatus, ReleaseInfo, UpdateCheck, UpdateHistoryEntry};
 use dymini_panel_core::{
     CacheHostStats, CachePurgeResult, CacheRule, CacheStats, GuardLevel, GuardReason, HostPressure,
@@ -512,6 +513,7 @@ use crate::routes::mfa::{
         UpdateOverview,
         UpdateSettings,
         UpdateStarted,
+        PrimaryUpdateStarted,
         ComponentsStarted,
         DocSummary,
         DocHit,
@@ -697,6 +699,15 @@ pub(crate) const ROUTES: &[Route] = &[
         summary: "Back up, then update the panel to the latest verified release with rollback (admin, write)",
         request: None,
         response: Some("UpdateStarted"),
+        status: 202,
+    },
+    Route {
+        path: "/api/v1/system/updates/primaries/{id}",
+        method: HttpMethod::Post,
+        tag: "system",
+        summary: "Update an older online primary to the dashboard's signed release. Run the returned bootstrap command once on pre-0.31 hosts (admin, write)",
+        request: None,
+        response: Some("PrimaryUpdateStarted"),
         status: 202,
     },
     Route {

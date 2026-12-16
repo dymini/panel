@@ -57,6 +57,15 @@ The page polls `/api/health` and reloads when the panel answers again. When a ro
 
 The panel can only replace itself when it runs as a Docker container named `dymini-panel`, which is what `install.sh` creates. You can change the name with `DYMINI_PANEL_SELF_CONTAINER`. Any other setup is upgraded by running `install.sh --version <version>` again.
 
+## Update a second primary
+
+First update the panel serving your dashboard. In **System → Updates → Primary panels**, compare the version and online status of each primary. Choose **Update to …** next to one older online node and confirm its name and target version. The target is the signed version running on this dashboard, even if GitHub already has a newer release. The action requires an admin with write access.
+
+- **Before 0.31.0**, the old panel cannot receive requests on its own. Run the one-time command shown by the dashboard on the selected Docker host within 15 minutes. It uses the Docker socket and the standard container name `dymini-panel`. The signed image starts a temporary worker with the existing panel’s networks, mounts and settings. After a reload, expand **Update history** to recover the command. If the request expires, start a new one.
+- **From 0.31.0 onward**, the selected node takes the request from the shared database automatically, even with background release checks disabled. No inbound management port or SSH credentials are required.
+
+The target independently verifies the signed release, saves an encrypted backup, then restarts only its panel container. Check **Update history** for the selected node and wait for its new version to appear before updating another node. A failed health check rolls back that container without restoring the shared database. Updating a panel does not retry a previously rolled-back database HA conversion.
+
 ## Crossing the Rudder rebrand
 
 A panel still running Rudder cannot update itself into Dymini Panel: the rebranded releases carry a new manifest format, and the old build refuses them. Cross the boundary once by hand:
@@ -70,7 +79,7 @@ The installer migrates in place: it stops the old `rudder*` containers, copies `
 
 ## Agents and caches
 
-After a panel update, **Agents and caches** lists every server with its agent version and cache image. **Update components** works through outdated servers one at a time. On each server it updates the agent first, then the cache. A failed agent update skips that server's cache.
+After a panel update, **Agents and caches** lists this host and remote agent servers with its agent version and cache image. **Update components** works through outdated servers one at a time. On each server it updates the agent first, then the cache. A failed agent update skips that server's cache.
 
 - **Agent:** the panel streams the agent binary bundled in its image (`DYMINI_PANEL_DIST_DIR/dymini-panel-agent-<target>`) over the existing session. It checks the hash against the `.sha256` file and the signed manifest first. The agent:
   1. writes the binary next to itself as `.new` and checks its sha256,
@@ -100,6 +109,7 @@ The panel checks every `DYMINI_PANEL_UPDATE_CHECK_SECS` seconds (default `21600`
 | `POST /api/v1/system/updates/check` | admin, write | Check for a release now. `latest` is the newest release; `pending` lists every release above the installed version, oldest first, with its notes |
 | `PUT /api/v1/system/updates/settings` | admin, write | `{"channel":"stable","auto_update":false,"maintenance_window":"02:00-04:00"}` |
 | `POST /api/v1/system/updates/apply` | admin, write | Start a panel update (`202 {"history_id": …}`, `409 update_unavailable`) |
+| `POST /api/v1/system/updates/primaries/{id}` | admin, write | Queue a primary update. Returns `history_id` and, for older nodes, `bootstrap_command`. MCP scope `system:write` |
 | `POST /api/v1/system/updates/components` | admin, write | Update outdated agents and caches (`202 {"queued": n}`) |
 
 Starting an update, updating components, and changing update settings are recorded in the audit log.

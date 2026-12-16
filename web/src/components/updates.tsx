@@ -8,7 +8,17 @@ import { MAINTENANCE_WINDOWS, UPDATE_CHANNELS } from "../presets";
 import type { Schemas } from "../types";
 import { ReleaseNotes } from "./release-notes";
 import { AnsiText } from "./AnsiText";
-import { Badge, Button, Card, Empty, Field, PickField, QuickPick, TextInput } from "./ui";
+import {
+  Badge,
+  Button,
+  Card,
+  CopyButton,
+  Empty,
+  Field,
+  PickField,
+  QuickPick,
+  TextInput,
+} from "./ui";
 
 type Overview = Schemas["UpdateOverview"];
 
@@ -51,7 +61,9 @@ export function UpdatesCard() {
     refetchInterval: (query) =>
       restartingFrom || query.state.data?.history.some((entry) => entry.status === "running")
         ? 4000
-        : false,
+        : query.state.data?.components.some((node) => node.panel_outdated)
+          ? 15000
+          : false,
     retry: restartingFrom ? false : 3,
   });
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["updates"] });
@@ -87,6 +99,17 @@ export function UpdatesCard() {
     },
     onError: (error) => toast.error(errorMessage(error, t("Could not start the update"))),
   });
+  const primary = useMutation({
+    mutationFn: (id: string) =>
+      api<Schemas["PrimaryUpdateStarted"]>(`/api/v1/system/updates/primaries/${id}`, {
+        method: "POST",
+      }),
+    onSuccess: (result) => {
+      if (!result.bootstrap_command) toast.success(t("Primary update queued"));
+      void refresh();
+    },
+    onError: (error) => toast.error(errorMessage(error, t("Could not start the update"))),
+  });
   const components = useMutation({
     mutationFn: () =>
       api<Schemas["ComponentsStarted"]>("/api/v1/system/updates/components", { method: "POST" }),
@@ -112,7 +135,15 @@ export function UpdatesCard() {
     );
   }
   const latest = data.last_check?.latest;
-  const canApply = !data.apply_blocker && latest && data.last_check?.verified;
+  const primaries = data.components.filter((node) => node.kind !== "remote");
+  const hosts = data.components.filter((node) => node.is_self || node.kind === "remote");
+  const busy =
+    primary.isPending ||
+    components.isPending ||
+    apply.isPending ||
+    Boolean(restartingFrom) ||
+    data.history.some((entry) => entry.status === "running");
+  const canApply = !busy && !data.apply_blocker && latest && data.last_check?.verified;
   const outdated = data.components.filter(
     (component) => component.agent_outdated || component.cache_outdated,
   );
@@ -186,7 +217,7 @@ export function UpdatesCard() {
                 apply.mutate();
               }
             }}
-            disabled={!canApply || apply.isPending || restartingFrom !== null}
+            disabled={!canApply}
           >
             {latest ? t("Update to {version}", { version: latest.version }) : t("Update now")}
           </Button>
@@ -196,6 +227,96 @@ export function UpdatesCard() {
         </div>
         <UpdateSettingsForm data={data} onSaved={refresh} />
       </Card>
+      {primaries.length > 1 ? (
+        <Card title={t("Primary panels")}>
+          <p className="mb-3 text-sm text-muted">
+            {t(
+              "Update one primary at a time to the signed version running on this dashboard. Only the selected panel restarts.",
+            )}
+          </p>
+          <ul className="divide-y divide-line text-sm">
+            {primaries.map((node) => {
+              const job = data.history.find(
+                (entry) =>
+                  entry.component === "panel" &&
+                  entry.server_id === node.server_id &&
+                  entry.status === "running",
+              );
+              const command =
+                primary.variables === node.server_id && primary.data?.history_id === job?.id
+                  ? primary.data?.bootstrap_command
+                  : null;
+              return (
+                <li key={node.server_id} className="py-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="break-all font-medium">{node.server_name}</span>
+                    <Badge
+                      value={node.online ? "online" : "offline"}
+                      tone={node.online ? "ok" : "stopped"}
+                    />
+                    <span className="text-muted">{node.panel_version ?? t("unknown")}</span>
+                    {node.is_self ? (
+                      <span className="text-muted">{t("This dashboard")}</span>
+                    ) : null}
+                    {job ? <Badge value="running" tone="running" /> : null}
+                    {node.panel_outdated && !job ? (
+                      <div className="ml-auto flex flex-wrap items-center gap-2">
+                        {node.bootstrap_required ? (
+                          <span className="text-xs text-muted">
+                            {t("One-time host command required")}
+                          </span>
+                        ) : null}
+                        <Button
+                          quiet
+                          disabled={busy || !node.online || !data.signing_key}
+                          onClick={() => {
+                            if (
+                              window.confirm(
+                                t(
+                                  "Update {name} to {version}? The selected panel will restart after a backup.",
+                                  {
+                                    name: node.server_name,
+                                    version: data.current_version,
+                                  },
+                                ),
+                              )
+                            )
+                              primary.mutate(node.server_id);
+                          }}
+                        >
+                          {primary.isPending && primary.variables === node.server_id
+                            ? t("Checking…")
+                            : t("Update to {version}", { version: data.current_version })}
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                  {job && node.awaiting_bootstrap ? (
+                    <div className="mt-3 rounded-md bg-sunken p-3">
+                      <p>
+                        {t(
+                          "Run this command once on {name} within 15 minutes. Future updates only need the dashboard.",
+                          { name: node.server_name },
+                        )}
+                      </p>
+                      {command ? (
+                        <div className="mt-2 flex items-center gap-2">
+                          <code className="min-w-0 flex-1 break-all text-xs">{command}</code>
+                          <CopyButton value={command} />
+                        </div>
+                      ) : (
+                        <p className="text-muted">
+                          {t("Open Update history below to find the command.")}
+                        </p>
+                      )}
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
+      ) : null}
       <Card title={t("Agents and caches")}>
         <p className="mb-3 text-sm text-muted">
           {t(
@@ -212,14 +333,14 @@ export function UpdatesCard() {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {data.components.map((component) => (
+              {hosts.map((component) => (
                 <tr key={component.server_id}>
                   <td className="py-2 pr-3">
                     {component.server_name}{" "}
                     {component.online ? null : <Badge value="offline" tone="stopped" />}
                   </td>
                   <td className="py-2 pr-3">
-                    {component.kind === "local" ? (
+                    {component.is_self ? (
                       <span className="text-muted">{t("panel host")}</span>
                     ) : (
                       <span className="flex items-center gap-2">
@@ -241,12 +362,12 @@ export function UpdatesCard() {
             </tbody>
           </table>
         </div>
-        {data.components.length === 0 ? <Empty>{t("No servers yet.")}</Empty> : null}
+        {hosts.length === 0 ? <Empty>{t("No servers yet.")}</Empty> : null}
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <Button
             quiet
             onClick={() => components.mutate()}
-            disabled={components.isPending || outdated.length === 0}
+            disabled={busy || outdated.length === 0}
           >
             {outdated.length === 0
               ? t("Everything is current")
@@ -277,7 +398,10 @@ export function UpdatesCard() {
                   </span>
                   <span className="ml-auto text-xs text-muted">{formatTime(entry.started_at)}</span>
                 </summary>
-                <pre tabIndex={0} className="mt-2 min-w-0 max-w-full max-h-[min(18rem,60dvh)] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md bg-sunken p-3 text-xs">
+                <pre
+                  tabIndex={0}
+                  className="mt-2 min-w-0 max-w-full max-h-[min(18rem,60dvh)] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md bg-sunken p-3 text-xs"
+                >
                   <AnsiText>{entry.logs || t("No output yet.")}</AnsiText>
                 </pre>
               </details>
@@ -303,7 +427,10 @@ function PendingReleases({ data }: { data: Overview }) {
     releases.push(latest);
   }
   return (
-    <section className="mt-4 rounded-md border border-line" aria-label={t("What this update installs")}>
+    <section
+      className="mt-4 rounded-md border border-line"
+      aria-label={t("What this update installs")}
+    >
       <h3 className="border-b border-line px-4 py-2.5 text-sm font-semibold text-ink">
         {releases.length > 1
           ? t("What this update installs ({count} releases)", { count: releases.length })

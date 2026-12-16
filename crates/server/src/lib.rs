@@ -68,6 +68,7 @@ pub use monitor::{evaluate_alerts, insert_samples, Sample};
 pub use nodes::driver_for as node_driver;
 pub use panel::{Manifest as PanelManifest, RestoreOptions, RestoreReport};
 pub use state::AppState;
+pub use update::primary::{bootstrap_primary, receive as process_primary_update, receive_primary};
 pub use update::{
     apply_panel, check as check_for_update, run_updater, target_edge_image, update_components,
     UpdaterArgs,

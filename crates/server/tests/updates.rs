@@ -513,6 +513,10 @@ async fn release_checks_verify_signatures_and_follow_the_channel(pool: PgPool) {
         ("POST", "/api/v1/system/updates/check"),
         ("POST", "/api/v1/system/updates/apply"),
         ("POST", "/api/v1/system/updates/components"),
+        (
+            "POST",
+            "/api/v1/system/updates/primaries/00000000-0000-0000-0000-000000000001",
+        ),
     ] {
         let (denied, _) = send(&panel.router, method, path, Some(&panel.viewer), None).await;
         assert_eq!(denied.status, StatusCode::FORBIDDEN, "{method} {path}");
@@ -888,4 +892,260 @@ async fn release_check_preserves_unknown_manifest_fields_and_hides_raw_manifest(
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert!(reply.body.get("manifest").is_none());
     assert!(reply.body.get("raw_manifest").is_none());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn selected_primary_only_claims_its_own_verified_update(pool: PgPool) {
+    use dymini_panel_server::process_primary_update;
+    let (github, fake) = start_github().await;
+    let signer = Signer::new();
+    let version = dymini_panel_core::VERSION;
+    fake.lock().unwrap().publish(
+        &github,
+        &format!("v{version}"),
+        false,
+        signed_assets(&signer, version),
+    );
+    let panel = Panel::start(pool.clone(), &github, &signer.public, &[]).await;
+    let here: Uuid = sqlx::query_scalar(
+        "INSERT INTO servers(name,kind,status,cluster_version,last_heartbeat_at)
+        VALUES ('dashboard','local','online','0.29.0',now()) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    panel.state.set_self_server_id(here);
+    let peer: Uuid = sqlx::query_scalar(
+        "INSERT INTO servers(name,kind,status,cluster_version,last_heartbeat_at)
+        VALUES ('edge-1','primary','online','0.29.0',now()) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let url = format!("/api/v1/system/updates/primaries/{peer}");
+    let overview = panel.call("GET", "/api/v1/system/updates", None).await;
+    let node = overview.body["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["server_name"] == "edge-1")
+        .unwrap();
+    assert_eq!(node["panel_outdated"], true);
+    assert_eq!(node["bootstrap_required"], true);
+    assert_eq!(node["online"], true);
+    assert!(node["cache_image"].is_null());
+    assert_eq!(
+        panel
+            .call(
+                "POST",
+                &format!("/api/v1/system/updates/primaries/{here}"),
+                None
+            )
+            .await
+            .status,
+        StatusCode::CONFLICT
+    );
+    for (kind, status, v, age) in [
+        ("remote", "online", "0.29.0", 0),
+        ("primary", "offline", "0.29.0", 0),
+        ("primary", "online", "0.29.0", 90),
+        ("primary", "online", version, 0),
+        ("primary", "online", "99.0.0", 0),
+        ("primary", "online", "invalid", 0),
+    ] {
+        sqlx::query("UPDATE servers SET kind=$2,status=$3,cluster_version=$4,last_heartbeat_at=now()-make_interval(secs=>$5) WHERE id=$1")
+            .bind(peer).bind(kind).bind(status).bind(v).bind(f64::from(age)).execute(&pool).await.unwrap();
+        assert_eq!(
+            panel.call("POST", &url, None).await.status,
+            StatusCode::CONFLICT
+        );
+    }
+    sqlx::query("UPDATE servers SET cluster_version='0.29.0' WHERE id=$1")
+        .bind(peer)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let reply = panel.call("POST", &url, None).await;
+    assert_eq!(reply.status, StatusCode::ACCEPTED, "{}", reply.body);
+    let id: Uuid = reply.body["history_id"].as_str().unwrap().parse().unwrap();
+    let cmd = reply.body["bootstrap_command"].as_str().unwrap();
+    assert!(cmd.contains(&manifest(version).images.panel));
+    assert!(cmd.ends_with(&format!("bootstrap-primary {id}")));
+    assert_eq!(
+        panel.call("POST", &url, None).await.status,
+        StatusCode::CONFLICT
+    );
+    assert!(!process_primary_update(&panel.state, Some(id))
+        .await
+        .unwrap());
+    panel.state.set_self_server_id(peer);
+    assert!(!process_primary_update(&panel.state, Some(Uuid::new_v4()))
+        .await
+        .unwrap());
+    // Docker is deliberately unavailable. The peer verifies and claims the job
+    // before failing closed, with an actionable entry in shared history.
+    assert!(process_primary_update(&panel.state, Some(id))
+        .await
+        .is_err());
+    assert!(!process_primary_update(&panel.state, Some(id))
+        .await
+        .unwrap());
+    let (status, logs, verified): (String, String, bool) = sqlx::query_as(
+        "SELECT status,logs,manifest IS NOT NULL FROM update_history WHERE id=$1 AND server_id=$2",
+    )
+    .bind(id)
+    .bind(peer)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(verified, "{logs}");
+    assert_eq!(status, "failed");
+    assert!(logs.contains("Docker"), "{logs}");
+
+    // A native worker must request the target tag, not its own running version.
+    let target = "9.9.0";
+    fake.lock()
+        .unwrap()
+        .publish(&github, "v9.9.0", false, signed_assets(&signer, target));
+    sqlx::query("UPDATE servers SET cluster_version=$2 WHERE id=$1")
+        .bind(peer)
+        .bind(version)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let insert="INSERT INTO update_history(component,server_id,from_version,to_version,status) VALUES ('panel',$1,$2,$3,'running') RETURNING id";
+    let native: Uuid = sqlx::query_scalar(insert)
+        .bind(peer)
+        .bind(version)
+        .bind(target)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(process_primary_update(&panel.state, None).await.is_err());
+    let claimed: String =
+        sqlx::query_scalar("SELECT manifest->>'version' FROM update_history WHERE id=$1")
+            .bind(native)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(claimed, target);
+    fake.lock().unwrap().publish(
+        &github,
+        "v9.9.1",
+        false,
+        signed_assets(&Signer::new(), "9.9.1"),
+    );
+    let invalid: Uuid = sqlx::query_scalar(insert)
+        .bind(peer)
+        .bind(version)
+        .bind("9.9.1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(process_primary_update(&panel.state, None).await.is_err());
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT status='failed' AND manifest IS NULL FROM update_history WHERE id=$1"
+    )
+    .bind(invalid)
+    .fetch_one(&pool)
+    .await
+    .unwrap());
+}
+
+#[cfg(unix)]
+#[sqlx::test(migrations = "./migrations")]
+async fn bootstrap_prepares_backup_and_hands_off_the_old_peer_version(pool: PgPool) {
+    use axum::http::Uri;
+    use axum::Json;
+
+    let dir = TempDir::new();
+    let socket = dir.path().join("docker.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let created = Arc::new(Mutex::new(None::<Value>));
+    let capture = created.clone();
+    let docker = axum::Router::new().fallback(move |uri: Uri, body: axum::body::Bytes| {
+        let capture = capture.clone();
+        async move {
+            let path = uri.path();
+            if path.ends_with("/containers/dymini-panel/json") {
+                Json(json!({"Config":{"Image":"panel:0.29.0"},"HostConfig":{}})).into_response()
+            } else if path.ends_with("/images/create") {
+                "{}\n".into_response()
+            } else if path.ends_with("/containers/create") {
+                *capture.lock().unwrap() = Some(serde_json::from_slice(&body).unwrap());
+                Json(json!({"Id":"worker","Warnings":[]})).into_response()
+            } else if path.ends_with("/containers/dymini-panel-updater/start") {
+                StatusCode::NO_CONTENT.into_response()
+            } else {
+                (StatusCode::NOT_FOUND, Json(json!({"message":"not found"}))).into_response()
+            }
+        }
+    });
+    let task = tokio::spawn(async move { axum::serve(listener, docker).await.unwrap() });
+    let (github, fake) = start_github().await;
+    let signer = Signer::new();
+    let target = dymini_panel_core::VERSION;
+    fake.lock().unwrap().publish(
+        &github,
+        &format!("v{target}"),
+        false,
+        signed_assets(&signer, target),
+    );
+    let db: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut url = url::Url::parse(&std::env::var("DATABASE_URL").unwrap()).unwrap();
+    url.set_path(&db);
+    let panel = Panel::start(
+        pool.clone(),
+        &github,
+        &signer.public,
+        &[
+            ("DYMINI_PANEL_DOCKER_SOCKET", socket.display().to_string()),
+            ("DATABASE_URL", url.to_string()),
+        ],
+    )
+    .await;
+    let peer: Uuid = sqlx::query_scalar(
+        "INSERT INTO servers(name,kind,status,cluster_version,last_heartbeat_at)
+        VALUES ('edge-2','primary','online','0.29.0',now()) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let reply = panel
+        .call(
+            "POST",
+            &format!("/api/v1/system/updates/primaries/{peer}"),
+            None,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::ACCEPTED, "{}", reply.body);
+    let id: Uuid = reply.body["history_id"].as_str().unwrap().parse().unwrap();
+    panel.state.set_self_server_id(peer);
+    assert!(
+        dymini_panel_server::process_primary_update(&panel.state, Some(id))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !dymini_panel_server::process_primary_update(&panel.state, Some(id))
+            .await
+            .unwrap()
+    );
+    task.abort();
+    let container = created.lock().unwrap().take().unwrap();
+    assert_eq!(container["Image"], manifest(target).images.panel);
+    let command = container["Cmd"].as_array().unwrap();
+    let flag = |key: &str| {
+        command[command.iter().position(|v| v == key).unwrap() + 1]
+            .as_str()
+            .unwrap()
+    };
+    assert_eq!(command[0], "self-update");
+    assert_eq!(flag("--from-version"), "0.29.0");
+    assert_eq!(flag("--to-version"), target);
+    assert_eq!(flag("--history"), id.to_string());
+    assert!(Path::new(flag("--backup")).is_file());
 }
