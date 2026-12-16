@@ -8,6 +8,8 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-16
+
 ### Added
 
 - **Update another primary from one dashboard.** In **System → Updates**, select an older online primary to bring it to this dashboard’s signed version. For nodes older than 0.31.0, run the command shown on the selected Docker host once. Future updates need only the dashboard.
