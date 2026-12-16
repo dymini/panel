@@ -12,6 +12,8 @@
 //!   version: agents get their binary over the session, caches are recreated
 //!   from the release's pinned image with a health check and rollback.
 
+pub mod primary;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -344,6 +346,7 @@ pub async fn apply_panel(state: &AppState, actor: Option<Uuid>) -> Result<Uuid, 
         .raw_manifest
         .clone()
         .unwrap_or_else(|| serde_json::to_value(&manifest).unwrap_or_default());
+    let mut tx = primary::reserve(&state.pool).await?;
     let id = sqlx::query_scalar!(
         r#"
         INSERT INTO update_history (component, from_version, to_version, status, logs, manifest, created_by)
@@ -355,13 +358,14 @@ pub async fn apply_panel(state: &AppState, actor: Option<Uuid>) -> Result<Uuid, 
         manifest_json,
         actor,
     )
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
     let state = state.clone();
     tokio::spawn(async move {
         let _held = guard;
-        if let Err(error) = prepare_panel(&state, id, &manifest).await {
+        if let Err(error) = prepare_panel(&state, id, &manifest, dymini_panel_core::VERSION).await {
             finish(&state.pool, id, "failed", &format!("{error}\n")).await;
             events::record(
                 &state.pool,
@@ -373,7 +377,9 @@ pub async fn apply_panel(state: &AppState, actor: Option<Uuid>) -> Result<Uuid, 
     Ok(id)
 }
 
-async fn running_update(pool: &PgPool) -> Result<bool, Error> {
+async fn running_update<'a>(
+    pool: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+) -> Result<bool, Error> {
     sqlx::query_scalar!(
         r#"
         SELECT EXISTS (
@@ -431,16 +437,13 @@ async fn prepare_panel(
     state: &AppState,
     id: Uuid,
     manifest: &ReleaseManifest,
+    from: &str,
 ) -> Result<(), Error> {
     let pool = &state.pool;
     append_log(
         pool,
         id,
-        &format!(
-            "updating the panel from {} to {}",
-            dymini_panel_core::VERSION,
-            manifest.version
-        ),
+        &format!("updating the panel from {} to {}", from, manifest.version),
     )
     .await;
     let migration = panel::applied_migration(pool).await?;
@@ -470,7 +473,7 @@ async fn prepare_panel(
         "--backup".to_owned(),
         backup.display().to_string(),
         "--from-version".to_owned(),
-        dymini_panel_core::VERSION.to_owned(),
+        from.to_owned(),
         "--to-version".to_owned(),
         manifest.version.clone(),
         "--migration".to_owned(),
@@ -565,6 +568,15 @@ pub async fn run_updater(config: Config, args: UpdaterArgs) -> anyhow::Result<bo
     let driver =
         dymini_panel_node::LocalDriver::connect(&config.data_dir, config.docker_socket.as_deref());
     let id = args.history;
+    // A targeted upgrade joins a schema already used by another primary.
+    // Its rollback must never replace the cluster's shared database.
+    let targeted: bool = sqlx::query_scalar(
+        "SELECT server_id IS NOT NULL FROM update_history
+         WHERE id=$1 AND component='panel' AND status='running'",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await?;
     // Give the old panel a moment to answer the request that started the update.
     tokio::time::sleep(Duration::from_secs(2)).await;
     append_log(
@@ -641,12 +653,17 @@ pub async fn run_updater(config: Config, args: UpdaterArgs) -> anyhow::Result<bo
                 .unwrap_or_default();
             let _ = driver.stop_container(&swap.name, 30).await;
             pool.close().await;
-            let restored = restore_if_migrated(&config, &args).await;
+            let restored = if targeted {
+                Ok(None)
+            } else {
+                restore_if_migrated(&config, &args).await
+            };
             let reverted = driver.revert_swap(&swap).await;
             let pool = crate::db::connect(&config).await?;
             let mut log = format!("--- last output of {} ---\n{output}\n", args.to_version);
             match &restored {
                 Ok(Some(_)) => log.push_str("restored the database from the pre-update backup\n"),
+                Ok(None) if targeted => log.push_str("shared database left untouched\n"),
                 Ok(None) => log.push_str("the schema was unchanged; no database restore needed\n"),
                 Err(error) => log.push_str(&format!("database restore failed: {error:#}\n")),
             }
@@ -767,13 +784,12 @@ async fn fetch_release_for_version(
     expected: &semver::Version,
 ) -> Result<Option<GithubRelease>, Error> {
     let tag_url = format!(
-        "{}/repos/{repo}/releases/tags/v{}",
-        config.update_api_url,
-        dymini_panel_core::VERSION
+        "{}/repos/{repo}/releases/tags/v{expected}",
+        config.update_api_url
     );
     if let Ok(bytes) = fetch(client, &tag_url).await {
         if let Ok(release) = serde_json::from_slice::<GithubRelease>(&bytes) {
-            if !release.draft {
+            if !release.draft && parse_version(&release.tag_name).ok().as_ref() == Some(expected) {
                 return Ok(Some(release));
             }
         }
@@ -915,6 +931,11 @@ pub struct ComponentStatus {
     pub server_name: String,
     pub kind: String,
     pub online: bool,
+    pub panel_version: Option<String>,
+    pub panel_outdated: bool,
+    pub is_self: bool,
+    pub bootstrap_required: bool,
+    pub awaiting_bootstrap: bool,
     pub agent_version: Option<String>,
     pub agent_outdated: bool,
     pub cache_image: Option<String>,
@@ -923,8 +944,23 @@ pub struct ComponentStatus {
 
 pub async fn components(state: &AppState) -> Result<Vec<ComponentStatus>, Error> {
     let target_cache = target_cache_image(&state.pool).await.map_err(db_error)?;
-    let servers = sqlx::query!(
-        r#"SELECT id, name, kind, status, agent_version FROM servers ORDER BY kind, name"#
+    #[derive(sqlx::FromRow)]
+    struct Server {
+        id: Uuid,
+        name: String,
+        kind: String,
+        agent_version: Option<String>,
+        cluster_version: Option<String>,
+        live: bool,
+        pending: bool,
+    }
+    let self_id = state.self_server_id().await.map_err(db_error)?;
+    let servers = sqlx::query_as::<_, Server>(
+        "SELECT id, name, kind, agent_version, cluster_version,
+         status='online' AND coalesce(last_heartbeat_at > now() - interval '45 seconds',false) AS live,
+         EXISTS (SELECT 1 FROM update_history h WHERE h.server_id = servers.id
+            AND h.component = 'panel' AND h.status = 'running' AND h.manifest IS NULL) AS pending
+         FROM servers ORDER BY kind, name"
     )
     .fetch_all(&state.pool)
     .await
@@ -932,12 +968,33 @@ pub async fn components(state: &AppState) -> Result<Vec<ComponentStatus>, Error>
     let mut out = Vec::with_capacity(servers.len());
     for server in servers {
         let remote = server.kind == "remote";
+        let is_self = self_id == Some(server.id);
+        let panel_version = if remote {
+            None
+        } else if is_self {
+            Some(dymini_panel_core::VERSION.to_owned())
+        } else {
+            server.cluster_version
+        };
+        let panel_outdated = panel_version
+            .as_deref()
+            .is_some_and(|v| primary::older(v, dymini_panel_core::VERSION));
+        let bootstrap_required = panel_outdated
+            && panel_version
+                .as_deref()
+                .is_some_and(primary::needs_bootstrap);
         let driver: Option<Arc<dyn NodeDriver>> = if remote {
             state.agents.driver(server.id)
-        } else {
+        } else if is_self {
             Some(state.local_driver.clone())
+        } else {
+            None
         };
-        let online = !remote || driver.is_some();
+        let online = if remote {
+            driver.is_some()
+        } else {
+            is_self || server.live
+        };
         let cache_image = match &driver {
             Some(driver) => tokio::time::timeout(
                 Duration::from_secs(5),
@@ -960,6 +1017,11 @@ pub async fn components(state: &AppState) -> Result<Vec<ComponentStatus>, Error>
             server_name: server.name,
             kind: server.kind,
             online,
+            is_self,
+            panel_version,
+            panel_outdated,
+            bootstrap_required,
+            awaiting_bootstrap: bootstrap_required && server.pending,
             agent_version: if remote { server.agent_version } else { None },
             agent_outdated,
             cache_image,
@@ -1257,6 +1319,7 @@ async fn update_cache(
 /// Periodic release check; applies updates when auto-update is on and the
 /// maintenance window allows it.
 pub fn spawn_background(state: AppState) {
+    primary::spawn(state.clone());
     let every = state.config.update_check_secs;
     if every == 0 {
         return;

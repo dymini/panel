@@ -8251,6 +8251,27 @@
         }
       }
     },
+    "/api/v1/system/updates/primaries/{id}": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Update an older online primary to the dashboard's signed release. Run the returned bootstrap command once on pre-0.31 hosts (admin, write)",
+        "operationId": "post_v1_system_updates_primaries__id_",
+        "responses": {
+          "202": {
+            "description": "Update an older online primary to the dashboard's signed release. Run the returned bootstrap command once on pre-0.31 hosts (admin, write)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrimaryUpdateStarted"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/system/updates/settings": {
       "put": {
         "tags": [
@@ -11185,6 +11206,10 @@
           "server_name",
           "kind",
           "online",
+          "panel_outdated",
+          "is_self",
+          "bootstrap_required",
+          "awaiting_bootstrap",
           "agent_outdated",
           "cache_outdated"
         ],
@@ -11198,6 +11223,12 @@
               "null"
             ]
           },
+          "awaiting_bootstrap": {
+            "type": "boolean"
+          },
+          "bootstrap_required": {
+            "type": "boolean"
+          },
           "cache_image": {
             "type": [
               "string",
@@ -11207,11 +11238,23 @@
           "cache_outdated": {
             "type": "boolean"
           },
+          "is_self": {
+            "type": "boolean"
+          },
           "kind": {
             "type": "string"
           },
           "online": {
             "type": "boolean"
+          },
+          "panel_outdated": {
+            "type": "boolean"
+          },
+          "panel_version": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "server_id": {
             "type": "string",
@@ -17789,6 +17832,25 @@
           "tunnel_replicas_running": {
             "type": "integer",
             "format": "int32"
+          }
+        }
+      },
+      "PrimaryUpdateStarted": {
+        "type": "object",
+        "required": [
+          "history_id"
+        ],
+        "properties": {
+          "bootstrap_command": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "One-time Docker host command for versions predating the queue worker."
+          },
+          "history_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },

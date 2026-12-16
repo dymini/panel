@@ -32,6 +32,15 @@ fn main() -> anyhow::Result<()> {
         Some("backup") => runtime()?.block_on(backup(&args[1..])),
         Some("restore") => runtime()?.block_on(restore(&args[1..])),
         Some("db-bridge") => runtime()?.block_on(db_bridge(&args[1..])),
+        Some("bootstrap-primary" | "receive-primary") => {
+            let id = args.get(1).context("missing primary update id")?.parse()?;
+            if args[0] == "bootstrap-primary" {
+                runtime()?.block_on(dymini_panel_server::bootstrap_primary(id))
+            } else {
+                let config = dymini_panel_server::Config::load()?;
+                runtime()?.block_on(dymini_panel_server::receive_primary(config, id))
+            }
+        }
         Some("self-update") => runtime()?.block_on(self_update(&args[1..])),
         Some("--help" | "-h" | "help") => {
             println!("{USAGE}");

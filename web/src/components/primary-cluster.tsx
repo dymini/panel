@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { api, ApiError } from "../api";
 import { formatTime } from "../format";
@@ -210,6 +211,11 @@ export function PrimaryClusterPanel() {
                 total: data.primaries.length,
                 connections: data.total_connections ?? 0,
               })}
+              {data.primaries.length > 1 ? (
+                <Link to="/system" className="ml-2 font-medium text-accent hover:underline">
+                  {t("Manage primary updates")}
+                </Link>
+              ) : null}
             </p>
             <ul className="divide-y divide-line rounded-md border border-line">
               {data.primaries.map((node) => (

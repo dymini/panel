@@ -4784,6 +4784,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/updates/primaries/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Update an older online primary to the dashboard's signed release. Run the returned bootstrap command once on pre-0.31 hosts (admin, write) */
+        post: operations["post_v1_system_updates_primaries__id_"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/updates/settings": {
         parameters: {
             query?: never;
@@ -5809,10 +5826,15 @@ export interface components {
         ComponentStatus: {
             agent_outdated: boolean;
             agent_version?: string | null;
+            awaiting_bootstrap: boolean;
+            bootstrap_required: boolean;
             cache_image?: string | null;
             cache_outdated: boolean;
+            is_self: boolean;
             kind: string;
             online: boolean;
+            panel_outdated: boolean;
+            panel_version?: string | null;
             /** Format: uuid */
             server_id: string;
             server_name: string;
@@ -7760,6 +7782,12 @@ export interface components {
             tunnel_replicas_detail: components["schemas"]["TunnelReplica"][];
             /** Format: int32 */
             tunnel_replicas_running: number;
+        };
+        PrimaryUpdateStarted: {
+            /** @description One-time Docker host command for versions predating the queue worker. */
+            bootstrap_command?: string | null;
+            /** Format: uuid */
+            history_id: string;
         };
         ProjectView: {
             /** Format: date-time */
@@ -16682,6 +16710,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ComponentsStarted"];
+                };
+            };
+        };
+    };
+    post_v1_system_updates_primaries__id_: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Update an older online primary to the dashboard's signed release. Run the returned bootstrap command once on pre-0.31 hosts (admin, write) */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrimaryUpdateStarted"];
                 };
             };
         };

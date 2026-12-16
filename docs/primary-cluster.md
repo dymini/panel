@@ -16,6 +16,8 @@ Cloudflare Tunnel token** on every primary node.
                            Shared PostgreSQL + Master Key
 ```
 
+Keep the primaries on the same version before enabling database HA. Use **Manage primary updates** to open [System → Updates](updates.md#update-a-second-primary) and update each older node. Versions before 0.31.0 require a one-time command on the selected host.
+
 ## How traffic sharing works
 
 1. **Shared Cloudflare Tunnel token.** Every primary node with **Share tunnel**
