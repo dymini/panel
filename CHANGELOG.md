@@ -8,6 +8,10 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Fixed
+
+- **Backup schedules.** The next run now shows a future time even when you open the job just as a scheduled run starts.
+
 ## [0.31.0] - 2026-12-16
 
 ### Added
