@@ -432,8 +432,9 @@ fn insert_certificate(
 }
 
 pub fn tunnel_certificate(provider: &CryptoProvider) -> Result<Arc<CertifiedKey>> {
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["dymini-edge".into()])?;
+    let signing_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
+    let cert =
+        rcgen::CertificateParams::new(vec!["dymini-edge".into()])?.self_signed(&signing_key)?;
     let key = PrivateKeyDer::try_from(signing_key.serialize_der()).map_err(anyhow::Error::msg)?;
     Ok(Arc::new(CertifiedKey::from_der(
         vec![cert.der().clone()],

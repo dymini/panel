@@ -51,7 +51,7 @@ impl AgentCa {
         if let Some(ca) = Self::load(pool, cipher).await? {
             return Ok(ca);
         }
-        let key = KeyPair::generate()?;
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
         let mut params = CertificateParams::new(Vec::new())?;
         params
             .distinguished_name
@@ -127,7 +127,7 @@ impl AgentCa {
 
     /// A new server certificate for the gRPC listener: (cert PEM, key PEM).
     pub fn panel_identity(&self) -> Result<(String, String), PkiError> {
-        let key = KeyPair::generate()?;
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
         let mut params = CertificateParams::new(vec![PANEL_TLS_NAME.to_owned()])?;
         params
             .distinguished_name
@@ -167,7 +167,7 @@ mod tests {
     use super::*;
 
     fn ca() -> AgentCa {
-        let key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = CertificateParams::new(Vec::new()).unwrap();
         params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn signs_csrs_with_the_server_id_and_ignores_requested_names() {
         let ca = ca();
-        let agent_key = KeyPair::generate().unwrap();
+        let agent_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut asked = CertificateParams::new(vec!["panel.example.com".into()]).unwrap();
         asked.distinguished_name.push(DnType::CommonName, "admin");
         let csr = asked.serialize_request(&agent_key).unwrap().pem().unwrap();
