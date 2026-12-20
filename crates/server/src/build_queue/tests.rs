@@ -539,7 +539,7 @@ async fn fake_agent(
     let token = Uuid::new_v4().to_string();
     sqlx::query("UPDATE servers SET join_token_hash = $2, join_token_expires_at = now() + interval '1 hour' WHERE id = $1")
         .bind(id).bind(crate::auth::sha256_hex(&token)).execute(&state.pool).await.unwrap();
-    let key = rcgen::KeyPair::generate().unwrap();
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let csr = rcgen::CertificateParams::new(Vec::<String>::new())
         .unwrap()
         .serialize_request(&key)

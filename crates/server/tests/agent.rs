@@ -456,12 +456,12 @@ async fn agent_enrolls_connects_runs_commands_and_ships_telemetry(pool: PgPool) 
     assert_eq!(online_events, 1);
 
     // A certificate from another CA fails the TLS handshake.
-    let other_ca = rcgen::KeyPair::generate().unwrap();
+    let other_ca = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
     params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     let other_ca_cert = params.self_signed(&other_ca).unwrap();
     let issuer = rcgen::Issuer::new(params, other_ca);
-    let rogue_key = rcgen::KeyPair::generate().unwrap();
+    let rogue_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let rogue = rcgen::CertificateParams::new(vec!["rogue.agent.dymini-panel".to_owned()])
         .unwrap()
         .signed_by(&rogue_key, &issuer)

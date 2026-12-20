@@ -111,7 +111,7 @@ async fn owner(app: &axum::Router) -> (String, String) {
 
 fn certificate(names: &[&str]) -> (String, String) {
     use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair};
-    let key = KeyPair::generate().unwrap();
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let names: Vec<String> = names.iter().map(|name| (*name).to_string()).collect();
     let mut distinguished = DistinguishedName::new();
     distinguished.push(DnType::CommonName, names[0].clone());

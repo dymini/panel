@@ -12,6 +12,7 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 - **Backup schedules.** The next run now shows a future time even when you open the job just as a scheduled run starts.
 - **Docker controls.** Starting an already running container or stopping a stopped one succeeds without restarting it. Image inspection, export and rollback use the updated Docker client.
+- **Certificate compatibility.** Panel, agent and Edge continue to generate P-256 keys after the TLS library update. Existing certificates and agent registrations need no changes.
 
 ## [0.31.0] - 2026-12-16
 

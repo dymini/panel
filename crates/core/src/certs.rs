@@ -321,13 +321,13 @@ mod tests {
 
     #[test]
     fn chain_must_link_and_verify() {
-        let ca_key = KeyPair::generate().unwrap();
+        let ca_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut ca_params = CertificateParams::default();
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca_params.distinguished_name = dn("Dymini Panel Test CA");
         let ca = ca_params.self_signed(&ca_key).unwrap();
 
-        let leaf_key = KeyPair::generate().unwrap();
+        let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut leaf_params = CertificateParams::new(vec!["app.example.com".into()]).unwrap();
         leaf_params.distinguished_name = dn("app.example.com");
         let issuer = Issuer::from_params(&ca_params, &ca_key);
@@ -337,7 +337,7 @@ mod tests {
                 .unwrap();
         assert_eq!(details.sans, vec!["app.example.com".to_string()]);
 
-        let other_key = KeyPair::generate().unwrap();
+        let other_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut other_params = CertificateParams::default();
         other_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         other_params.distinguished_name = dn("Other CA");
@@ -349,7 +349,7 @@ mod tests {
     }
 
     fn self_signed(names: &[String]) -> (String, String) {
-        let key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = CertificateParams::new(names.to_vec()).unwrap();
         params.distinguished_name = dn(names.first().map(String::as_str).unwrap_or("example.com"));
         if let Some(first) = names.first() {

@@ -17,6 +17,8 @@ the end-to-end mTLS handshake is unchanged.
 
 Starting a running container or stopping a stopped container succeeds without changing its state.
 
+Panel and agents generate P-256 keys for new identities. Updating does not require re-enrolling existing agents.
+
 ## Add a server
 
 If the installation URL still uses HTTP, join commands use the HTTPS panel domain configured in the panel settings when available.

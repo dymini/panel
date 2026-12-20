@@ -107,7 +107,8 @@ pub async fn enroll(
     let panel_url = panel_url.trim_end_matches('/');
     check_panel_url(panel_url)?;
     let ca_sha256 = ca_sha256.map(parse_fingerprint).transpose()?;
-    let key = rcgen::KeyPair::generate().context("generate key")?;
+    let key =
+        rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).context("generate key")?;
     let csr = rcgen::CertificateParams::new(Vec::<String>::new())
         .context("certificate request")?
         .serialize_request(&key)
@@ -300,7 +301,7 @@ mod tests {
 
     #[test]
     fn pem_fingerprint_hashes_the_der() {
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let cert = rcgen::CertificateParams::new(Vec::<String>::new())
             .unwrap()
             .self_signed(&key)
