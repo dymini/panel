@@ -1382,7 +1382,7 @@ dependencies = [
  "anyhow",
  "arc-swap",
  "aws-lc-rs",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bcrypt",
  "bytes",
  "clap",
@@ -1422,7 +1422,7 @@ version = "0.31.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bollard",
  "bytes",
  "dymini-panel-core",

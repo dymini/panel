@@ -32,6 +32,7 @@ mount, or a host `path`. Options:
 
 - **Schedule**: five-field cron or a preset (`@hourly`, `@daily` = 03:00,
   `@weekly`, `@monthly`, `@every6h`) evaluated in the job's IANA timezone.
+  The next run shows the first scheduled time after the current time or the last run, whichever is later.
   "Back up now" queues a manual run.
 - **Destinations**: one or more S3 destinations. A run that reaches only some of
   them ends as `partial`.

@@ -1604,13 +1604,17 @@ pub fn next_run(
     timezone: &str,
     anchor: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
+    next_run_at(cron, timezone, anchor, Utc::now())
+}
+
+fn next_run_at(
+    cron: Option<&str>,
+    timezone: &str,
+    anchor: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
     let cron = cron.filter(|c| !c.is_empty())?;
-    dymini_panel_core::next_after(
-        cron,
-        timezone,
-        anchor.max(Utc::now() - chrono::Duration::seconds(1)),
-    )
-    .ok()
+    dymini_panel_core::next_after(cron, timezone, anchor.max(now)).ok()
 }
 
 #[cfg(test)]
