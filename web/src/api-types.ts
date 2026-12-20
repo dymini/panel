@@ -800,6 +800,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/backup-runs/{id}/verifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List verification results for a backup run */
+        get: operations["get_v1_backup-runs__id__verifications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backup-runs/{id}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Non-destructively verify a completed backup run copy from its S3 destination */
+        post: operations["post_v1_backup-runs__id__verify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/build-queue/{id}/cancel": {
         parameters: {
             query?: never;
@@ -1404,6 +1438,127 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cluster/db-tunnel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Authenticated WebSocket tunnel to PostgreSQL for bridged primary nodes */
+        get: operations["get_v1_cluster_db-tunnel"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cluster/join": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Exchange a one-time primary join token for cluster bootstrap credentials */
+        post: operations["post_v1_cluster_join"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cluster/primaries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List primary cluster nodes, shared tunnel status, and replicated services */
+        get: operations["get_v1_cluster_primaries"];
+        put?: never;
+        /** Create a peer primary node and generate its single-command deploy command */
+        post: operations["post_v1_cluster_primaries"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cluster/primaries/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a peer primary node from the cluster and revoke its cluster token */
+        delete: operations["delete_v1_cluster_primaries__id_"];
+        options?: never;
+        head?: never;
+        /** Update a primary node's shared tunnel replicas, enabled flag, or peer URL */
+        patch: operations["patch_v1_cluster_primaries__id_"];
+        trace?: never;
+    };
+    "/api/v1/cluster/primaries/{id}/join-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rotate a primary node's one-time join token and single-command deploy command */
+        post: operations["post_v1_cluster_primaries__id__join-token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cluster/service-db-tunnel/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Authenticated WebSocket tunnel to an HA database primary container for peer standbys */
+        get: operations["get_v1_cluster_service-db-tunnel__id_"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cluster/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update cluster-wide automatic parallel database HA and failover settings */
+        patch: operations["patch_v1_cluster_settings"];
         trace?: never;
     };
     "/api/v1/database-engines": {
@@ -2885,6 +3040,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/s3-destinations/{id}/verifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List recent storage backup verification results for an S3 destination (optional ?key= and ?limit=1..200) */
+        get: operations["get_v1_s3-destinations__id__verifications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/s3-destinations/{id}/verifications/{verification_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get one storage backup verification record by id */
+        get: operations["get_v1_s3-destinations__id__verifications__verification_id_"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/s3-destinations/{id}/verify-backup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Non-destructively verify any backup object stored in an S3 destination (SHA-256, optional decryption, decompression, and format/pg_restore/tar/settings validation) */
+        post: operations["post_v1_s3-destinations__id__verify-backup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/security/edge": {
         parameters: {
             query?: never;
@@ -3351,6 +3557,41 @@ export interface paths {
         head?: never;
         /** Update database ports and limits */
         patch: operations["patch_v1_services__id__database"];
+        trace?: never;
+    };
+    "/api/v1/services/{id}/database-ha": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect parallel HA replication topology and lag for a database service */
+        get: operations["get_v1_services__id__database-ha"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Enable or disable parallel HA replication across primary nodes for a database service */
+        patch: operations["patch_v1_services__id__database-ha"];
+        trace?: never;
+    };
+    "/api/v1/services/{id}/database-ha/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Promote a standby primary node to become the active primary for an HA database */
+        post: operations["post_v1_services__id__database-ha_promote"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/services/{id}/db/activity": {
@@ -3902,6 +4143,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/services/{id}/replication": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect active-active primary replication status for a service */
+        get: operations["get_v1_services__id__replication"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Enable or disable active-active replication across all primary nodes for a service */
+        patch: operations["patch_v1_services__id__replication"];
+        trace?: never;
+    };
     "/api/v1/services/{id}/restart": {
         parameters: {
             query?: never;
@@ -4214,6 +4473,79 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/static-page-hosts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List static page hostnames */
+        get: operations["get_v1_static-page-hosts"];
+        put?: never;
+        /** Create a dedicated or shared static page hostname */
+        post: operations["post_v1_static-page-hosts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/static-page-hosts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update a static page hostname and routing */
+        put: operations["put_v1_static-page-hosts__id_"];
+        post?: never;
+        /** Delete a static hostname and its pages */
+        delete: operations["delete_v1_static-page-hosts__id_"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/static-pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List static pages */
+        get: operations["get_v1_static-pages"];
+        put?: never;
+        /** Create a static HTML page */
+        post: operations["post_v1_static-pages"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/static-pages/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a static page and its HTML */
+        get: operations["get_v1_static-pages__id_"];
+        /** Replace a static page */
+        put: operations["put_v1_static-pages__id_"];
+        post?: never;
+        /** Delete a static page */
+        delete: operations["delete_v1_static-pages__id_"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stats/overview": {
         parameters: {
             query?: never;
@@ -4452,6 +4784,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/updates/primaries/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Update an older online primary to the dashboard's signed release. Run the returned bootstrap command once on pre-0.31 hosts (admin, write) */
+        post: operations["post_v1_system_updates_primaries__id_"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/updates/settings": {
         parameters: {
             query?: never;
@@ -4600,6 +4949,23 @@ export interface paths {
         };
         /** Agent install script (text/x-shellscript) */
         get: operations["get__install-agent.sh"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/install-primary.sh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Primary cluster node single-command install script (text/x-shellscript) */
+        get: operations["get__install-primary.sh"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5357,11 +5723,15 @@ export interface components {
             access_enforced: boolean;
             account_id: string;
             agent_bypass: boolean;
+            /** @description Total running tunnel replicas reported across all primary nodes. */
+            cluster_replicas_running: number;
             /** @description Connections Cloudflare sees for the tunnel; `None` when it could not be read. */
             connections?: number | null;
             /** Format: int32 */
             max_replicas: number;
             panel_domain?: string | null;
+            /** @description Number of primary nodes registered in the cluster (including this node). */
+            primary_nodes: number;
             published_hosts: string[];
             /** @description Why the replicas could not be started, when the last create or scale failed. */
             replica_error?: string | null;
@@ -5399,6 +5769,55 @@ export interface components {
             published_at?: string | null;
             version: string;
         };
+        ClusterJoinRequest: {
+            hostname?: string;
+            join_token: string;
+        };
+        ClusterJoinResponse: {
+            bridge_token?: string | null;
+            bridge_upstream?: string | null;
+            bridge_url_explicit: boolean;
+            cache_image: string;
+            close_ports: boolean;
+            cookie_secure: boolean;
+            database_mode: string;
+            database_url: string;
+            edge_image: string;
+            master_key_hex: string;
+            /** Format: uuid */
+            node_id: string;
+            node_name: string;
+            panel_image: string;
+            panel_version: string;
+            peer_url?: string | null;
+            public_url: string;
+            tunnel?: components["schemas"]["ClusterJoinTunnel"] | null;
+        };
+        ClusterJoinTunnel: {
+            cloudflared_image: string;
+            /** Format: int32 */
+            replicas: number;
+            tunnel_id: string;
+            tunnel_token: string;
+        };
+        ClusterOverview: {
+            auto_database_ha: boolean;
+            auto_database_ha_failover: boolean;
+            ha_databases: components["schemas"]["HaDatabaseSummary"][];
+            primaries: components["schemas"]["PrimaryNodeView"][];
+            replicated_services: components["schemas"]["ReplicatedServiceSummary"][];
+            /** Format: uuid */
+            self_node_id?: string | null;
+            total_connections?: number | null;
+            tunnel_id?: string | null;
+            tunnel_name: string;
+            tunnel_published: boolean;
+        };
+        ClusterSettingsView: {
+            auto_converted_count: number;
+            auto_database_ha: boolean;
+            auto_database_ha_failover: boolean;
+        };
         CompleteGithubApp: {
             code: string;
             state: string;
@@ -5407,10 +5826,15 @@ export interface components {
         ComponentStatus: {
             agent_outdated: boolean;
             agent_version?: string | null;
+            awaiting_bootstrap: boolean;
+            bootstrap_required: boolean;
             cache_image?: string | null;
             cache_outdated: boolean;
+            is_self: boolean;
             kind: string;
             online: boolean;
+            panel_outdated: boolean;
+            panel_version?: string | null;
             /** Format: uuid */
             server_id: string;
             server_name: string;
@@ -5438,12 +5862,21 @@ export interface components {
             suggested_username?: string | null;
         };
         ComposeDatabaseExtraction: {
+            /**
+             * @description True when the cluster has `auto_database_ha` enabled with >= 2 online primaries,
+             *     so extracting without an explicit override will enable parallel HA automatically.
+             */
+            auto_ha_will_enable: boolean;
             container_id: string;
             container_name: string;
             data_directory: string;
             /** Format: uuid */
             database_id: string;
             engine: string;
+            /** @description Whether this database can run parallel HA standby replicas after extraction. */
+            ha_eligible: boolean;
+            /** @description Explanation when `ha_eligible` is false. */
+            ha_reason?: string | null;
             image: string;
             network_names: string[];
             /** Format: int32 */
@@ -5531,6 +5964,30 @@ export interface components {
             private_key_pem?: string | null;
             token?: string | null;
         };
+        CreatePrimaryNode: {
+            /** @description Optional direct panel URL used by `db-bridge` to reach the database-hosting primary. */
+            bridge_url?: string | null;
+            /** @description Close public ports 80/443/3000 on this primary node (recommended when using Cloudflare Tunnel). */
+            close_ports?: boolean;
+            /**
+             * @description Database mode for this primary node: `bridge` (default, tunnels PostgreSQL over HTTPS/WSS)
+             *     or `direct` (connects directly to a shared PostgreSQL URL).
+             */
+            database_mode?: string | null;
+            /** @description Custom shared PostgreSQL URL when `database_mode` is `direct`. */
+            database_url?: string | null;
+            name: string;
+            /** @description Optional direct HTTP origin URL (e.g. `http://10.0.0.2:8081`) for peer forwarding. */
+            peer_url?: string | null;
+            public_ip?: string | null;
+            /** @description Run `cloudflared` connectors with the shared Cloudflare Tunnel token on this primary. */
+            tunnel_enabled?: boolean | null;
+            /**
+             * Format: int64
+             * @description Number of `cloudflared` connectors (0 to 5) on this primary node.
+             */
+            tunnel_replicas?: number | null;
+        };
         CreateProject: {
             description?: string | null;
             name: string;
@@ -5607,6 +6064,13 @@ export interface components {
             join_token: string;
             server: components["schemas"]["BuilderView"];
         };
+        CreatedPrimaryNode: {
+            /** Format: date-time */
+            expires_at: string;
+            join_command: string;
+            join_token: string;
+            node: components["schemas"]["PrimaryNodeView"];
+        };
         CreatedServer: components["schemas"]["ServerView"] & {
             join_command?: string | null;
             join_token?: string | null;
@@ -5629,6 +6093,45 @@ export interface components {
             default_port: number;
             engine: string;
             versions: string[];
+        };
+        DatabaseHaNodeStatus: {
+            container_name?: string | null;
+            last_error?: string | null;
+            /** Format: date-time */
+            last_sync_at?: string | null;
+            /** Format: int64 */
+            replication_lag_bytes?: number | null;
+            /** Format: double */
+            replication_lag_seconds?: number | null;
+            role: string;
+            /** Format: uuid */
+            server_id: string;
+            server_name: string;
+            server_status: string;
+            state: string;
+            /** Format: date-time */
+            updated_at?: string | null;
+            wal_lsn?: string | null;
+        };
+        DatabaseHaView: {
+            eligible: boolean;
+            engine: string;
+            ha_enabled: boolean;
+            ha_last_error?: string | null;
+            ha_mode: string;
+            ha_opt_out: boolean;
+            /** Format: date-time */
+            ha_rolled_back_at?: string | null;
+            /** Format: date-time */
+            ha_transition_started_at?: string | null;
+            ha_transition_state: string;
+            nodes: components["schemas"]["DatabaseHaNodeStatus"][];
+            /** Format: uuid */
+            primary_server_id?: string | null;
+            read_replica_host?: string | null;
+            reason?: string | null;
+            /** Format: uuid */
+            service_id: string;
         };
         DatabaseInventoryEntry: {
             /** Format: double */
@@ -6244,6 +6747,11 @@ export interface components {
             title: string;
         };
         ExtractComposeDatabase: {
+            /**
+             * @description Optional explicit parallel HA choice after extraction (`true` enables HA right away,
+             *     `false` opts out of auto-HA, omitted follows the cluster's `auto_database_ha` setting).
+             */
+            enable_ha?: boolean | null;
             /** @description The running container ID returned by the preview. */
             expected_container_id: string;
             /** @description New service name in the stack's environment. */
@@ -6400,6 +6908,23 @@ export interface components {
              * @description Builds and stack actions the guard stopped since the panel started.
              */
             stopped_builds: number;
+        };
+        HaDatabaseSummary: {
+            engine: string;
+            ha_last_error?: string | null;
+            ha_mode: string;
+            /** Format: date-time */
+            ha_rolled_back_at?: string | null;
+            ha_transition_state: string;
+            nodes_ready: number;
+            nodes_total: number;
+            /** Format: uuid */
+            primary_server_id?: string | null;
+            primary_server_name?: string | null;
+            /** Format: uuid */
+            service_id: string;
+            service_name: string;
+            status: string;
         };
         HealthResponse: {
             product: string;
@@ -7006,6 +7531,19 @@ export interface components {
             internal_ip?: string | null;
             isolation: boolean;
         };
+        NodeTunnelReplicas: {
+            /** Format: int32 */
+            desired_replicas: number;
+            is_self: boolean;
+            kind: string;
+            replicas: components["schemas"]["TunnelReplica"][];
+            running_replicas: number;
+            /** Format: uuid */
+            server_id: string;
+            server_name: string;
+            status: string;
+            tunnel_enabled: boolean;
+        };
         PanelBackupConfig: {
             destination_ids: string[];
             enabled: boolean;
@@ -7043,6 +7581,7 @@ export interface components {
             encrypted: boolean;
             /** Format: uuid */
             job_id: string;
+            job_name: string;
             key: string;
             manifest?: unknown;
             presence: string;
@@ -7050,6 +7589,7 @@ export interface components {
             run_id: string;
             /** Format: int64 */
             size_bytes?: number | null;
+            target_kind: string;
             verification?: components["schemas"]["PanelBackupVerification"] | null;
             version?: string | null;
         };
@@ -7203,6 +7743,52 @@ export interface components {
             /** Format: int32 */
             target_port?: number | null;
         };
+        PrimaryJoinToken: {
+            /** Format: date-time */
+            expires_at: string;
+            join_command: string;
+            join_token: string;
+        };
+        PrimaryNodeView: {
+            cluster_version?: string | null;
+            /** Format: int32 */
+            cpu_count?: number | null;
+            /** Format: date-time */
+            created_at: string;
+            docker_version?: string | null;
+            has_pending_join_token: boolean;
+            hostname?: string | null;
+            /** Format: uuid */
+            id: string;
+            is_leader: boolean;
+            is_self: boolean;
+            /** Format: date-time */
+            join_token_expires_at?: string | null;
+            kind: string;
+            /** Format: date-time */
+            last_cluster_sync_at?: string | null;
+            /** Format: date-time */
+            last_heartbeat_at?: string | null;
+            /** Format: int64 */
+            memory_bytes?: number | null;
+            name: string;
+            os_info?: string | null;
+            peer_url?: string | null;
+            public_ip?: string | null;
+            status: string;
+            tunnel_enabled: boolean;
+            /** Format: int32 */
+            tunnel_replicas: number;
+            tunnel_replicas_detail: components["schemas"]["TunnelReplica"][];
+            /** Format: int32 */
+            tunnel_replicas_running: number;
+        };
+        PrimaryUpdateStarted: {
+            /** @description One-time Docker host command for versions predating the queue worker. */
+            bootstrap_command?: string | null;
+            /** Format: uuid */
+            history_id: string;
+        };
         ProjectView: {
             /** Format: date-time */
             created_at: string;
@@ -7210,6 +7796,10 @@ export interface components {
             /** Format: uuid */
             id: string;
             name: string;
+        };
+        PromoteDatabaseHa: {
+            /** Format: uuid */
+            target_server_id: string;
         };
         /** @description How one control-plane container is protected. */
         ProtectionView: {
@@ -7332,6 +7922,15 @@ export interface components {
             published_at?: string | null;
             version: string;
         };
+        ReplicatedServiceSummary: {
+            current_image?: string | null;
+            nodes_ready: number;
+            nodes_total: number;
+            /** Format: uuid */
+            service_id: string;
+            service_name: string;
+            status: string;
+        };
         /** @description Where a restore writes. */
         RestoreRequest: {
             /** @description Host path for bind and path backups. Defaults to the original path. */
@@ -7354,6 +7953,14 @@ export interface components {
         RollbackBody: {
             /** Format: uuid */
             deployment_id: string;
+        };
+        RotatePrimaryJoinToken: {
+            bridge_url?: string | null;
+            close_ports?: boolean | null;
+            database_mode?: string | null;
+            database_url?: string | null;
+            /** Format: int64 */
+            tunnel_replicas?: number | null;
         };
         RuleAction: {
             /**
@@ -7606,6 +8213,23 @@ export interface components {
             /** Format: int32 */
             window_secs: number;
         };
+        SaveStaticHost: {
+            /** Format: uuid */
+            certificate_id?: string | null;
+            host: string;
+            /** @description Either dedicated or shared; the mode cannot be changed after creation. */
+            mode: string;
+            overwrite_dns?: boolean | null;
+            routing_mode: string;
+            ssl_mode: string;
+        };
+        SaveStaticPage: {
+            /** Format: uuid */
+            host_id: string;
+            html: string;
+            name: string;
+            slug: string;
+        };
         SecurityFindingView: {
             /** Format: date-time */
             created_at: string;
@@ -7783,6 +8407,28 @@ export interface components {
             image_r2_keep_count?: number | null;
             /** Format: int32 */
             image_r2_keep_days?: number | null;
+            /** Format: uuid */
+            service_id: string;
+        };
+        ServiceNodeStatus: {
+            container_name?: string | null;
+            /** Format: int32 */
+            generation?: number | null;
+            image_ref?: string | null;
+            last_error?: string | null;
+            /** Format: uuid */
+            server_id: string;
+            server_name: string;
+            server_status: string;
+            state: string;
+            /** Format: date-time */
+            updated_at?: string | null;
+        };
+        ServiceReplicationView: {
+            cluster_replicated: boolean;
+            eligible: boolean;
+            nodes: components["schemas"]["ServiceNodeStatus"][];
+            reason?: string | null;
             /** Format: uuid */
             service_id: string;
         };
@@ -7998,6 +8644,35 @@ export interface components {
             /** @description Create the app under this organization instead of your own account. */
             organization?: string | null;
         };
+        StaticHost: {
+            /** Format: uuid */
+            certificate_id?: string | null;
+            host: string;
+            /** Format: uuid */
+            id: string;
+            mode: string;
+            routing_mode: string;
+            ssl_mode: string;
+        };
+        StaticPage: {
+            /** Format: uuid */
+            host_id: string;
+            html: string;
+            /** Format: uuid */
+            id: string;
+            mode: string;
+            name: string;
+            slug: string;
+        };
+        StaticPageSummary: {
+            /** Format: uuid */
+            host_id: string;
+            /** Format: uuid */
+            id: string;
+            mode: string;
+            name: string;
+            slug: string;
+        };
         StatsCounts: {
             /** Format: int64 */
             domains: number;
@@ -8092,6 +8767,28 @@ export interface components {
             rx_bytes?: number | null;
             /** Format: double */
             tx_bytes?: number | null;
+        };
+        StorageBackupVerification: {
+            compression?: string | null;
+            /** Format: uuid */
+            destination_id: string;
+            details?: unknown;
+            detected_format?: string | null;
+            encrypted?: boolean | null;
+            error?: string | null;
+            /** Format: date-time */
+            finished_at?: string | null;
+            /** Format: uuid */
+            id: string;
+            object_key: string;
+            /** Format: uuid */
+            run_id?: string | null;
+            sha256?: string | null;
+            /** Format: int64 */
+            size_bytes?: number | null;
+            /** Format: date-time */
+            started_at: string;
+            status: string;
         };
         SwitchEdgeProxy: {
             engine: components["schemas"]["EdgeEngine"];
@@ -8284,6 +8981,8 @@ export interface components {
             connections: components["schemas"]["TunnelConnection"][];
             image_overridden: boolean;
             latest_release?: components["schemas"]["CloudflaredRelease"] | null;
+            /** @description Per-primary-node connector containers across the cluster. */
+            node_replicas: components["schemas"]["NodeTunnelReplicas"][];
             pinned_version?: string | null;
             replica_error?: string | null;
             replicas: components["schemas"]["TunnelReplica"][];
@@ -8360,6 +9059,10 @@ export interface components {
             /** @description The latest release's signature and checksums were verified. */
             verified: boolean;
         };
+        UpdateClusterSettings: {
+            auto_database_ha?: boolean | null;
+            auto_database_ha_failover?: boolean | null;
+        };
         UpdateDatabase: {
             clear_public_port?: boolean | null;
             /** Format: int64 */
@@ -8368,6 +9071,9 @@ export interface components {
             nano_cpus?: number | null;
             /** Format: int32 */
             public_port?: number | null;
+        };
+        UpdateDatabaseHa: {
+            ha_enabled: boolean;
         };
         UpdateDomain: {
             basic_auth_password?: string | null;
@@ -8470,6 +9176,14 @@ export interface components {
         UpdatePlugin: {
             version?: string | null;
         };
+        UpdatePrimaryNode: {
+            name?: string | null;
+            peer_url?: string | null;
+            public_ip?: string | null;
+            tunnel_enabled?: boolean | null;
+            /** Format: int64 */
+            tunnel_replicas?: number | null;
+        };
         UpdateRetention: {
             /** @description Days to keep per source, 1 to 365. Sources not listed keep their value. */
             log_days?: {
@@ -8495,6 +9209,9 @@ export interface components {
             image_r2_keep_count?: number | null;
             /** Format: int32 */
             image_r2_keep_days?: number | null;
+        };
+        UpdateServiceReplication: {
+            cluster_replicated: boolean;
         };
         UpdateSettings: {
             auto_update: boolean;
@@ -8554,6 +9271,15 @@ export interface components {
             role: string;
             totp_enabled: boolean;
         };
+        VerifyBackupRun: {
+            /**
+             * Format: uuid
+             * @description Destination copy to verify. Defaults to the run's first available destination.
+             */
+            destination_id?: string | null;
+            /** @description Optional passphrase override if the job's stored passphrase has changed. */
+            passphrase?: string | null;
+        };
         VerifyEnvResult: {
             /** @description The value typed matches the saved one exactly. */
             matches: boolean;
@@ -8565,6 +9291,22 @@ export interface components {
         VerifyPanelBackup: {
             /** Format: uuid */
             destination_id: string;
+            /**
+             * @description Optional passphrase override when verifying an older backup encrypted
+             *     with a different passphrase than the job currently stores.
+             */
+            passphrase?: string | null;
+        };
+        VerifyStorageBackup: {
+            /** @description Optional 64-character hex SHA-256 digest to compare against the object. */
+            expected_checksum?: string | null;
+            /** @description Object key inside the S3 destination bucket to verify. */
+            key: string;
+            /**
+             * @description Optional passphrase for encrypted backups. When omitted for a backup
+             *     created by this panel, the matching job's saved passphrase is used.
+             */
+            passphrase?: string | null;
         };
         ZonePublishResult: {
             errors: string[];
@@ -9835,6 +10577,50 @@ export interface operations {
             };
         };
     };
+    "get_v1_backup-runs__id__verifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List verification results for a backup run */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageBackupVerification"][];
+                };
+            };
+        };
+    };
+    "post_v1_backup-runs__id__verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["VerifyBackupRun"];
+            };
+        };
+        responses: {
+            /** @description Non-destructively verify a completed backup run copy from its S3 destination */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageBackupVerification"];
+                };
+            };
+        };
+    };
     "post_v1_build-queue__id__cancel": {
         parameters: {
             query?: never;
@@ -10823,6 +11609,200 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CloudflareZone"][];
+                };
+            };
+        };
+    };
+    "get_v1_cluster_db-tunnel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authenticated WebSocket tunnel to PostgreSQL for bridged primary nodes */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    post_v1_cluster_join: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ClusterJoinRequest"];
+            };
+        };
+        responses: {
+            /** @description Exchange a one-time primary join token for cluster bootstrap credentials */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterJoinResponse"];
+                };
+            };
+        };
+    };
+    get_v1_cluster_primaries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List primary cluster nodes, shared tunnel status, and replicated services */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterOverview"];
+                };
+            };
+        };
+    };
+    post_v1_cluster_primaries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CreatePrimaryNode"];
+            };
+        };
+        responses: {
+            /** @description Create a peer primary node and generate its single-command deploy command */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedPrimaryNode"];
+                };
+            };
+        };
+    };
+    delete_v1_cluster_primaries__id_: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Remove a peer primary node from the cluster and revoke its cluster token */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    patch_v1_cluster_primaries__id_: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["UpdatePrimaryNode"];
+            };
+        };
+        responses: {
+            /** @description Update a primary node's shared tunnel replicas, enabled flag, or peer URL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrimaryNodeView"];
+                };
+            };
+        };
+    };
+    "post_v1_cluster_primaries__id__join-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RotatePrimaryJoinToken"];
+            };
+        };
+        responses: {
+            /** @description Rotate a primary node's one-time join token and single-command deploy command */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrimaryJoinToken"];
+                };
+            };
+        };
+    };
+    "get_v1_cluster_service-db-tunnel__id_": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authenticated WebSocket tunnel to an HA database primary container for peer standbys */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    patch_v1_cluster_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["UpdateClusterSettings"];
+            };
+        };
+        responses: {
+            /** @description Update cluster-wide automatic parallel database HA and failover settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterSettingsView"];
                 };
             };
         };
@@ -13011,6 +13991,70 @@ export interface operations {
             };
         };
     };
+    "get_v1_s3-destinations__id__verifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List recent storage backup verification results for an S3 destination (optional ?key= and ?limit=1..200) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageBackupVerification"][];
+                };
+            };
+        };
+    };
+    "get_v1_s3-destinations__id__verifications__verification_id_": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get one storage backup verification record by id */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageBackupVerification"];
+                };
+            };
+        };
+    };
+    "post_v1_s3-destinations__id__verify-backup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["VerifyStorageBackup"];
+            };
+        };
+        responses: {
+            /** @description Non-destructively verify any backup object stored in an S3 destination (SHA-256, optional decryption, decompression, and format/pg_restore/tar/settings validation) */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageBackupVerification"];
+                };
+            };
+        };
+    };
     get_v1_security_edge: {
         parameters: {
             query?: never;
@@ -13751,6 +14795,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ServiceView"];
+                };
+            };
+        };
+    };
+    "get_v1_services__id__database-ha": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Inspect parallel HA replication topology and lag for a database service */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseHaView"];
+                };
+            };
+        };
+    };
+    "patch_v1_services__id__database-ha": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["UpdateDatabaseHa"];
+            };
+        };
+        responses: {
+            /** @description Enable or disable parallel HA replication across primary nodes for a database service */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseHaView"];
+                };
+            };
+        };
+    };
+    "post_v1_services__id__database-ha_promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PromoteDatabaseHa"];
+            };
+        };
+        responses: {
+            /** @description Promote a standby primary node to become the active primary for an HA database */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseHaView"];
                 };
             };
         };
@@ -14588,6 +15700,50 @@ export interface operations {
             };
         };
     };
+    get_v1_services__id__replication: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Inspect active-active primary replication status for a service */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceReplicationView"];
+                };
+            };
+        };
+    };
+    patch_v1_services__id__replication: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["UpdateServiceReplication"];
+            };
+        };
+        responses: {
+            /** @description Enable or disable active-active replication across all primary nodes for a service */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceReplicationView"];
+                };
+            };
+        };
+    };
     post_v1_services__id__restart: {
         parameters: {
             query?: never;
@@ -15086,6 +16242,198 @@ export interface operations {
             };
         };
     };
+    "get_v1_static-page-hosts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List static page hostnames */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaticHost"][];
+                };
+            };
+        };
+    };
+    "post_v1_static-page-hosts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SaveStaticHost"];
+            };
+        };
+        responses: {
+            /** @description Create a dedicated or shared static page hostname */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaticHost"];
+                };
+            };
+        };
+    };
+    "put_v1_static-page-hosts__id_": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SaveStaticHost"];
+            };
+        };
+        responses: {
+            /** @description Update a static page hostname and routing */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaticHost"];
+                };
+            };
+        };
+    };
+    "delete_v1_static-page-hosts__id_": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delete a static hostname and its pages */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "get_v1_static-pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List static pages */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaticPageSummary"][];
+                };
+            };
+        };
+    };
+    "post_v1_static-pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SaveStaticPage"];
+            };
+        };
+        responses: {
+            /** @description Create a static HTML page */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaticPage"];
+                };
+            };
+        };
+    };
+    "get_v1_static-pages__id_": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read a static page and its HTML */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaticPage"];
+                };
+            };
+        };
+    };
+    "put_v1_static-pages__id_": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SaveStaticPage"];
+            };
+        };
+        responses: {
+            /** @description Replace a static page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaticPage"];
+                };
+            };
+        };
+    };
+    "delete_v1_static-pages__id_": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delete a static page */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     get_v1_stats_overview: {
         parameters: {
             query?: never;
@@ -15366,6 +16714,26 @@ export interface operations {
             };
         };
     };
+    post_v1_system_updates_primaries__id_: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Update an older online primary to the dashboard's signed release. Run the returned bootstrap command once on pre-0.31 hosts (admin, write) */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrimaryUpdateStarted"];
+                };
+            };
+        };
+    };
     put_v1_system_updates_settings: {
         parameters: {
             query?: never;
@@ -15606,6 +16974,24 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Agent install script (text/x-shellscript) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "get__install-primary.sh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Primary cluster node single-command install script (text/x-shellscript) */
             200: {
                 headers: {
                     [name: string]: unknown;

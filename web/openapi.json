@@ -7,7 +7,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "0.26.0"
+    "version": "0.31.0"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -1349,6 +1349,60 @@
         }
       }
     },
+    "/api/v1/backup-runs/{id}/verifications": {
+      "get": {
+        "tags": [
+          "backups"
+        ],
+        "summary": "List verification results for a backup run",
+        "operationId": "get_v1_backup-runs__id__verifications",
+        "responses": {
+          "200": {
+            "description": "List verification results for a backup run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StorageBackupVerification"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/backup-runs/{id}/verify": {
+      "post": {
+        "tags": [
+          "backups"
+        ],
+        "summary": "Non-destructively verify a completed backup run copy from its S3 destination",
+        "operationId": "post_v1_backup-runs__id__verify",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyBackupRun"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Non-destructively verify a completed backup run copy from its S3 destination",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageBackupVerification"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/build-queue/{id}/cancel": {
       "post": {
         "tags": [
@@ -2465,6 +2519,215 @@
                   "items": {
                     "$ref": "#/components/schemas/CloudflareZone"
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cluster/db-tunnel": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Authenticated WebSocket tunnel to PostgreSQL for bridged primary nodes",
+        "operationId": "get_v1_cluster_db-tunnel",
+        "responses": {
+          "101": {
+            "description": "Authenticated WebSocket tunnel to PostgreSQL for bridged primary nodes"
+          }
+        }
+      }
+    },
+    "/api/v1/cluster/join": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Exchange a one-time primary join token for cluster bootstrap credentials",
+        "operationId": "post_v1_cluster_join",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClusterJoinRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exchange a one-time primary join token for cluster bootstrap credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterJoinResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cluster/primaries": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "List primary cluster nodes, shared tunnel status, and replicated services",
+        "operationId": "get_v1_cluster_primaries",
+        "responses": {
+          "200": {
+            "description": "List primary cluster nodes, shared tunnel status, and replicated services",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterOverview"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Create a peer primary node and generate its single-command deploy command",
+        "operationId": "post_v1_cluster_primaries",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePrimaryNode"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Create a peer primary node and generate its single-command deploy command",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedPrimaryNode"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cluster/primaries/{id}": {
+      "delete": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Remove a peer primary node from the cluster and revoke its cluster token",
+        "operationId": "delete_v1_cluster_primaries__id_",
+        "responses": {
+          "204": {
+            "description": "Remove a peer primary node from the cluster and revoke its cluster token"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Update a primary node's shared tunnel replicas, enabled flag, or peer URL",
+        "operationId": "patch_v1_cluster_primaries__id_",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePrimaryNode"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Update a primary node's shared tunnel replicas, enabled flag, or peer URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrimaryNodeView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cluster/primaries/{id}/join-token": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Rotate a primary node's one-time join token and single-command deploy command",
+        "operationId": "post_v1_cluster_primaries__id__join-token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotatePrimaryJoinToken"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Rotate a primary node's one-time join token and single-command deploy command",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrimaryJoinToken"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cluster/service-db-tunnel/{id}": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Authenticated WebSocket tunnel to an HA database primary container for peer standbys",
+        "operationId": "get_v1_cluster_service-db-tunnel__id_",
+        "responses": {
+          "101": {
+            "description": "Authenticated WebSocket tunnel to an HA database primary container for peer standbys"
+          }
+        }
+      }
+    },
+    "/api/v1/cluster/settings": {
+      "patch": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Update cluster-wide automatic parallel database HA and failover settings",
+        "operationId": "patch_v1_cluster_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateClusterSettings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Update cluster-wide automatic parallel database HA and failover settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterSettingsView"
                 }
               }
             }
@@ -4876,6 +5139,81 @@
         }
       }
     },
+    "/api/v1/s3-destinations/{id}/verifications": {
+      "get": {
+        "tags": [
+          "backups"
+        ],
+        "summary": "List recent storage backup verification results for an S3 destination (optional ?key= and ?limit=1..200)",
+        "operationId": "get_v1_s3-destinations__id__verifications",
+        "responses": {
+          "200": {
+            "description": "List recent storage backup verification results for an S3 destination (optional ?key= and ?limit=1..200)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StorageBackupVerification"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/s3-destinations/{id}/verifications/{verification_id}": {
+      "get": {
+        "tags": [
+          "backups"
+        ],
+        "summary": "Get one storage backup verification record by id",
+        "operationId": "get_v1_s3-destinations__id__verifications__verification_id_",
+        "responses": {
+          "200": {
+            "description": "Get one storage backup verification record by id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageBackupVerification"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/s3-destinations/{id}/verify-backup": {
+      "post": {
+        "tags": [
+          "backups"
+        ],
+        "summary": "Non-destructively verify any backup object stored in an S3 destination (SHA-256, optional decryption, decompression, and format/pg_restore/tar/settings validation)",
+        "operationId": "post_v1_s3-destinations__id__verify-backup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyStorageBackup"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Non-destructively verify any backup object stored in an S3 destination (SHA-256, optional decryption, decompression, and format/pg_restore/tar/settings validation)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageBackupVerification"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/security/edge": {
       "get": {
         "tags": [
@@ -5675,6 +6013,85 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ServiceView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/database-ha": {
+      "get": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Inspect parallel HA replication topology and lag for a database service",
+        "operationId": "get_v1_services__id__database-ha",
+        "responses": {
+          "200": {
+            "description": "Inspect parallel HA replication topology and lag for a database service",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseHaView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Enable or disable parallel HA replication across primary nodes for a database service",
+        "operationId": "patch_v1_services__id__database-ha",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDatabaseHa"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Enable or disable parallel HA replication across primary nodes for a database service",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseHaView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/database-ha/promote": {
+      "post": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "Promote a standby primary node to become the active primary for an HA database",
+        "operationId": "post_v1_services__id__database-ha_promote",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteDatabaseHa"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Promote a standby primary node to become the active primary for an HA database",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseHaView"
                 }
               }
             }
@@ -6771,6 +7188,55 @@
         }
       }
     },
+    "/api/v1/services/{id}/replication": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Inspect active-active primary replication status for a service",
+        "operationId": "get_v1_services__id__replication",
+        "responses": {
+          "200": {
+            "description": "Inspect active-active primary replication status for a service",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceReplicationView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Enable or disable active-active replication across all primary nodes for a service",
+        "operationId": "patch_v1_services__id__replication",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateServiceReplication"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Enable or disable active-active replication across all primary nodes for a service",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceReplicationView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/services/{id}/restart": {
       "post": {
         "tags": [
@@ -7294,6 +7760,213 @@
         }
       }
     },
+    "/api/v1/static-page-hosts": {
+      "get": {
+        "tags": [
+          "edge"
+        ],
+        "summary": "List static page hostnames",
+        "operationId": "get_v1_static-page-hosts",
+        "responses": {
+          "200": {
+            "description": "List static page hostnames",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StaticHost"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "edge"
+        ],
+        "summary": "Create a dedicated or shared static page hostname",
+        "operationId": "post_v1_static-page-hosts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveStaticHost"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Create a dedicated or shared static page hostname",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaticHost"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/static-page-hosts/{id}": {
+      "put": {
+        "tags": [
+          "edge"
+        ],
+        "summary": "Update a static page hostname and routing",
+        "operationId": "put_v1_static-page-hosts__id_",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveStaticHost"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Update a static page hostname and routing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaticHost"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "edge"
+        ],
+        "summary": "Delete a static hostname and its pages",
+        "operationId": "delete_v1_static-page-hosts__id_",
+        "responses": {
+          "204": {
+            "description": "Delete a static hostname and its pages"
+          }
+        }
+      }
+    },
+    "/api/v1/static-pages": {
+      "get": {
+        "tags": [
+          "edge"
+        ],
+        "summary": "List static pages",
+        "operationId": "get_v1_static-pages",
+        "responses": {
+          "200": {
+            "description": "List static pages",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StaticPageSummary"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "edge"
+        ],
+        "summary": "Create a static HTML page",
+        "operationId": "post_v1_static-pages",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveStaticPage"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Create a static HTML page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaticPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/static-pages/{id}": {
+      "get": {
+        "tags": [
+          "edge"
+        ],
+        "summary": "Read a static page and its HTML",
+        "operationId": "get_v1_static-pages__id_",
+        "responses": {
+          "200": {
+            "description": "Read a static page and its HTML",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaticPage"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "edge"
+        ],
+        "summary": "Replace a static page",
+        "operationId": "put_v1_static-pages__id_",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveStaticPage"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Replace a static page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaticPage"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "edge"
+        ],
+        "summary": "Delete a static page",
+        "operationId": "delete_v1_static-pages__id_",
+        "responses": {
+          "204": {
+            "description": "Delete a static page"
+          }
+        }
+      }
+    },
     "/api/v1/stats/overview": {
       "get": {
         "tags": [
@@ -7578,6 +8251,27 @@
         }
       }
     },
+    "/api/v1/system/updates/primaries/{id}": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Update an older online primary to the dashboard's signed release. Run the returned bootstrap command once on pre-0.31 hosts (admin, write)",
+        "operationId": "post_v1_system_updates_primaries__id_",
+        "responses": {
+          "202": {
+            "description": "Update an older online primary to the dashboard's signed release. Run the returned bootstrap command once on pre-0.31 hosts (admin, write)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrimaryUpdateStarted"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/system/updates/settings": {
       "put": {
         "tags": [
@@ -7837,6 +8531,20 @@
         "responses": {
           "200": {
             "description": "Agent install script (text/x-shellscript)"
+          }
+        }
+      }
+    },
+    "/install-primary.sh": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Primary cluster node single-command install script (text/x-shellscript)",
+        "operationId": "get__install-primary.sh",
+        "responses": {
+          "200": {
+            "description": "Primary cluster node single-command install script (text/x-shellscript)"
           }
         }
       }
@@ -10075,7 +10783,9 @@
           "ssh_users",
           "ssh_configured",
           "ssh_ready",
-          "ssh_ca_public_key"
+          "ssh_ca_public_key",
+          "primary_nodes",
+          "cluster_replicas_running"
         ],
         "properties": {
           "access_configured": {
@@ -10096,6 +10806,11 @@
           "agent_bypass": {
             "type": "boolean"
           },
+          "cluster_replicas_running": {
+            "type": "integer",
+            "description": "Total running tunnel replicas reported across all primary nodes.",
+            "minimum": 0
+          },
           "connections": {
             "type": [
               "integer",
@@ -10114,6 +10829,11 @@
               "string",
               "null"
             ]
+          },
+          "primary_nodes": {
+            "type": "integer",
+            "description": "Number of primary nodes registered in the cluster (including this node).",
+            "minimum": 0
           },
           "published_hosts": {
             "type": "array",
@@ -10253,6 +10973,216 @@
           }
         }
       },
+      "ClusterJoinRequest": {
+        "type": "object",
+        "required": [
+          "join_token"
+        ],
+        "properties": {
+          "hostname": {
+            "type": "string"
+          },
+          "join_token": {
+            "type": "string"
+          }
+        }
+      },
+      "ClusterJoinResponse": {
+        "type": "object",
+        "required": [
+          "node_id",
+          "node_name",
+          "master_key_hex",
+          "database_mode",
+          "database_url",
+          "bridge_url_explicit",
+          "public_url",
+          "cookie_secure",
+          "close_ports",
+          "panel_version",
+          "panel_image",
+          "cache_image",
+          "edge_image"
+        ],
+        "properties": {
+          "bridge_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bridge_upstream": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bridge_url_explicit": {
+            "type": "boolean"
+          },
+          "cache_image": {
+            "type": "string"
+          },
+          "close_ports": {
+            "type": "boolean"
+          },
+          "cookie_secure": {
+            "type": "boolean"
+          },
+          "database_mode": {
+            "type": "string"
+          },
+          "database_url": {
+            "type": "string"
+          },
+          "edge_image": {
+            "type": "string"
+          },
+          "master_key_hex": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "node_name": {
+            "type": "string"
+          },
+          "panel_image": {
+            "type": "string"
+          },
+          "panel_version": {
+            "type": "string"
+          },
+          "peer_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "public_url": {
+            "type": "string"
+          },
+          "tunnel": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ClusterJoinTunnel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ClusterJoinTunnel": {
+        "type": "object",
+        "required": [
+          "tunnel_id",
+          "tunnel_token",
+          "cloudflared_image",
+          "replicas"
+        ],
+        "properties": {
+          "cloudflared_image": {
+            "type": "string"
+          },
+          "replicas": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "tunnel_id": {
+            "type": "string"
+          },
+          "tunnel_token": {
+            "type": "string"
+          }
+        }
+      },
+      "ClusterOverview": {
+        "type": "object",
+        "required": [
+          "tunnel_name",
+          "tunnel_published",
+          "auto_database_ha",
+          "auto_database_ha_failover",
+          "primaries",
+          "replicated_services",
+          "ha_databases"
+        ],
+        "properties": {
+          "auto_database_ha": {
+            "type": "boolean"
+          },
+          "auto_database_ha_failover": {
+            "type": "boolean"
+          },
+          "ha_databases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HaDatabaseSummary"
+            }
+          },
+          "primaries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrimaryNodeView"
+            }
+          },
+          "replicated_services": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReplicatedServiceSummary"
+            }
+          },
+          "self_node_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "total_connections": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "tunnel_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tunnel_name": {
+            "type": "string"
+          },
+          "tunnel_published": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ClusterSettingsView": {
+        "type": "object",
+        "required": [
+          "auto_database_ha",
+          "auto_database_ha_failover",
+          "auto_converted_count"
+        ],
+        "properties": {
+          "auto_converted_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "auto_database_ha": {
+            "type": "boolean"
+          },
+          "auto_database_ha_failover": {
+            "type": "boolean"
+          }
+        }
+      },
       "CompleteGithubApp": {
         "type": "object",
         "required": [
@@ -10276,6 +11206,10 @@
           "server_name",
           "kind",
           "online",
+          "panel_outdated",
+          "is_self",
+          "bootstrap_required",
+          "awaiting_bootstrap",
           "agent_outdated",
           "cache_outdated"
         ],
@@ -10289,6 +11223,12 @@
               "null"
             ]
           },
+          "awaiting_bootstrap": {
+            "type": "boolean"
+          },
+          "bootstrap_required": {
+            "type": "boolean"
+          },
           "cache_image": {
             "type": [
               "string",
@@ -10298,11 +11238,23 @@
           "cache_outdated": {
             "type": "boolean"
           },
+          "is_self": {
+            "type": "boolean"
+          },
           "kind": {
             "type": "string"
           },
           "online": {
             "type": "boolean"
+          },
+          "panel_outdated": {
+            "type": "boolean"
+          },
+          "panel_version": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "server_id": {
             "type": "string",
@@ -10399,9 +11351,15 @@
           "network_names",
           "storage_kind",
           "storage_name",
-          "data_directory"
+          "data_directory",
+          "ha_eligible",
+          "auto_ha_will_enable"
         ],
         "properties": {
+          "auto_ha_will_enable": {
+            "type": "boolean",
+            "description": "True when the cluster has `auto_database_ha` enabled with >= 2 online primaries,\nso extracting without an explicit override will enable parallel HA automatically."
+          },
           "container_id": {
             "type": "string"
           },
@@ -10417,6 +11375,17 @@
           },
           "engine": {
             "type": "string"
+          },
+          "ha_eligible": {
+            "type": "boolean",
+            "description": "Whether this database can run parallel HA standby replicas after extraction."
+          },
+          "ha_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Explanation when `ha_eligible` is false."
           },
           "image": {
             "type": "string"
@@ -10736,6 +11705,70 @@
           }
         }
       },
+      "CreatePrimaryNode": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "bridge_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional direct panel URL used by `db-bridge` to reach the database-hosting primary."
+          },
+          "close_ports": {
+            "type": "boolean",
+            "description": "Close public ports 80/443/3000 on this primary node (recommended when using Cloudflare Tunnel)."
+          },
+          "database_mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Database mode for this primary node: `bridge` (default, tunnels PostgreSQL over HTTPS/WSS)\nor `direct` (connects directly to a shared PostgreSQL URL)."
+          },
+          "database_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Custom shared PostgreSQL URL when `database_mode` is `direct`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "peer_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional direct HTTP origin URL (e.g. `http://10.0.0.2:8081`) for peer forwarding."
+          },
+          "public_ip": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tunnel_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Run `cloudflared` connectors with the shared Cloudflare Tunnel token on this primary."
+          },
+          "tunnel_replicas": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Number of `cloudflared` connectors (0 to 5) on this primary node."
+          }
+        }
+      },
       "CreateProject": {
         "type": "object",
         "required": [
@@ -11012,6 +12045,30 @@
           }
         }
       },
+      "CreatedPrimaryNode": {
+        "type": "object",
+        "required": [
+          "node",
+          "join_token",
+          "join_command",
+          "expires_at"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "join_command": {
+            "type": "string"
+          },
+          "join_token": {
+            "type": "string"
+          },
+          "node": {
+            "$ref": "#/components/schemas/PrimaryNodeView"
+          }
+        }
+      },
       "CreatedServer": {
         "allOf": [
           {
@@ -11119,6 +12176,162 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "DatabaseHaNodeStatus": {
+        "type": "object",
+        "required": [
+          "server_id",
+          "server_name",
+          "server_status",
+          "role",
+          "state"
+        ],
+        "properties": {
+          "container_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_sync_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "replication_lag_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "replication_lag_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "role": {
+            "type": "string"
+          },
+          "server_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "server_name": {
+            "type": "string"
+          },
+          "server_status": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "wal_lsn": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DatabaseHaView": {
+        "type": "object",
+        "required": [
+          "service_id",
+          "engine",
+          "ha_enabled",
+          "ha_opt_out",
+          "ha_mode",
+          "ha_transition_state",
+          "eligible",
+          "nodes"
+        ],
+        "properties": {
+          "eligible": {
+            "type": "boolean"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "ha_enabled": {
+            "type": "boolean"
+          },
+          "ha_last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ha_mode": {
+            "type": "string"
+          },
+          "ha_opt_out": {
+            "type": "boolean"
+          },
+          "ha_rolled_back_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "ha_transition_started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "ha_transition_state": {
+            "type": "string"
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DatabaseHaNodeStatus"
+            }
+          },
+          "primary_server_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "read_replica_host": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },
@@ -13125,6 +14338,13 @@
           "expected_container_id"
         ],
         "properties": {
+          "enable_ha": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Optional explicit parallel HA choice after extraction (`true` enables HA right away,\n`false` opts out of auto-HA, omitted follows the cluster's `auto_database_ha` setting)."
+          },
           "expected_container_id": {
             "type": "string",
             "description": "The running container ID returned by the preview."
@@ -13584,6 +14804,74 @@
             "format": "int64",
             "description": "Builds and stack actions the guard stopped since the panel started.",
             "minimum": 0
+          }
+        }
+      },
+      "HaDatabaseSummary": {
+        "type": "object",
+        "required": [
+          "service_id",
+          "service_name",
+          "engine",
+          "status",
+          "ha_mode",
+          "ha_transition_state",
+          "nodes_ready",
+          "nodes_total"
+        ],
+        "properties": {
+          "engine": {
+            "type": "string"
+          },
+          "ha_last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ha_mode": {
+            "type": "string"
+          },
+          "ha_rolled_back_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "ha_transition_state": {
+            "type": "string"
+          },
+          "nodes_ready": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "nodes_total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "primary_server_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "primary_server_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "service_name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
           }
         }
       },
@@ -15568,6 +16856,55 @@
           }
         }
       },
+      "NodeTunnelReplicas": {
+        "type": "object",
+        "required": [
+          "server_id",
+          "server_name",
+          "kind",
+          "status",
+          "is_self",
+          "tunnel_enabled",
+          "desired_replicas",
+          "running_replicas",
+          "replicas"
+        ],
+        "properties": {
+          "desired_replicas": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "is_self": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "replicas": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TunnelReplica"
+            }
+          },
+          "running_replicas": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "server_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "server_name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "tunnel_enabled": {
+            "type": "boolean"
+          }
+        }
+      },
       "PanelBackupConfig": {
         "type": "object",
         "required": [
@@ -15690,6 +17027,8 @@
         "required": [
           "run_id",
           "job_id",
+          "job_name",
+          "target_kind",
           "destination_id",
           "key",
           "created_at",
@@ -15712,6 +17051,9 @@
             "type": "string",
             "format": "uuid"
           },
+          "job_name": {
+            "type": "string"
+          },
           "key": {
             "type": "string"
           },
@@ -15729,6 +17071,9 @@
               "null"
             ],
             "format": "int64"
+          },
+          "target_kind": {
+            "type": "string"
           },
           "verification": {
             "oneOf": [
@@ -16337,6 +17682,178 @@
           }
         }
       },
+      "PrimaryJoinToken": {
+        "type": "object",
+        "required": [
+          "join_token",
+          "join_command",
+          "expires_at"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "join_command": {
+            "type": "string"
+          },
+          "join_token": {
+            "type": "string"
+          }
+        }
+      },
+      "PrimaryNodeView": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "status",
+          "is_self",
+          "is_leader",
+          "tunnel_enabled",
+          "tunnel_replicas",
+          "tunnel_replicas_running",
+          "tunnel_replicas_detail",
+          "has_pending_join_token",
+          "created_at"
+        ],
+        "properties": {
+          "cluster_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cpu_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "docker_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_pending_join_token": {
+            "type": "boolean"
+          },
+          "hostname": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_leader": {
+            "type": "boolean"
+          },
+          "is_self": {
+            "type": "boolean"
+          },
+          "join_token_expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "last_cluster_sync_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_heartbeat_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "memory_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "os_info": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "peer_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "public_ip": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "tunnel_enabled": {
+            "type": "boolean"
+          },
+          "tunnel_replicas": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "tunnel_replicas_detail": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TunnelReplica"
+            }
+          },
+          "tunnel_replicas_running": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "PrimaryUpdateStarted": {
+        "type": "object",
+        "required": [
+          "history_id"
+        ],
+        "properties": {
+          "bootstrap_command": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "One-time Docker host command for versions predating the queue worker."
+          },
+          "history_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "ProjectView": {
         "type": "object",
         "required": [
@@ -16359,6 +17876,18 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "PromoteDatabaseHa": {
+        "type": "object",
+        "required": [
+          "target_server_id"
+        ],
+        "properties": {
+          "target_server_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },
@@ -16822,6 +18351,42 @@
           }
         }
       },
+      "ReplicatedServiceSummary": {
+        "type": "object",
+        "required": [
+          "service_id",
+          "service_name",
+          "status",
+          "nodes_ready",
+          "nodes_total"
+        ],
+        "properties": {
+          "current_image": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nodes_ready": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "nodes_total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "service_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "service_name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
       "RestoreRequest": {
         "type": "object",
         "description": "Where a restore writes.",
@@ -16883,6 +18448,42 @@
           "deployment_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "RotatePrimaryJoinToken": {
+        "type": "object",
+        "properties": {
+          "bridge_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "close_ports": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "database_mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "database_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tunnel_replicas": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           }
         }
       },
@@ -17647,6 +19248,67 @@
           }
         }
       },
+      "SaveStaticHost": {
+        "type": "object",
+        "required": [
+          "host",
+          "mode",
+          "routing_mode",
+          "ssl_mode"
+        ],
+        "properties": {
+          "certificate_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "host": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "description": "Either dedicated or shared; the mode cannot be changed after creation."
+          },
+          "overwrite_dns": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "routing_mode": {
+            "type": "string"
+          },
+          "ssl_mode": {
+            "type": "string"
+          }
+        }
+      },
+      "SaveStaticPage": {
+        "type": "object",
+        "required": [
+          "host_id",
+          "slug",
+          "name",
+          "html"
+        ],
+        "properties": {
+          "host_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "html": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
       "SecurityFindingView": {
         "type": "object",
         "required": [
@@ -18194,6 +19856,95 @@
               "null"
             ],
             "format": "int32"
+          },
+          "service_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "ServiceNodeStatus": {
+        "type": "object",
+        "required": [
+          "server_id",
+          "server_name",
+          "server_status",
+          "state"
+        ],
+        "properties": {
+          "container_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "generation": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "image_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "server_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "server_name": {
+            "type": "string"
+          },
+          "server_status": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "ServiceReplicationView": {
+        "type": "object",
+        "required": [
+          "service_id",
+          "cluster_replicated",
+          "eligible",
+          "nodes"
+        ],
+        "properties": {
+          "cluster_replicated": {
+            "type": "boolean"
+          },
+          "eligible": {
+            "type": "boolean"
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServiceNodeStatus"
+            }
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "service_id": {
             "type": "string",
@@ -18907,6 +20658,103 @@
           }
         }
       },
+      "StaticHost": {
+        "type": "object",
+        "required": [
+          "id",
+          "host",
+          "mode",
+          "routing_mode",
+          "ssl_mode"
+        ],
+        "properties": {
+          "certificate_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "host": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "routing_mode": {
+            "type": "string"
+          },
+          "ssl_mode": {
+            "type": "string"
+          }
+        }
+      },
+      "StaticPage": {
+        "type": "object",
+        "required": [
+          "id",
+          "host_id",
+          "mode",
+          "slug",
+          "name",
+          "html"
+        ],
+        "properties": {
+          "host_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "html": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "StaticPageSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "host_id",
+          "mode",
+          "slug",
+          "name"
+        ],
+        "properties": {
+          "host_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
       "StatsCounts": {
         "type": "object",
         "required": [
@@ -19226,6 +21074,88 @@
               "null"
             ],
             "format": "double"
+          }
+        }
+      },
+      "StorageBackupVerification": {
+        "type": "object",
+        "required": [
+          "id",
+          "destination_id",
+          "object_key",
+          "status",
+          "started_at"
+        ],
+        "properties": {
+          "compression": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "destination_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "details": {},
+          "detected_format": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "encrypted": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "object_key": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string"
           }
         }
       },
@@ -19939,6 +21869,7 @@
         "required": [
           "connections",
           "replicas",
+          "node_replicas",
           "image_overridden",
           "update_available"
         ],
@@ -19980,6 +21911,13 @@
                 "type": "null"
               }
             ]
+          },
+          "node_replicas": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NodeTunnelReplicas"
+            },
+            "description": "Per-primary-node connector containers across the cluster."
           },
           "pinned_version": {
             "type": [
@@ -20296,6 +22234,23 @@
           }
         }
       },
+      "UpdateClusterSettings": {
+        "type": "object",
+        "properties": {
+          "auto_database_ha": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "auto_database_ha_failover": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
       "UpdateDatabase": {
         "type": "object",
         "properties": {
@@ -20326,6 +22281,17 @@
             ],
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "UpdateDatabaseHa": {
+        "type": "object",
+        "required": [
+          "ha_enabled"
+        ],
+        "properties": {
+          "ha_enabled": {
+            "type": "boolean"
           }
         }
       },
@@ -20685,6 +22651,42 @@
           }
         }
       },
+      "UpdatePrimaryNode": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "peer_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "public_ip": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tunnel_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "tunnel_replicas": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
       "UpdateRetention": {
         "type": "object",
         "properties": {
@@ -20778,6 +22780,17 @@
               "null"
             ],
             "format": "int32"
+          }
+        }
+      },
+      "UpdateServiceReplication": {
+        "type": "object",
+        "required": [
+          "cluster_replicated"
+        ],
+        "properties": {
+          "cluster_replicated": {
+            "type": "boolean"
           }
         }
       },
@@ -21015,6 +23028,26 @@
           }
         }
       },
+      "VerifyBackupRun": {
+        "type": "object",
+        "properties": {
+          "destination_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Destination copy to verify. Defaults to the run's first available destination."
+          },
+          "passphrase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional passphrase override if the job's stored passphrase has changed."
+          }
+        }
+      },
       "VerifyEnvResult": {
         "type": "object",
         "required": [
@@ -21050,6 +23083,39 @@
           "destination_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "passphrase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional passphrase override when verifying an older backup encrypted\nwith a different passphrase than the job currently stores."
+          }
+        }
+      },
+      "VerifyStorageBackup": {
+        "type": "object",
+        "required": [
+          "key"
+        ],
+        "properties": {
+          "expected_checksum": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional 64-character hex SHA-256 digest to compare against the object."
+          },
+          "key": {
+            "type": "string",
+            "description": "Object key inside the S3 destination bucket to verify."
+          },
+          "passphrase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional passphrase for encrypted backups. When omitted for a backup\ncreated by this panel, the matching job's saved passphrase is used."
           }
         }
       },

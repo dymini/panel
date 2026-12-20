@@ -292,7 +292,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           mkdir -p dist/agents
           mv dist/dymini-panel-agent-* dist/agents/
-          cp deploy/install.sh deploy/install-agent.sh deploy/install-cli.sh deploy/install-cli.ps1 dist/
+          cp deploy/install.sh deploy/install-agent.sh deploy/install-primary.sh deploy/install-cli.sh deploy/install-cli.ps1 dist/
           python3 - <<'PY'
           import os
           from pathlib import Path

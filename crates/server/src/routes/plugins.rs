@@ -886,7 +886,7 @@ async fn update_install(
     let installed = load_install(state, install.id).await?;
     configure_access(state, &installed, installed.access_enabled).await?;
     if let Some(job) = installed.backup_job_id {
-        sqlx::query("UPDATE backup_jobs SET consistency=consistency || $2 WHERE id=$1")
+        sqlx::query("UPDATE backup_jobs SET consistency_spec=consistency_spec || $2 WHERE id=$1")
             .bind(job)
             .bind(json!({"stop_service":true,"pre_hook":plugin.backup_hook(&release.version)}))
             .execute(&state.pool)

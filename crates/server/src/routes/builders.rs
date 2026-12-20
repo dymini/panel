@@ -114,7 +114,9 @@ pub struct BuilderJob {
     pub finished_at: Option<DateTime<Utc>>,
 }
 
-const BUILDERS: &str = "SELECT s.id, s.name, s.description, s.builder_enabled AS enabled,
+macro_rules! builders_sql {
+    () => {
+        "SELECT s.id, s.name, s.description, s.builder_enabled AS enabled,
     s.builder_max_jobs AS max_jobs, s.builder_paused AS paused, s.builder_draining AS draining,
     s.builder_cache_limit_bytes AS cache_limit_bytes, s.arch, s.builder_buildx AS buildx,
     s.builder_nixpacks AS nixpacks, s.agent_version AS version, s.last_heartbeat_at AS last_seen,
@@ -123,10 +125,16 @@ const BUILDERS: &str = "SELECT s.id, s.name, s.description, s.builder_enabled AS
      JOIN services app ON app.id = d.service_id WHERE q.status = 'queued'
        AND app.build_placement = 'builder' AND app.build_builder_id = s.id) AS queued_jobs,
     COALESCE((SELECT sum(c.size_bytes)::bigint FROM build_cache_entries c WHERE c.builder_id = s.id), 0) AS cache_bytes
-    FROM servers s WHERE s.kind = 'remote'";
-const JOBS: &str = "SELECT q.id, q.deployment_id, d.service_id, s.name AS service_name, q.builder_id,
+    FROM servers s WHERE s.kind = 'remote'"
+    };
+}
+macro_rules! jobs_sql {
+    () => {
+        "SELECT q.id, q.deployment_id, d.service_id, s.name AS service_name, q.builder_id,
     q.status, q.cancel_requested, q.disconnect_retries, q.created_at, q.started_at, q.finished_at
-    FROM build_queue q JOIN deployments d ON d.id = q.deployment_id JOIN services s ON s.id = d.service_id";
+    FROM build_queue q JOIN deployments d ON d.id = q.deployment_id JOIN services s ON s.id = d.service_id"
+    };
+}
 
 pub fn router() -> axum::Router<AppState> {
     axum::Router::new()
@@ -141,7 +149,7 @@ pub fn router() -> axum::Router<AppState> {
 }
 
 async fn builder(state: &AppState, id: Uuid) -> Result<BuilderView, ApiError> {
-    let mut view = sqlx::query_as::<_, BuilderView>(&format!("{BUILDERS} AND s.id = $1"))
+    let mut view = sqlx::query_as::<_, BuilderView>(concat!(builders_sql!(), " AND s.id = $1"))
         .bind(id)
         .fetch_optional(&state.pool)
         .await
@@ -158,14 +166,14 @@ async fn inventory(
     _auth: AuthUser,
 ) -> Result<Json<BuilderInventory>, ApiError> {
     let mut builders =
-        sqlx::query_as::<_, BuilderView>(&format!("{BUILDERS} ORDER BY s.name, s.id"))
+        sqlx::query_as::<_, BuilderView>(concat!(builders_sql!(), " ORDER BY s.name, s.id"))
             .fetch_all(&state.pool)
             .await
             .map_err(ApiError::database)?;
     for view in &mut builders {
         view.online = state.agents.session(view.id).is_some();
     }
-    let waiting_jobs = sqlx::query_as(&format!("{JOBS} WHERE q.status = 'queued' AND s.build_placement <> 'panel' ORDER BY q.created_at, q.id LIMIT 200"))
+    let waiting_jobs = sqlx::query_as(concat!(jobs_sql!(), " WHERE q.status = 'queued' AND s.build_placement <> 'panel' ORDER BY q.created_at, q.id LIMIT 200"))
         .fetch_all(&state.pool).await.map_err(ApiError::database)?;
     Ok(Json(BuilderInventory {
         builders,
@@ -367,7 +375,7 @@ async fn jobs(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<BuilderJob>>, ApiError> {
     builder(&state, id).await?;
-    let rows = sqlx::query_as(&format!("{JOBS} WHERE q.builder_id = $1 OR (q.status = 'queued' AND s.build_placement = 'builder' AND s.build_builder_id = $1) ORDER BY (q.status = 'running') DESC, q.created_at DESC, q.id LIMIT 100"))
+    let rows = sqlx::query_as(concat!(jobs_sql!(), " WHERE q.builder_id = $1 OR (q.status = 'queued' AND s.build_placement = 'builder' AND s.build_builder_id = $1) ORDER BY (q.status = 'running') DESC, q.created_at DESC, q.id LIMIT 100"))
         .bind(id).fetch_all(&state.pool).await.map_err(ApiError::database)?;
     Ok(Json(rows))
 }

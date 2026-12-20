@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -15,6 +17,52 @@ use uuid::Uuid;
 
 use super::catalog::{bad, conflict, core_error, not_found};
 use crate::{audit, auth::AuthUser, backup, error::ApiError, s3, state::AppState};
+
+pub(crate) const VERIFY_ADVISORY_LOCK_KEY: i64 = 782_644_926;
+
+/// Session-level PostgreSQL advisory lock held on a dedicated pooled connection
+/// so long-running downloads/verifications never hold an idle transaction open.
+pub(crate) struct VerifyLock {
+    conn: Option<sqlx::pool::PoolConnection<sqlx::Postgres>>,
+}
+
+impl VerifyLock {
+    pub(crate) async fn try_acquire(pool: &sqlx::PgPool) -> Result<Option<Self>, ApiError> {
+        let mut conn = pool.acquire().await.map_err(ApiError::database)?;
+        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+            .bind(VERIFY_ADVISORY_LOCK_KEY)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(ApiError::database)?;
+        if acquired {
+            Ok(Some(Self { conn: Some(conn) }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(crate) async fn release(mut self) {
+        if let Some(mut conn) = self.conn.take() {
+            let unlocked = sqlx::query_scalar::<_, bool>("SELECT pg_advisory_unlock($1)")
+                .bind(VERIFY_ADVISORY_LOCK_KEY)
+                .fetch_one(&mut *conn)
+                .await;
+            if !matches!(unlocked, Ok(true)) {
+                let _ = conn.close().await;
+            }
+        }
+    }
+}
+
+impl Drop for VerifyLock {
+    fn drop(&mut self) {
+        if let Some(mut conn) = self.conn.take() {
+            // Close on unexpected panic/drop so a locked session is never
+            // returned to the pool.
+            conn.close_on_drop();
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct PanelBackupHealth {
@@ -53,6 +101,8 @@ pub struct PanelBackupVerification {
 pub struct PanelBackupObject {
     pub run_id: Uuid,
     pub job_id: Uuid,
+    pub job_name: String,
+    pub target_kind: String,
     pub destination_id: Uuid,
     pub key: String,
     pub size_bytes: Option<i64>,
@@ -78,6 +128,10 @@ pub struct InventoryQuery {
 #[derive(Deserialize, ToSchema)]
 pub struct VerifyPanelBackup {
     pub destination_id: Uuid,
+    /// Optional passphrase override when verifying an older backup encrypted
+    /// with a different passphrase than the job currently stores.
+    #[serde(default)]
+    pub passphrase: Option<String>,
 }
 
 pub fn router() -> Router<AppState> {
@@ -277,40 +331,116 @@ async fn inventory(
     }
     let jobs: Vec<PanelBackupConfig> = sqlx::query_as("SELECT id,name,target_kind,schedule_cron,timezone,enabled,destination_ids,retention_spec AS retention,encryption_passphrase_enc IS NOT NULL AS encrypted,COALESCE(target_spec->'include_history'='true'::jsonb,false) AS includes_history FROM backup_jobs WHERE target_kind IN ('panel_db','panel_settings') ORDER BY created_at DESC")
         .fetch_all(&state.pool).await.map_err(ApiError::database)?;
-    let rows = sqlx::query("SELECT r.id,r.job_id,r.object_keys,r.destination_ids,r.size_bytes,r.finished_at,r.meta FROM backup_runs r WHERE r.kind='backup' AND r.status IN ('succeeded','partial') AND r.meta->>'target_kind' IN ('panel_db','panel_settings') ORDER BY r.created_at DESC LIMIT $1")
+    let rows = sqlx::query("SELECT r.id,r.job_id,j.name AS job_name,COALESCE(r.meta->>'target_kind',j.target_kind) AS target_kind,r.object_keys,r.destination_ids,r.size_bytes,COALESCE(r.finished_at,r.created_at) AS completed_at,r.meta FROM backup_runs r JOIN backup_jobs j ON j.id=r.job_id WHERE r.kind='backup' AND r.status IN ('succeeded','partial') AND r.meta->>'target_kind' IN ('panel_db','panel_settings') ORDER BY r.created_at DESC LIMIT $1")
         .bind(limit).fetch_all(&state.pool).await.map_err(ApiError::database)?;
+    let run_ids: Vec<Uuid> = rows
+        .iter()
+        .filter_map(|row| row.try_get::<Uuid, _>("id").ok())
+        .collect();
+    #[derive(sqlx::FromRow)]
+    struct VerificationRow {
+        run_id: Uuid,
+        destination_id: Uuid,
+        status: String,
+        started_at: DateTime<Utc>,
+        finished_at: Option<DateTime<Utc>>,
+        manifest: Option<Value>,
+        error: Option<String>,
+    }
+    let verification_rows: Vec<VerificationRow> = if run_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as("SELECT run_id,destination_id,status,started_at,finished_at,manifest,error FROM panel_backup_verifications WHERE run_id = ANY($1)")
+            .bind(&run_ids)
+            .fetch_all(&state.pool)
+            .await
+            .map_err(ApiError::database)?
+    };
+    let mut verifications: HashMap<(Uuid, Uuid), PanelBackupVerification> =
+        HashMap::with_capacity(verification_rows.len());
+    let mut stale_verifications: Vec<(Uuid, Uuid)> = Vec::new();
+    for VerificationRow {
+        run_id,
+        destination_id,
+        mut status,
+        started_at,
+        mut finished_at,
+        manifest,
+        mut error,
+    } in verification_rows
+    {
+        if status == "running" && Utc::now() - started_at > chrono::Duration::minutes(15) {
+            status = "failed".into();
+            finished_at = Some(Utc::now());
+            error = Some("Verification was interrupted; run it again.".into());
+            stale_verifications.push((run_id, destination_id));
+        }
+        verifications.insert(
+            (run_id, destination_id),
+            PanelBackupVerification {
+                status,
+                started_at,
+                finished_at,
+                manifest,
+                error,
+            },
+        );
+    }
+    for (run_id, destination_id) in stale_verifications {
+        let _ = sqlx::query(
+            "UPDATE panel_backup_verifications SET status='failed',finished_at=now(),error='Verification was interrupted; run it again.' WHERE run_id=$1 AND destination_id=$2 AND status='running'",
+        )
+        .bind(run_id)
+        .bind(destination_id)
+        .execute(&state.pool)
+        .await;
+    }
     let mut objects = Vec::new();
+    let mut dest_ids_needed = std::collections::HashSet::new();
     for row in rows {
         let run_id: Uuid = row.try_get("id").map_err(ApiError::database)?;
+        let job_id: Uuid = row.try_get("job_id").map_err(ApiError::database)?;
+        let job_name: String = row.try_get("job_name").map_err(ApiError::database)?;
+        let target_kind: String = row.try_get("target_kind").map_err(ApiError::database)?;
         let meta: Value = row.try_get("meta").map_err(ApiError::database)?;
         let keys: Vec<String> = row.try_get("object_keys").map_err(ApiError::database)?;
         let ids: Vec<Uuid> = row.try_get("destination_ids").map_err(ApiError::database)?;
+        let size_bytes: Option<i64> = row.try_get("size_bytes").map_err(ApiError::database)?;
+        let created_at: DateTime<Utc> = row.try_get("completed_at").map_err(ApiError::database)?;
         for destination_id in ids {
+            dest_ids_needed.insert(destination_id);
             for key in &keys {
-                let mut verification: Option<PanelBackupVerification> = sqlx::query_as("SELECT status,started_at,finished_at,manifest,error FROM panel_backup_verifications WHERE run_id=$1 AND destination_id=$2")
-                    .bind(run_id).bind(destination_id).fetch_optional(&state.pool).await.map_err(ApiError::database)?;
-                if let Some(v) = verification.as_mut().filter(|v| {
-                    v.status == "running"
-                        && Utc::now() - v.started_at > chrono::Duration::minutes(15)
-                }) {
-                    v.status = "failed".into();
-                    v.error = Some("Verification was interrupted; run it again.".into());
-                }
+                let verification =
+                    verifications
+                        .get(&(run_id, destination_id))
+                        .map(|v| PanelBackupVerification {
+                            status: v.status.clone(),
+                            started_at: v.started_at,
+                            finished_at: v.finished_at,
+                            manifest: v.manifest.clone(),
+                            error: v.error.clone(),
+                        });
                 let manifest = verification
                     .as_ref()
                     .and_then(|v| v.manifest.clone())
                     .or_else(|| meta.get("panel_manifest").filter(|m| !m.is_null()).cloned());
                 objects.push(PanelBackupObject {
                     run_id,
-                    job_id: row.try_get("job_id").map_err(ApiError::database)?,
+                    job_id,
+                    job_name: job_name.clone(),
+                    target_kind: target_kind.clone(),
                     destination_id,
                     key: key.clone(),
-                    size_bytes: row.try_get("size_bytes").map_err(ApiError::database)?,
-                    created_at: row.try_get("finished_at").map_err(ApiError::database)?,
+                    size_bytes,
+                    created_at,
                     encrypted: meta["encrypted"].as_bool().unwrap_or(false),
                     version: manifest
                         .as_ref()
-                        .and_then(|m| m["dymini_panel_version"].as_str())
+                        .and_then(|m| {
+                            m["dymini_panel_version"]
+                                .as_str()
+                                .or_else(|| m["rudder_version"].as_str())
+                        })
                         .map(str::to_owned),
                     manifest,
                     presence: "unavailable".into(),
@@ -319,28 +449,36 @@ async fn inventory(
             }
         }
     }
+    let mut loaded_destinations: HashMap<Uuid, s3::Destination> =
+        HashMap::with_capacity(dest_ids_needed.len());
+    for dest_id in dest_ids_needed {
+        if let Ok(dest) = s3::load_destination(&state, dest_id).await {
+            loaded_destinations.insert(dest_id, dest);
+        }
+    }
+    let loaded_destinations = std::sync::Arc::new(loaded_destinations);
     let objects = futures_util::stream::iter(objects)
         .map(|mut object| {
-            let state = state.clone();
+            let loaded = loaded_destinations.clone();
             async move {
-                if let Ok(destination) = s3::load_destination(&state, object.destination_id).await {
-                    match tokio::time::timeout(
-                        std::time::Duration::from_secs(5),
-                        destination
-                            .store
-                            .head(&object_store::path::Path::from(object.key.clone())),
-                    )
-                    .await
-                    {
-                        Ok(Ok(meta)) => {
-                            object.presence = "present".into();
-                            object.size_bytes = i64::try_from(meta.size).ok();
-                            object.created_at = meta.last_modified;
+                if let Some(destination) = loaded.get(&object.destination_id) {
+                    if let Ok(path) = s3::object_path(&object.key) {
+                        match tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            destination.store.head(&path),
+                        )
+                        .await
+                        {
+                            Ok(Ok(meta)) => {
+                                object.presence = "present".into();
+                                object.size_bytes = i64::try_from(meta.size).ok();
+                                object.created_at = meta.last_modified;
+                            }
+                            Ok(Err(object_store::Error::NotFound { .. })) => {
+                                object.presence = "missing".into()
+                            }
+                            _ => {}
                         }
-                        Ok(Err(object_store::Error::NotFound { .. })) => {
-                            object.presence = "missing".into()
-                        }
-                        _ => {}
                     }
                 }
                 object
@@ -385,10 +523,16 @@ async fn verify(
             "this run has no valid stored SHA-256 checksum",
         )
     })?;
-    if source.meta.encrypted && job.passphrase.is_none() {
+    let passphrase = body
+        .passphrase
+        .as_deref()
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .or(job.passphrase);
+    if source.meta.encrypted && passphrase.is_none() {
         return Err(conflict(
             "missing_passphrase",
-            "the job no longer has its backup passphrase",
+            "the job no longer has its backup passphrase; provide one to verify",
         ));
     }
     if source.meta.target_kind == "panel_db" && !source.meta.encrypted {
@@ -400,17 +544,12 @@ async fn verify(
     let destination = s3::load_destination(&state, body.destination_id).await?;
     let compression =
         dymini_panel_core::Compression::parse(&source.meta.compression).map_err(core_error)?;
-    let mut lock = state.pool.begin().await.map_err(ApiError::database)?;
-    let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(782644926)")
-        .fetch_one(&mut *lock)
-        .await
-        .map_err(ApiError::database)?;
-    if !acquired {
+    let Some(lock) = VerifyLock::try_acquire(&state.pool).await? else {
         return Err(conflict(
             "verification_busy",
             "a panel backup verification is already running",
         ));
-    }
+    };
     let verification: PanelBackupVerification = sqlx::query_as("INSERT INTO panel_backup_verifications(run_id,destination_id,status) VALUES($1,$2,'running') ON CONFLICT(run_id,destination_id) DO UPDATE SET status='running',started_at=now(),finished_at=NULL,manifest=NULL,error=NULL RETURNING status,started_at,finished_at,manifest,error")
         .bind(run).bind(body.destination_id).fetch_one(&state.pool).await.map_err(ApiError::database)?;
     audit::record(
@@ -424,72 +563,165 @@ async fn verify(
     )
     .await;
     tokio::spawn(async move {
-        let result = tokio::time::timeout(std::time::Duration::from_secs(600), async {
-            let stream = s3::download(destination.store, &source.key).await?;
-            crate::panel::verify_backup(
-                stream,
-                &checksum,
-                compression,
-                if source.meta.encrypted {
-                    job.passphrase.as_deref()
-                } else {
-                    None
-                },
-                source.meta.target_kind == "panel_settings",
-                &state.config,
-            )
-            .await
-            .map_err(|error| {
-                let text = error.to_string().to_lowercase();
-                dymini_panel_core::Error::Validation(
-                    if text.contains("checksum") {
-                        "Stored SHA-256 does not match the downloaded object."
-                    } else if text.contains("pg_restore") {
-                        "pg_restore --list failed; check PostgreSQL client compatibility."
-                    } else if text.contains("crypto") {
-                        "Decryption/authentication failed; check the saved passphrase."
-                    } else if text.contains("limit") || text.contains("exceeds") {
-                        "The verification size limit was exceeded."
-                    } else {
-                        "The archive, manifest, master key or settings export is invalid."
-                    }
-                    .into(),
-                )
-            })
-        })
+        run_panel_verification(
+            state,
+            run,
+            body.destination_id,
+            destination,
+            source,
+            checksum,
+            compression,
+            passphrase,
+            lock,
+        )
         .await;
-        let (status, manifest, error) = match result {
-            Ok(Ok(manifest)) => ("succeeded", Some(manifest), None),
-            Ok(Err(dymini_panel_core::Error::Validation(message))) => {
-                ("failed", None, Some(message))
-            }
-            Ok(Err(_)) => (
-                "failed",
-                None,
-                Some("The backup object could not be downloaded.".into()),
-            ),
-            Err(_) => (
-                "failed",
-                None,
-                Some("Verification timed out after ten minutes.".into()),
-            ),
+    });
+    Ok((StatusCode::ACCEPTED, Json(verification)))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_panel_verification(
+    state: AppState,
+    run: Uuid,
+    destination_id: Uuid,
+    destination: s3::Destination,
+    source: backup::SourceRun,
+    checksum: String,
+    compression: dymini_panel_core::Compression,
+    passphrase: Option<String>,
+    lock: VerifyLock,
+) {
+    let result = tokio::time::timeout(std::time::Duration::from_secs(600), async {
+        let stream = s3::download(destination.store, &source.key)
+            .await
+            .map_err(|_| {
+                dymini_panel_core::Error::Node("The backup object could not be downloaded.".into())
+            })?;
+        crate::panel::verify_backup(
+            stream,
+            &checksum,
+            compression,
+            if source.meta.encrypted {
+                passphrase.as_deref()
+            } else {
+                None
+            },
+            source.meta.target_kind == "panel_settings",
+            &state.config,
+        )
+        .await
+        .map_err(|error| {
+            dymini_panel_core::Error::Validation(crate::panel::classify_verify_error(&error))
+        })
+    })
+    .await;
+    let (status, manifest, error) = match result {
+        Ok(Ok(manifest)) => ("succeeded", Some(manifest), None),
+        Ok(Err(dymini_panel_core::Error::Validation(message))) => ("failed", None, Some(message)),
+        Ok(Err(dymini_panel_core::Error::Node(message))) => ("failed", None, Some(message)),
+        Ok(Err(_)) => (
+            "failed",
+            None,
+            Some("The backup object could not be downloaded.".into()),
+        ),
+        Err(_) => (
+            "failed",
+            None,
+            Some("Verification timed out after ten minutes.".into()),
+        ),
+    };
+    let _ = sqlx::query("UPDATE panel_backup_verifications SET status=$3,finished_at=now(),manifest=$4,error=$5 WHERE run_id=$1 AND destination_id=$2")
+        .bind(run).bind(destination_id).bind(status).bind(manifest).bind(&error).execute(&state.pool).await;
+    if error.is_some() {
+        crate::events::record(
+            &state.pool,
+            crate::events::Event::warning(
+                "backup.panel_verify_failed",
+                "Panel backup verification failed",
+            )
+            .payload(json!({"run_id":run,"destination_id":destination_id})),
+        )
+        .await;
+    }
+    lock.release().await;
+}
+
+/// Automatically verify newly uploaded panel backup copies when `verify_after_upload`
+/// is enabled on a `panel_db` or `panel_settings` job.
+pub(crate) fn spawn_auto_verify(state: AppState, run: Uuid, destination_ids: Vec<Uuid>) {
+    tokio::spawn(async move {
+        let Ok(source) = backup::load_source_run(&state, run).await else {
+            return;
         };
-        let _ = sqlx::query("UPDATE panel_backup_verifications SET status=$3,finished_at=now(),manifest=$4,error=$5 WHERE run_id=$1 AND destination_id=$2")
-            .bind(run).bind(body.destination_id).bind(status).bind(manifest).bind(&error).execute(&state.pool).await;
-        if error.is_some() {
-            crate::events::record(
-                &state.pool,
-                crate::events::Event::warning(
-                    "backup.panel_verify_failed",
-                    "Panel backup verification failed",
-                )
-                .payload(json!({"run_id":run,"destination_id":body.destination_id})),
+        let Ok(job) = backup::load_job(&state, source.job_id).await else {
+            return;
+        };
+        let checksum: Option<String> =
+            sqlx::query_scalar("SELECT checksum FROM backup_runs WHERE id=$1")
+                .bind(run)
+                .fetch_optional(&state.pool)
+                .await
+                .ok()
+                .flatten();
+        let Some(checksum) = checksum.filter(|c| c.len() == 64) else {
+            return;
+        };
+        let Ok(compression) = dymini_panel_core::Compression::parse(&source.meta.compression)
+        else {
+            return;
+        };
+        if source.meta.encrypted && job.passphrase.is_none() {
+            return;
+        }
+        for destination_id in destination_ids {
+            let Ok(destination) = s3::load_destination(&state, destination_id).await else {
+                continue;
+            };
+            // Wait briefly if another verification holds the lock.
+            let mut acquired = None;
+            for _ in 0..30 {
+                if let Ok(Some(lock)) = VerifyLock::try_acquire(&state.pool).await {
+                    acquired = Some(lock);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+            let Some(lock) = acquired else {
+                continue;
+            };
+            let inserted = sqlx::query(
+                "INSERT INTO panel_backup_verifications(run_id,destination_id,status) \
+                 VALUES($1,$2,'running') \
+                 ON CONFLICT(run_id,destination_id) DO UPDATE \
+                 SET status='running',started_at=now(),finished_at=NULL,manifest=NULL,error=NULL",
+            )
+            .bind(run)
+            .bind(destination_id)
+            .execute(&state.pool)
+            .await;
+            if inserted.is_err() {
+                lock.release().await;
+                continue;
+            }
+            run_panel_verification(
+                state.clone(),
+                run,
+                destination_id,
+                destination,
+                backup::SourceRun {
+                    job_id: source.job_id,
+                    key: source.key.clone(),
+                    destination_ids: source.destination_ids.clone(),
+                    meta: source.meta.clone(),
+                },
+                checksum.clone(),
+                compression,
+                job.passphrase.clone(),
+                lock,
             )
             .await;
         }
-        let _ = lock.commit().await;
     });
-    Ok((StatusCode::ACCEPTED, Json(verification)))
 }
 
 pub async fn monitor(state: &AppState) -> Result<(), sqlx::Error> {

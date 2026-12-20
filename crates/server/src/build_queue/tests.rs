@@ -239,11 +239,13 @@ async fn filters_capabilities_arch_status_and_respects_both_fallbacks(pool: PgPo
     ] {
         sqlx::query("UPDATE servers SET builder_enabled = TRUE, builder_paused = FALSE, builder_draining = FALSE, builder_buildx = TRUE, arch = $1 WHERE id = $2")
             .bind(std::env::consts::ARCH).bind(b).execute(&f.state.pool).await.unwrap();
-        sqlx::query(&format!("UPDATE servers SET {predicate} WHERE id = $1"))
-            .bind(b)
-            .execute(&f.state.pool)
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE servers SET {predicate} WHERE id = $1"
+        )))
+        .bind(b)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
         assert!(claim(&f.state).await.unwrap().is_none(), "{predicate}");
     }
     sqlx::query("UPDATE servers SET arch = $1, builder_nixpacks = FALSE WHERE id = $2")

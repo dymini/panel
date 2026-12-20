@@ -109,6 +109,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
         matchPrefixes: ["/network"],
         children: [
           { to: "/network/domains", label: msg("Domains"), icon: "globe" },
+          { to: "/network/static-pages", label: msg("Static pages"), icon: "globe" },
           { to: "/network/certificates", label: msg("Certificates"), icon: "lock" },
           { to: "/network/cache", label: msg("Cache"), icon: "zap" },
         ],

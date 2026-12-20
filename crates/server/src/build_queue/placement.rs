@@ -86,7 +86,7 @@ pub(super) async fn claim(state: &AppState) -> Result<Option<(Uuid, Uuid)>, ApiE
             .await?;
             continue;
         }
-        let arch = if row.target_kind == "local" {
+        let arch = if crate::nodes::is_primary_kind(&row.target_kind) {
             Some(std::env::consts::ARCH)
         } else {
             row.target_arch.as_deref()

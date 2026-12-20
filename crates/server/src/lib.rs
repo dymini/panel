@@ -11,7 +11,9 @@ mod build_queue;
 mod cache;
 mod cloudflare;
 mod cloudflare_zones;
+mod cluster;
 mod config;
+pub mod database_ha;
 mod db;
 mod deploy;
 mod docs;
@@ -39,6 +41,7 @@ mod security;
 mod shed;
 mod stacks;
 mod state;
+mod static_pages;
 pub mod telemetry;
 mod templates;
 mod tunnel;
@@ -52,6 +55,7 @@ use tower_http::trace::TraceLayer;
 
 pub use agent::serve as serve_agents;
 pub use build_queue::build_once;
+pub use cluster::run_db_bridge;
 pub use config::{Config, ConfigError, LogFormat, TrustedProxies};
 pub use db::ensure_partitions;
 pub use error::ApiError;
@@ -64,6 +68,7 @@ pub use monitor::{evaluate_alerts, insert_samples, Sample};
 pub use nodes::driver_for as node_driver;
 pub use panel::{Manifest as PanelManifest, RestoreOptions, RestoreReport};
 pub use state::AppState;
+pub use update::primary::{bootstrap_primary, receive as process_primary_update, receive_primary};
 pub use update::{
     apply_panel, check as check_for_update, run_updater, target_edge_image, update_components,
     UpdaterArgs,
@@ -80,10 +85,10 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     db::ensure_partitions(&pool)
         .await
         .context("ensure daily partitions")?;
-    db::ensure_local_server(&pool)
+    let self_server_id = db::ensure_self_server(&pool, config.node_id)
         .await
-        .context("ensure local server")?;
-    db::recover_interrupted(&pool)
+        .context("ensure primary server identity")?;
+    db::recover_interrupted(&pool, Some(self_server_id))
         .await
         .context("recover interrupted work")?;
     routes::account::prepare_setup_token(&pool, &config).await?;
@@ -92,14 +97,32 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         github_repo = %settings.github_repo,
         update_channel = %settings.update_channel,
         auto_update = settings.auto_update,
+        %self_server_id,
         "panel settings loaded"
     );
 
     let addr = config.bind;
     let state = AppState::new(pool, config);
+    state.set_self_server_id(self_server_id);
+    tokio::spawn(cluster::run_leader_election(state.clone()));
+    tokio::spawn(cluster::run_reconciler(state.clone()));
     cloudflare::refresh_mode(&state).await;
     logs::layer::install(state.logs.sender());
     start_log_pipeline(&state);
+    let mut static_addr = addr;
+    static_addr.set_port(state.config.static_origin_port);
+    let static_listener = TcpListener::bind(static_addr)
+        .await
+        .with_context(|| format!("bind static page origin {static_addr}"))?;
+    let static_app = static_page_router(state.clone());
+    tokio::spawn(async move {
+        if let Err(error) = axum::serve(static_listener, static_app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await
+        {
+            tracing::error!(%error, "static page origin stopped");
+        }
+    });
     let mut tunnel_addr = addr;
     tunnel_addr.set_port(dymini_panel_core::TUNNEL_ORIGIN_PORT);
     let tunnel_listener = TcpListener::bind(tunnel_addr)
@@ -120,19 +143,23 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
             tracing::error!(%error, "Cloudflare Tunnel origin stopped");
         }
     });
-    let retention_pool = state.pool.clone();
+    let retention_state = state.clone();
     tokio::spawn(async move {
         loop {
-            match logs::retention::run_once(&retention_pool).await {
-                Ok(report) if report.deleted_rows > 0 || !report.dropped_partitions.is_empty() => {
-                    tracing::info!(
-                        deleted = report.deleted_rows,
-                        dropped = ?report.dropped_partitions,
-                        "log retention applied"
-                    )
+            if retention_state.is_cluster_leader() {
+                match logs::retention::run_once(&retention_state.pool).await {
+                    Ok(report)
+                        if report.deleted_rows > 0 || !report.dropped_partitions.is_empty() =>
+                    {
+                        tracing::info!(
+                            deleted = report.deleted_rows,
+                            dropped = ?report.dropped_partitions,
+                            "log retention applied"
+                        )
+                    }
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!(%error, "log retention failed"),
                 }
-                Ok(_) => {}
-                Err(error) => tracing::warn!(%error, "log retention failed"),
             }
             tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
         }
@@ -160,18 +187,17 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let maintain_state = state.clone();
     tokio::spawn(async move {
         loop {
-            if let Err(error) = mcp::maintain(&maintain_state).await {
-                tracing::warn!(message = %error.public_message(), "agent login cleanup failed");
+            if maintain_state.is_cluster_leader() {
+                if let Err(error) = mcp::maintain(&maintain_state).await {
+                    tracing::warn!(message = %error.public_message(), "agent login cleanup failed");
+                }
             }
             tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
         }
     });
     let publish_state = state.clone();
     tokio::spawn(async move {
-        let local = sqlx::query_scalar!(r#"SELECT id FROM servers WHERE kind = 'local' LIMIT 1"#)
-            .fetch_optional(&publish_state.pool)
-            .await;
-        if let Ok(Some(id)) = local {
+        if let Ok(Some(id)) = publish_state.self_server_id().await {
             if let Err(error) = routes::catalog::probe(&publish_state, id).await {
                 tracing::warn!(message = %error.public_message(), "local Docker probe failed");
             }
@@ -181,10 +207,38 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         }
     });
     let watch_state = state.clone();
+    let other_primary_online: bool = sqlx::query_scalar(
+        "SELECT EXISTS( \
+            SELECT 1 FROM servers \
+            WHERE kind IN ('local', 'primary') \
+              AND id <> $1 \
+              AND status = 'online' \
+              AND last_heartbeat_at > now() - INTERVAL '45 seconds' \
+        )",
+    )
+    .bind(self_server_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(false);
+    if !other_primary_online {
+        match backup::recover_interrupted(&state.pool).await {
+            Ok((0, 0, 0)) => {}
+            Ok((runs, panel_v, storage_v)) => tracing::info!(
+                runs,
+                panel_verifications = panel_v,
+                storage_verifications = storage_v,
+                "recovered interrupted backup tasks from previous run"
+            ),
+            Err(error) => tracing::warn!(%error, "could not recover interrupted backup tasks"),
+        }
+    }
     let backup_state = state.clone();
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            if !backup_state.is_cluster_leader() {
+                continue;
+            }
             match backup::schedule_once(&backup_state).await {
                 Ok(0) => {}
                 Ok(started) => tracing::info!(started, "scheduled backups started"),
@@ -211,6 +265,9 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+            if !watch_state.is_cluster_leader() {
+                continue;
+            }
             if let Err(error) = deploy::watch_once(&watch_state).await {
                 tracing::warn!(%error, "image watch query failed");
             }
@@ -257,23 +314,40 @@ pub fn start_monitoring(state: &AppState) {
     tokio::spawn(monitor::run(state.clone()));
     tokio::spawn(monitor::databases::run(state.clone()));
     tokio::spawn(routes::host_health::run(state.clone()));
-    tokio::spawn(monitor::notify::run(
-        state.pool.clone(),
-        state.cipher.clone(),
-        state.config.notification_allow_private,
-    ));
-    let pool = state.pool.clone();
+    let notify_state = state.clone();
+    tokio::spawn(async move {
+        loop {
+            if notify_state.is_cluster_leader() {
+                if let Err(error) = monitor::notify::deliver_once(
+                    &notify_state.pool,
+                    &notify_state.cipher,
+                    notify_state.config.notification_allow_private,
+                )
+                .await
+                {
+                    tracing::warn!(%error, "notification delivery query failed");
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    });
+    let rollup_state = state.clone();
     tokio::spawn(async move {
         let mut last_retention: Option<std::time::Instant> = None;
         loop {
-            if let Err(error) = monitor::rollup::rollup_once(&pool, chrono::Utc::now()).await {
-                tracing::warn!(%error, "metrics rollup failed");
-            }
-            if last_retention.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(3600))
-            {
-                last_retention = Some(std::time::Instant::now());
-                if let Err(error) = monitor::rollup::retention_once(&pool).await {
-                    tracing::warn!(%error, "metrics retention failed");
+            if rollup_state.is_cluster_leader() {
+                if let Err(error) =
+                    monitor::rollup::rollup_once(&rollup_state.pool, chrono::Utc::now()).await
+                {
+                    tracing::warn!(%error, "metrics rollup failed");
+                }
+                if last_retention
+                    .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(3600))
+                {
+                    last_retention = Some(std::time::Instant::now());
+                    if let Err(error) = monitor::rollup::retention_once(&rollup_state.pool).await {
+                        tracing::warn!(%error, "metrics retention failed");
+                    }
                 }
             }
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
@@ -354,6 +428,7 @@ pub fn router(state: AppState) -> axum::Router {
         .merge(routes::access::router())
         .merge(routes::security::router())
         .merge(routes::cloudflare::router())
+        .merge(routes::cluster::router())
         .merge(routes::catalog::router())
         .merge(routes::builders::router())
         .merge(routes::edge::router())
@@ -372,6 +447,7 @@ pub fn router(state: AppState) -> axum::Router {
         .merge(routes::images::router())
         .merge(routes::image_overview::router())
         .merge(routes::stacks::router())
+        .merge(routes::static_pages::router())
         .merge(routes::plugins::router())
         .merge(routes::cache::router())
         .merge(routes::logs::router())
@@ -411,6 +487,13 @@ pub fn router(state: AppState) -> axum::Router {
             state,
             cloudflare::enforce_access,
         ))
+}
+
+/// Origin for static routes. It never serves the panel, including unknown hosts.
+pub fn static_page_router(state: AppState) -> axum::Router {
+    axum::Router::new()
+        .fallback(static_pages::serve)
+        .with_state(state)
 }
 
 async fn shutdown_signal() {

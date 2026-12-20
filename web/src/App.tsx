@@ -41,6 +41,9 @@ const CloudflarePanel = lazy(() =>
 const DomainsPage = lazy(() =>
   import("./pages/DomainsPage").then((m) => ({ default: m.DomainsPage })),
 );
+const StaticPagesPage = lazy(() =>
+  import("./pages/StaticPagesPage").then((m) => ({ default: m.StaticPagesPage })),
+);
 const CertificatesPage = lazy(() =>
   import("./pages/CertificatesPage").then((m) => ({ default: m.CertificatesPage })),
 );
@@ -201,6 +204,7 @@ function AppRoutes() {
         {/* Network */}
         <Route path="network" element={<Navigate to="/network/domains" replace />} />
         <Route path="network/domains" element={<DomainsPage />} />
+        <Route path="network/static-pages" element={<StaticPagesPage />} />
         <Route path="network/certificates" element={<CertificatesPage />} />
         <Route path="network/cache" element={<CachePoliciesPage />} />
 

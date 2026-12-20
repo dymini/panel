@@ -141,23 +141,44 @@ function ExtractionDialog({
   const queryClient = useQueryClient();
   const path = `${connectionPath(stackId, component.name)}/extraction`;
   const [name, setName] = useState(component.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 63));
+  const [enableHaOverride, setEnableHaOverride] = useState<boolean | null>(null);
   const preview = useQuery({
     queryKey: ["compose-database-extraction", stackId, component.name],
     queryFn: () => api<Schemas["ComposeDatabaseExtraction"]>(path),
     retry: false,
     staleTime: 0,
   });
+  const effectiveEnableHa = preview.data?.ha_eligible
+    ? (enableHaOverride ?? preview.data.auto_ha_will_enable)
+    : false;
   const extraction = useMutation({
     mutationFn: (containerId: string) => api<Schemas["ServiceView"]>(path, {
       method: "POST",
-      body: JSON.stringify({ name, expected_container_id: containerId }),
+      body: JSON.stringify({
+        name,
+        expected_container_id: containerId,
+        ...(preview.data?.ha_eligible ? { enable_ha: effectiveEnableHa } : {}),
+      }),
     }),
     onSuccess: (service) => {
-      for (const queryKey of [composeComponentsKey(stackId), ["service", stackId], ["stack", stackId], ["services"], ["database-inventory"], ["db-settings", service.id]]) {
+      for (const queryKey of [
+        composeComponentsKey(stackId),
+        ["service", stackId],
+        ["stack", stackId],
+        ["services"],
+        ["database-inventory"],
+        ["db-settings", service.id],
+        ["database-ha", service.id],
+        ["cluster", "primaries"],
+      ]) {
         void queryClient.invalidateQueries({ queryKey });
       }
-      toast.success(t("Database moved to its own service"));
-      navigate(`/services/${service.id}?tab=db_health`);
+      toast.success(
+        effectiveEnableHa
+          ? t("Database converted to a managed service with parallel HA enabled")
+          : t("Database moved to its own service"),
+      );
+      navigate(effectiveEnableHa ? `/services/${service.id}?tab=general` : `/services/${service.id}?tab=db_health`);
     },
   });
   return (
@@ -176,13 +197,37 @@ function ExtractionDialog({
             { label: t("Container"), value: preview.data.container_name, mono: true },
             { label: t("Storage"), value: preview.data.storage_name, mono: true },
             { label: t("Networks"), value: preview.data.network_names.join(", ") || "—", mono: true },
+            {
+              label: t("Parallel HA"),
+              value: preview.data.ha_eligible
+                ? (preview.data.auto_ha_will_enable
+                    ? t("Ready — will enable parallel HA across primary nodes")
+                    : t("Ready after conversion"))
+                : (preview.data.ha_reason ?? t("Not eligible")),
+            },
           ]} />
           <Field label={t("Service name")}>
             <TextInput required value={name} maxLength={63} onChange={(event) => setName(event.target.value)} />
           </Field>
+          {preview.data.ha_eligible && (
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={effectiveEnableHa}
+                disabled={extraction.isPending}
+                onChange={(event) => setEnableHaOverride(event.target.checked)}
+              />
+              <span>
+                {t("Enable parallel HA standby replication on peer primary nodes right after conversion")}
+              </span>
+            </label>
+          )}
           {extraction.error && <Alert tone="error">{errorMessage(extraction.error, t("Could not extract the database"))}</Alert>}
           <div className="flex flex-wrap gap-2">
-            <Button type="submit" disabled={preview.isFetching || extraction.isPending}>{t("Extract as a service")}</Button>
+            <Button type="submit" disabled={preview.isFetching || extraction.isPending}>
+              {effectiveEnableHa ? t("Convert to managed HA service") : t("Extract as a service")}
+            </Button>
             <Button variant="secondary" type="button" disabled={extraction.isPending} onClick={onClose}>{t("Cancel")}</Button>
           </div>
         </form>

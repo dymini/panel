@@ -356,6 +356,7 @@ async fn add_preview_domain(
     let nonce = hex::encode(dymini_panel_core::random_bytes::<4>());
     let host = preview_hostname(name, &nonce, server.public_ip.as_deref().unwrap_or(""))
         .map_err(|error| bad("invalid", error.to_string()))?;
+    crate::routes::static_pages::ensure_not_static(&state.pool, &host).await?;
     let compose_service = match stacks::domain_target(state, service_id, None).await {
         Ok(service) => service,
         Err(error) => {

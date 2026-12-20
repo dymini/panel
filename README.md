@@ -115,7 +115,7 @@ The API is described by the OpenAPI document served at `/api/openapi.json`, with
 
 ## Develop
 
-You need Rust 1.88, pnpm 10, Node 22, PostgreSQL 16, and Docker. Copy `.env.example` and export the variables, then:
+You need Rust 1.94, pnpm 10, Node 22, PostgreSQL 16, and Docker. Copy `.env.example` and export the variables, then:
 
 ```bash
 cargo fmt --all

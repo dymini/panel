@@ -130,7 +130,14 @@ pub async fn deploy_service(
     .await
     .map_err(ApiError::database)?
     .ok_or_else(|| not_found("server not found"))?;
-    if server_kind != "local" && state.agents.session(service.server_id).is_none() {
+    if crate::nodes::is_primary_kind(&server_kind) {
+        if !crate::nodes::is_self_server(state, service.server_id).await? {
+            return Err(conflict(
+                "peer_primary_node",
+                "this service is assigned to a peer primary node; enable active-active replication or deploy on its assigned primary node",
+            ));
+        }
+    } else if state.agents.session(service.server_id).is_none() {
         return Err(conflict(
             "remote_unavailable",
             "the agent for this server is not connected",
@@ -275,6 +282,16 @@ pub async fn deploy_service(
             record_running(&state, service_id, &saved)
                 .await
                 .map_err(|error| dymini_panel_core::Error::Node(error.public_message()))?;
+            let _ = record_node_container(
+                &state.pool,
+                service_id,
+                server_id,
+                &saved.container_id,
+                &saved.container_name,
+                &saved.image,
+                saved.generation,
+            )
+            .await;
             if let Err(error) = publish_server(&state, server_id).await {
                 restore_previous(
                     &state,
@@ -394,7 +411,14 @@ pub(crate) async fn deploy_r2_stream(
     .await
     .map_err(ApiError::database)?
     .ok_or_else(|| not_found("server not found"))?;
-    if server_kind != "local" && state.agents.session(service.server_id).is_none() {
+    if crate::nodes::is_primary_kind(&server_kind) {
+        if !crate::nodes::is_self_server(state, service.server_id).await? {
+            return Err(conflict(
+                "peer_primary_node",
+                "this service is assigned to a peer primary node; enable active-active replication or deploy on its assigned primary node",
+            ));
+        }
+    } else if state.agents.session(service.server_id).is_none() {
         return Err(conflict(
             "remote_unavailable",
             "the agent for this server is not connected",
@@ -629,6 +653,16 @@ async fn roll_loaded_image(
             record_running(&state, service_id, &saved)
                 .await
                 .map_err(|error| dymini_panel_core::Error::Node(error.public_message()))?;
+            let _ = record_node_container(
+                &state.pool,
+                service_id,
+                server_id,
+                &saved.container_id,
+                &saved.container_name,
+                &saved.image,
+                saved.generation,
+            )
+            .await;
             if let Err(error) = publish_server(&state, server_id).await {
                 restore_previous(
                     &state,
@@ -1442,4 +1476,262 @@ fn deployment_view(row: DeploymentRow) -> DeploymentView {
         finished_at: row.finished_at,
         created_at: row.created_at,
     }
+}
+
+pub(crate) async fn record_node_container(
+    pool: &sqlx::PgPool,
+    service_id: Uuid,
+    server_id: Uuid,
+    container_id: &str,
+    container_name: &str,
+    image_ref: &str,
+    generation: i32,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO service_node_containers \
+            (service_id, server_id, container_id, container_name, image_ref, generation, state, last_error, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'running', NULL, now()) \
+         ON CONFLICT (service_id, server_id) DO UPDATE SET \
+            container_id = EXCLUDED.container_id, \
+            container_name = EXCLUDED.container_name, \
+            image_ref = EXCLUDED.image_ref, \
+            generation = EXCLUDED.generation, \
+            state = 'running', \
+            last_error = NULL, \
+            updated_at = now()",
+    )
+    .bind(service_id)
+    .bind(server_id)
+    .bind(container_id)
+    .bind(container_name)
+    .bind(image_ref)
+    .bind(generation)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Converge a replicated application service onto this primary node when it is
+/// missing, behind the latest generation, or its local container is not running.
+pub(crate) async fn reconcile_replicated_service(
+    state: &AppState,
+    self_server_id: Uuid,
+    service_id: Uuid,
+) -> Result<bool, ApiError> {
+    #[derive(sqlx::FromRow)]
+    struct ReplicatedRow {
+        id: Uuid,
+        name: String,
+        server_id: Uuid,
+        spec: Value,
+        current_image: Option<String>,
+        desired_generation: i32,
+    }
+    let Some(service): Option<ReplicatedRow> = sqlx::query_as(
+        "SELECT s.id, s.name, s.server_id, s.spec, s.current_image, \
+                COALESCE((SELECT MAX(sc.generation) FROM service_containers sc WHERE sc.service_id = s.id AND sc.state = 'running'), 1) AS desired_generation \
+         FROM services s \
+         JOIN servers sv ON sv.id = s.server_id \
+         WHERE s.id = $1 \
+           AND s.kind = 'application' \
+           AND s.cluster_replicated = TRUE \
+           AND s.status = 'running' \
+           AND s.current_image IS NOT NULL \
+           AND sv.kind IN ('local', 'primary')",
+    )
+    .bind(service_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::database)?
+    else {
+        return Ok(false);
+    };
+    let Some(image) = service.current_image.filter(|v| !v.is_empty()) else {
+        return Ok(false);
+    };
+    let existing: Option<(String, String, i32, String)> = sqlx::query_as(
+        "SELECT container_id, container_name, generation, state \
+         FROM service_node_containers \
+         WHERE service_id = $1 AND server_id = $2",
+    )
+    .bind(service_id)
+    .bind(self_server_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+
+    if let Some((ref cid, ref cname, generation, ref node_state)) = existing {
+        if generation >= service.desired_generation
+            && node_state == "running"
+            && state
+                .local_driver
+                .container_running(cname)
+                .await
+                .unwrap_or(false)
+        {
+            return Ok(false);
+        }
+        // On the owning primary node, if the primary container is already running, backfill node tracking.
+        if service.server_id == self_server_id
+            && state
+                .local_driver
+                .container_running(cid)
+                .await
+                .unwrap_or(false)
+        {
+            let _ = record_node_container(
+                &state.pool,
+                service.id,
+                self_server_id,
+                cid,
+                cname,
+                &image,
+                service.desired_generation,
+            )
+            .await;
+            return Ok(false);
+        }
+    }
+
+    if let Err(error) = validate_image_ref(&image) {
+        record_node_error(
+            &state.pool,
+            service.id,
+            self_server_id,
+            &image,
+            service.desired_generation,
+            &error.to_string(),
+        )
+        .await;
+        return Err(core_error(error));
+    }
+    let name = container_name(&service.name, service.desired_generation).map_err(core_error)?;
+    let auth = registry_auth(state, &image, None).await?;
+    let env = access_env(state, service.id, runtime_env(state, service.id).await?).await;
+    let resources = resources_from_spec(&service.spec)?;
+    let plan = RolloutPlan {
+        container_name: name.clone(),
+        image: image.clone(),
+        env,
+        command: resources.command,
+        ports: dymini_panel_core::isolated_ports(
+            resources.ports,
+            dymini_panel_core::network_isolation_enabled(&service.spec),
+        ),
+        volumes: resources.volumes,
+        memory_bytes: resources.memory_bytes,
+        nano_cpus: resources.nano_cpus,
+        restart: resources.restart,
+        network: Some(PROXY_NETWORK.into()),
+        labels: vec![
+            ("dymini-panel.managed".into(), "true".into()),
+            ("dymini-panel.service".into(), service.id.to_string()),
+            ("dymini-panel.replicated".into(), "true".into()),
+        ],
+        auth,
+        health: HealthSpec::none(30),
+        skip_pull: false,
+    };
+    let previous_id = existing.as_ref().map(|(cid, _, _, _)| cid.as_str());
+    let pool = state.pool.clone();
+    let outcome = rollout(state.local_driver.as_ref(), &plan, previous_id, |started| {
+        let pool = pool.clone();
+        let container_id = started.id.clone();
+        let container_name = name.clone();
+        let image = image.clone();
+        let generation = service.desired_generation;
+        async move {
+            record_node_container(
+                &pool,
+                service.id,
+                self_server_id,
+                &container_id,
+                &container_name,
+                &image,
+                generation,
+            )
+            .await
+            .map_err(|e| dymini_panel_core::Error::Node(e.to_string()))
+        }
+    })
+    .await;
+    match outcome {
+        Ok(_) => {
+            crate::publish::publish_local_routes(state).await?;
+            Ok(true)
+        }
+        Err(error) => {
+            let message = error.to_string();
+            record_node_error(
+                &state.pool,
+                service.id,
+                self_server_id,
+                &image,
+                service.desired_generation,
+                &message,
+            )
+            .await;
+            Err(core_error(error))
+        }
+    }
+}
+
+/// Remove local replica containers on a peer primary node when replication is turned off
+/// for a service that belongs to another primary node.
+pub(crate) async fn cleanup_unreplicated_node_containers(
+    state: &AppState,
+    self_server_id: Uuid,
+) -> Result<(), ApiError> {
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT snc.service_id, snc.container_id \
+         FROM service_node_containers snc \
+         JOIN services s ON s.id = snc.service_id \
+         WHERE snc.server_id = $1 \
+           AND s.server_id <> $1 \
+           AND NOT s.cluster_replicated",
+    )
+    .bind(self_server_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    for (service_id, container_id) in rows {
+        let _ = state
+            .local_driver
+            .remove_container(&container_id, true)
+            .await;
+        let _ = sqlx::query(
+            "DELETE FROM service_node_containers WHERE service_id = $1 AND server_id = $2",
+        )
+        .bind(service_id)
+        .bind(self_server_id)
+        .execute(&state.pool)
+        .await;
+    }
+    Ok(())
+}
+
+async fn record_node_error(
+    pool: &sqlx::PgPool,
+    service_id: Uuid,
+    server_id: Uuid,
+    image_ref: &str,
+    generation: i32,
+    message: &str,
+) {
+    let _ = sqlx::query(
+        "INSERT INTO service_node_containers \
+            (service_id, server_id, container_id, container_name, image_ref, generation, state, last_error, updated_at) \
+         VALUES ($1, $2, '', '', $3, $4, 'failed', $5, now()) \
+         ON CONFLICT (service_id, server_id) DO UPDATE SET \
+            state = 'failed', \
+            last_error = EXCLUDED.last_error, \
+            updated_at = now()",
+    )
+    .bind(service_id)
+    .bind(server_id)
+    .bind(image_ref)
+    .bind(generation)
+    .bind(message)
+    .execute(pool)
+    .await;
 }

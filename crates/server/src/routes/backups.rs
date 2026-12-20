@@ -144,6 +144,16 @@ pub struct RunAccepted {
     pub run_id: Uuid,
 }
 
+#[derive(Deserialize, Default, ToSchema)]
+pub struct VerifyBackupRun {
+    /// Destination copy to verify. Defaults to the run's first available destination.
+    #[serde(default)]
+    pub destination_id: Option<Uuid>,
+    /// Optional passphrase override if the job's stored passphrase has changed.
+    #[serde(default)]
+    pub passphrase: Option<String>,
+}
+
 #[derive(Serialize, ToSchema)]
 pub struct EventView {
     pub id: i64,
@@ -189,6 +199,11 @@ pub fn router() -> axum::Router<AppState> {
         .route("/api/v1/backup-runs/{id}", get(get_run))
         .route("/api/v1/backup-runs/{id}/download", get(download_run))
         .route("/api/v1/backup-runs/{id}/restore", post(restore_run))
+        .route("/api/v1/backup-runs/{id}/verify", post(verify_run))
+        .route(
+            "/api/v1/backup-runs/{id}/verifications",
+            get(list_run_verifications),
+        )
         .route("/api/v1/events", get(list_events))
         .route("/api/v1/backup-presets", get(presets))
 }
@@ -783,11 +798,16 @@ fn merge(existing: Option<&BackupJobView>, body: &SaveBackupJob) -> Result<JobFi
             existing.map(|job| job.timezone.as_str()),
             "UTC",
         ),
-        destination_ids: body
-            .destination_ids
-            .clone()
-            .or_else(|| existing.map(|job| job.destination_ids.clone()))
-            .unwrap_or_default(),
+        destination_ids: {
+            let mut ids = body
+                .destination_ids
+                .clone()
+                .or_else(|| existing.map(|job| job.destination_ids.clone()))
+                .unwrap_or_default();
+            let mut seen = std::collections::HashSet::with_capacity(ids.len());
+            ids.retain(|id| seen.insert(*id));
+            ids
+        },
         path_prefix: pick_str(
             &body.path_prefix,
             existing.map(|job| job.path_prefix.as_str()),
@@ -1174,7 +1194,20 @@ async fn download_run(
     let stream = s3::download(destination.store.clone(), &source.key)
         .await
         .map_err(core_error)?;
-    let filename = source.key.rsplit('/').next().unwrap_or("backup").to_owned();
+    let filename: String = source
+        .key
+        .rsplit('/')
+        .next()
+        .unwrap_or("backup")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "-_.".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     audit::record(
         &state.pool,
         Some(auth.id),
@@ -1220,6 +1253,77 @@ async fn restore_run(
     )
     .await;
     Ok((StatusCode::ACCEPTED, Json(RunAccepted { run_id })))
+}
+
+async fn verify_run(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    body: Option<Json<VerifyBackupRun>>,
+) -> Result<(StatusCode, Json<super::s3_admin::StorageBackupVerification>), ApiError> {
+    auth.require_admin()?;
+    auth.require_write()?;
+    let body = body.map(|Json(v)| v).unwrap_or_default();
+    let source = backup::load_source_run(&state, id).await?;
+    let destination_id = match body.destination_id {
+        Some(dest_id) => {
+            if !source.destination_ids.contains(&dest_id) {
+                return Err(not_found("backup copy not found on that destination"));
+            }
+            dest_id
+        }
+        None => {
+            backup::first_destination(&state, &source.destination_ids)
+                .await?
+                .id
+        }
+    };
+    let job = backup::load_job(&state, source.job_id).await?;
+    let expected_checksum: Option<String> =
+        sqlx::query_scalar("SELECT checksum FROM backup_runs WHERE id = $1")
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(ApiError::database)?;
+    let passphrase = body.passphrase.filter(|p| !p.is_empty()).or(job.passphrase);
+    super::s3_admin::start_storage_verification(
+        &state,
+        super::s3_admin::StorageVerifyParams {
+            destination_id,
+            key: source.key,
+            run_id: Some(id),
+            sync_panel_run: matches!(
+                source.meta.target_kind.as_str(),
+                "panel_db" | "panel_settings"
+            ),
+            passphrase,
+            expected_checksum: expected_checksum.filter(|c| c.len() == 64),
+            actor_id: auth.id,
+            via_mcp: auth.via_mcp,
+        },
+    )
+    .await
+}
+
+async fn list_run_verifications(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    Query(query): Query<LimitQuery>,
+) -> Result<Json<Vec<super::s3_admin::StorageBackupVerification>>, ApiError> {
+    auth.require_admin()?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM backup_runs WHERE id = $1)")
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(ApiError::database)?;
+    if !exists {
+        return Err(not_found("backup run not found"));
+    }
+    let rows =
+        super::s3_admin::list_verifications_for_run(&state, id, query.limit.unwrap_or(20)).await?;
+    Ok(Json(rows))
 }
 
 async fn list_events(

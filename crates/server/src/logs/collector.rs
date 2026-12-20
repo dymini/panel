@@ -53,9 +53,7 @@ async fn tick(
     followed: &mut HashMap<String, JoinHandle<()>>,
 ) -> anyhow::Result<()> {
     refresh_hosts(state).await?;
-    let server_id = sqlx::query_scalar!("SELECT id FROM servers WHERE kind = 'local' LIMIT 1")
-        .fetch_optional(&state.pool)
-        .await?;
+    let server_id = state.self_server_id().await?;
     let Some(server_id) = server_id else {
         return Ok(());
     };

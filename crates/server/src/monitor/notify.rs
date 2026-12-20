@@ -722,6 +722,7 @@ pub async fn deliver_once(
     Ok(finished)
 }
 
+#[allow(dead_code)]
 pub async fn run(pool: PgPool, cipher: std::sync::Arc<Cipher>, allow_private: bool) {
     loop {
         if let Err(error) = deliver_once(&pool, &cipher, allow_private).await {

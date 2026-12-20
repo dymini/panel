@@ -154,7 +154,11 @@ pub async fn maintain(pool: &PgPool) -> Result<(), ApiError> {
     Ok(())
 }
 
-const FILTER:&str=" WHERE created_at >= now() - make_interval(days => $1) AND finished_at IS NOT NULL AND ($2::text IS NULL OR client_id=$2) AND ($3::text IS NULL OR tool=$3) AND ($4::text IS NULL OR status=$4) ";
+macro_rules! filter_sql {
+    () => {
+        " WHERE created_at >= now() - make_interval(days => $1) AND finished_at IS NOT NULL AND ($2::text IS NULL OR client_id=$2) AND ($3::text IS NULL OR tool=$3) AND ($4::text IS NULL OR status=$4) "
+    };
+}
 
 pub async fn calls(
     State(state): State<AppState>,
@@ -163,7 +167,7 @@ pub async fn calls(
 ) -> Result<Json<Vec<McpCall>>, ApiError> {
     auth.require_admin()?;
     query.validate()?;
-    let rows = sqlx::query_as(&format!("SELECT id,grant_id,client_id,tool,scope,status,http_status,duration_ms,error_message,created_at FROM mcp_calls {FILTER} ORDER BY created_at DESC,id DESC LIMIT $5 OFFSET $6"))
+    let rows = sqlx::query_as(concat!("SELECT id,grant_id,client_id,tool,scope,status,http_status,duration_ms,error_message,created_at FROM mcp_calls ", filter_sql!(), " ORDER BY created_at DESC,id DESC LIMIT $5 OFFSET $6"))
         .bind(query.days.unwrap_or(7)).bind(&query.client_id).bind(&query.tool).bind(&query.status).bind(query.limit.unwrap_or(100)).bind(query.offset.unwrap_or(0)).fetch_all(&state.pool).await.map_err(ApiError::database)?;
     Ok(Json(rows))
 }
@@ -217,16 +221,46 @@ pub async fn stats(
     auth.require_admin()?;
     query.validate()?;
     let days = query.days.unwrap_or(7);
-    let summary=sqlx::query_as(&format!("SELECT count(*) AS total,coalesce(count(*) FILTER (WHERE status='error')::float8/nullif(count(*),0),0.0) AS error_rate,coalesce(count(*) FILTER (WHERE status='denied')::float8/nullif(count(*),0),0.0) AS denied_rate,percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms) AS p50_ms,percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS p95_ms FROM mcp_calls {FILTER}"))
+    let summary=sqlx::query_as(concat!("SELECT count(*) AS total,coalesce(count(*) FILTER (WHERE status='error')::float8/nullif(count(*),0),0.0) AS error_rate,coalesce(count(*) FILTER (WHERE status='denied')::float8/nullif(count(*),0),0.0) AS denied_rate,percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms) AS p50_ms,percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS p95_ms FROM mcp_calls ", filter_sql!()))
         .bind(days).bind(&query.client_id).bind(&query.tool).bind(&query.status).fetch_one(&state.pool).await.map_err(ApiError::database)?;
-    let buckets=sqlx::query_as(&format!("WITH filtered AS (SELECT * FROM mcp_calls {FILTER}), series AS (SELECT generate_series(date_trunc($5,now()-make_interval(days=>$1),'UTC'),date_trunc($5,now(),'UTC'),CASE WHEN $5='hour' THEN interval '1 hour' ELSE interval '24 hours' END) AS at) SELECT series.at,count(f.id) AS count,count(f.id) FILTER (WHERE status='ok') AS ok,count(f.id) FILTER (WHERE status='denied') AS denied,count(f.id) FILTER (WHERE status='error') AS error FROM series LEFT JOIN filtered f ON date_trunc($5,f.created_at,'UTC')=series.at GROUP BY series.at ORDER BY series.at"))
+    let buckets=sqlx::query_as(concat!("WITH filtered AS (SELECT * FROM mcp_calls ", filter_sql!(), "), series AS (SELECT generate_series(date_trunc($5,now()-make_interval(days=>$1),'UTC'),date_trunc($5,now(),'UTC'),CASE WHEN $5='hour' THEN interval '1 hour' ELSE interval '24 hours' END) AS at) SELECT series.at,count(f.id) AS count,count(f.id) FILTER (WHERE status='ok') AS ok,count(f.id) FILTER (WHERE status='denied') AS denied,count(f.id) FILTER (WHERE status='error') AS error FROM series LEFT JOIN filtered f ON date_trunc($5,f.created_at,'UTC')=series.at GROUP BY series.at ORDER BY series.at"))
         .bind(days).bind(&query.client_id).bind(&query.tool).bind(&query.status).bind(query.bucket.as_deref().unwrap_or("hour")).fetch_all(&state.pool).await.map_err(ApiError::database)?;
-    let tools=sqlx::query_as(&format!("SELECT tool,count(*) AS count FROM mcp_calls {FILTER} GROUP BY tool ORDER BY count DESC,tool LIMIT 20"))
-        .bind(days).bind(&query.client_id).bind(&query.tool).bind(&query.status).fetch_all(&state.pool).await.map_err(ApiError::database)?;
-    let clients=sqlx::query_as(&format!("SELECT client_id,count(*) AS count FROM mcp_calls {FILTER} GROUP BY client_id ORDER BY count DESC,client_id"))
-        .bind(days).bind(&query.client_id).bind(&query.tool).bind(&query.status).fetch_all(&state.pool).await.map_err(ApiError::database)?;
-    let grants=sqlx::query_as(&format!("SELECT grant_id,count(*) AS count,max(created_at) AS last_used_at FROM mcp_calls {FILTER} AND grant_id IS NOT NULL GROUP BY grant_id ORDER BY last_used_at DESC"))
-        .bind(days).bind(&query.client_id).bind(&query.tool).bind(&query.status).fetch_all(&state.pool).await.map_err(ApiError::database)?;
+    let tools = sqlx::query_as(concat!(
+        "SELECT tool,count(*) AS count FROM mcp_calls ",
+        filter_sql!(),
+        " GROUP BY tool ORDER BY count DESC,tool LIMIT 20"
+    ))
+    .bind(days)
+    .bind(&query.client_id)
+    .bind(&query.tool)
+    .bind(&query.status)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    let clients = sqlx::query_as(concat!(
+        "SELECT client_id,count(*) AS count FROM mcp_calls ",
+        filter_sql!(),
+        " GROUP BY client_id ORDER BY count DESC,client_id"
+    ))
+    .bind(days)
+    .bind(&query.client_id)
+    .bind(&query.tool)
+    .bind(&query.status)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    let grants = sqlx::query_as(concat!(
+        "SELECT grant_id,count(*) AS count,max(created_at) AS last_used_at FROM mcp_calls ",
+        filter_sql!(),
+        " AND grant_id IS NOT NULL GROUP BY grant_id ORDER BY last_used_at DESC"
+    ))
+    .bind(days)
+    .bind(&query.client_id)
+    .bind(&query.tool)
+    .bind(&query.status)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
     Ok(Json(McpUsageStats {
         summary,
         buckets,

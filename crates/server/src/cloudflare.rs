@@ -981,7 +981,9 @@ pub async fn wanted_hosts(pool: &PgPool) -> Result<(Vec<HostZone>, Vec<SkippedHo
         SELECT lower(d.host) FROM domains d
         JOIN services s ON s.id = d.service_id
         JOIN servers sv ON sv.id = s.server_id
-        WHERE sv.kind = 'local' AND d.routing_mode = 'cloudflare'
+        WHERE sv.kind IN ('local', 'primary') AND d.routing_mode = 'cloudflare'
+        UNION
+        SELECT host FROM static_page_hosts WHERE routing_mode = 'cloudflare'
         UNION
         SELECT lower(panel_domain) FROM panel_settings
         WHERE id = TRUE AND panel_domain IS NOT NULL AND panel_domain <> ''
@@ -1521,9 +1523,15 @@ fn has_dymini_panel_bearer_token(headers: &axum::http::HeaderMap) -> bool {
 /// Whether `path` (after stripping any `/mcp` CLI tunnel prefix) is a legitimate CLI/API
 /// request that may pass through when `agent_bypass` ("Let AI agents and API clients through") is enabled:
 /// - `POST /api/v1/cli/auth/start` and `POST /api/v1/cli/auth/poll` (CLI login handshake; approval still happens in the browser under Access)
+/// - `POST /api/v1/cluster/join` (one-time primary cluster join token) and `GET /api/v1/cluster/db-tunnel` (per-node cluster bearer token)
 /// - Any `/api/v1/*` request authenticated with a `Bearer rdr_...` API/CLI token (not a browser cookie).
 pub fn is_cli_or_api_client_request(path: &str, headers: &axum::http::HeaderMap) -> bool {
-    if path == "/api/v1/cli/auth/start" || path == "/api/v1/cli/auth/poll" {
+    if path == "/api/v1/cli/auth/start"
+        || path == "/api/v1/cli/auth/poll"
+        || path == "/api/v1/cluster/join"
+        || path == "/api/v1/cluster/db-tunnel"
+        || path.starts_with("/api/v1/cluster/service-db-tunnel/")
+    {
         return true;
     }
     path.starts_with("/api/v1/") && has_dymini_panel_bearer_token(headers)
@@ -1688,5 +1696,22 @@ mod tests {
         let wrapped = json!({ "targets": [{ "id": "1" }], "count": 1 });
         assert_eq!(items(&wrapped).len(), 1);
         assert!(items(&json!(null)).is_empty());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn static_hosts_join_tunnel_publication_only_when_cloudflare_routed(pool: PgPool) {
+        sqlx::query("UPDATE cloudflare_settings SET account_id='account' WHERE id=TRUE")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO cloudflare_zones(zone_id,account_id,name,enabled) VALUES('zone','account','example.com',TRUE)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO static_page_hosts(host,mode,routing_mode) VALUES ('pages.example.com','shared','cloudflare'),('site.example.com','dedicated','cloudflare'),('direct.example.com','dedicated','direct')")
+            .execute(&pool).await.unwrap();
+        let (hosts, skipped) = wanted_hosts(&pool).await.unwrap();
+        let mut hosts: Vec<_> = hosts.into_iter().map(|h| h.host).collect();
+        hosts.sort();
+        assert_eq!(hosts, vec!["pages.example.com", "site.example.com"]);
+        assert!(skipped.is_empty());
     }
 }

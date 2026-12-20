@@ -46,19 +46,15 @@ pub async fn run(state: AppState) {
         if let Err(error) = sample_local(&state, &mut counters).await {
             tracing::debug!(%error, "metrics sample failed");
         }
-        if let Err(error) = evaluate_alerts(&state.pool, Utc::now()).await {
-            tracing::warn!(%error, "alert evaluation failed");
+        if state.is_cluster_leader() {
+            if let Err(error) = evaluate_alerts(&state.pool, Utc::now()).await {
+                tracing::warn!(%error, "alert evaluation failed");
+            }
         }
         if let Err(error) = auto_prune(&state).await {
             tracing::warn!(%error, "auto prune failed");
         }
     }
-}
-
-async fn local_server(pool: &PgPool) -> Result<Option<Uuid>, sqlx::Error> {
-    sqlx::query_scalar!("SELECT id FROM servers WHERE kind = 'local' LIMIT 1")
-        .fetch_optional(pool)
-        .await
 }
 
 /// Compose project names and plain service ids, for attributing containers.
@@ -103,7 +99,7 @@ fn container_service(index: &ServiceIndex, stats: &ContainerStats) -> Option<Uui
 }
 
 async fn sample_local(state: &AppState, counters: &mut Counters) -> anyhow::Result<()> {
-    let Some(server_id) = local_server(&state.pool).await? else {
+    let Some(server_id) = state.self_server_id().await? else {
         return Ok(());
     };
     let driver = state.local_driver.clone();
@@ -408,7 +404,7 @@ async fn observe(pool: &PgPool, alert: &AlertRow) -> Result<Option<(f64, bool)>,
             .fetch_optional(pool)
             .await?;
             let Some(row) = row else { return Ok(None) };
-            if row.kind == "local" {
+            if row.kind == "local" && row.last_heartbeat_at.is_none() {
                 return Ok(Some((0.0, false)));
             }
             let age = row

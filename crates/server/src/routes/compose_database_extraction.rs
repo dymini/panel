@@ -44,6 +44,13 @@ pub struct ComposeDatabaseExtraction {
     pub storage_kind: String,
     pub storage_name: String,
     pub data_directory: String,
+    /// Whether this database can run parallel HA standby replicas after extraction.
+    pub ha_eligible: bool,
+    /// Explanation when `ha_eligible` is false.
+    pub ha_reason: Option<String>,
+    /// True when the cluster has `auto_database_ha` enabled with >= 2 online primaries,
+    /// so extracting without an explicit override will enable parallel HA automatically.
+    pub auto_ha_will_enable: bool,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -52,6 +59,10 @@ pub struct ExtractComposeDatabase {
     pub name: String,
     /// The running container ID returned by the preview.
     pub expected_container_id: String,
+    /// Optional explicit parallel HA choice after extraction (`true` enables HA right away,
+    /// `false` opts out of auto-HA, omitted follows the cluster's `auto_database_ha` setting).
+    #[serde(default)]
+    pub enable_ha: Option<bool>,
 }
 
 struct Plan {
@@ -147,6 +158,29 @@ async fn plan(
         .map_err(core_error)?;
     }
     stacks::replan(&mut stack_spec, &routed)?;
+    let server_kind = crate::nodes::server_kind(state, stack.server_id).await?;
+    let ha_reason = crate::database_ha::eligibility_reason(
+        "database",
+        &server_kind,
+        &json!({ "engine": connection.engine }),
+    );
+    let ha_eligible = ha_reason.is_none();
+    let auto_ha_will_enable = if ha_eligible {
+        let auto_enabled: bool =
+            sqlx::query_scalar("SELECT auto_database_ha FROM panel_settings WHERE id = TRUE")
+                .fetch_one(&state.pool)
+                .await
+                .unwrap_or(false);
+        let online_primaries: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM servers WHERE kind IN ('local', 'primary') AND status = 'online'",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap_or(0);
+        auto_enabled && online_primaries >= 2
+    } else {
+        false
+    };
     Ok(Plan {
         preview: ComposeDatabaseExtraction {
             database_id: connection.id,
@@ -159,6 +193,9 @@ async fn plan(
             storage_kind,
             storage_name,
             data_directory,
+            ha_eligible,
+            ha_reason,
+            auto_ha_will_enable,
         },
         runtime,
         storage,
@@ -246,6 +283,15 @@ async fn extract(
         return Err(conflict(
             "database_container_changed",
             "The database container changed. Review a new preview.",
+        ));
+    }
+    if body.enable_ha == Some(true) && !plan.preview.ha_eligible {
+        return Err(bad(
+            "ha_ineligible",
+            plan.preview
+                .ha_reason
+                .clone()
+                .unwrap_or_else(|| "This database cannot be enabled for parallel HA.".into()),
         ));
     }
     let id = connection.id;
@@ -341,9 +387,63 @@ async fn extract(
         "database.compose_extract",
         "service",
         Some(&id.to_string()),
-        json!({"stack_id": stack_id, "component": component}),
+        json!({"stack_id": stack_id, "component": component, "enable_ha": body.enable_ha}),
         None,
     )
     .await;
+
+    // Optionally convert the extracted managed database directly into parallel HA.
+    // If enabling HA fails, roll back safely to single-database standalone mode with the error recorded.
+    match body.enable_ha {
+        Some(true) => {
+            if crate::nodes::is_self_server(&state, server_id)
+                .await
+                .unwrap_or(false)
+            {
+                let _ = state
+                    .local_driver
+                    .attach_to_proxy_network(&plan.runtime.name)
+                    .await;
+            }
+            if let Err(error) = crate::database_ha::enable_ha(
+                &state,
+                id,
+                "manual",
+                Some(auth.id),
+                Some("compose_extract"),
+            )
+            .await
+            {
+                let _ = crate::database_ha::rollback_ha_to_standalone(
+                    &state,
+                    id,
+                    &error.public_message(),
+                )
+                .await;
+            }
+        }
+        Some(false) => {
+            let _ = sqlx::query(
+                "UPDATE services SET ha_opt_out = TRUE, updated_at = now() WHERE id = $1",
+            )
+            .bind(id)
+            .execute(&state.pool)
+            .await;
+        }
+        None => {
+            if plan.preview.auto_ha_will_enable
+                && crate::nodes::is_self_server(&state, server_id)
+                    .await
+                    .unwrap_or(false)
+            {
+                let _ = state
+                    .local_driver
+                    .attach_to_proxy_network(&plan.runtime.name)
+                    .await;
+            }
+            crate::database_ha::maybe_auto_enable_new_database(&state, id).await;
+        }
+    }
+
     Ok(Json(load_service_view(&state, id).await?))
 }

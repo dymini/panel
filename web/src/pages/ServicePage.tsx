@@ -6,6 +6,7 @@ import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
 import { DeleteDialog } from "../components/DeleteDialog";
 import { BackupJobForm, BackupJobs } from "../components/backups";
+import { DatabaseHaCard, ServiceReplicationCard } from "../components/primary-cluster";
 import { ServiceCachePanel } from "../components/cache";
 import { DatabasePanel, ServiceLogs } from "../components/DatabasePanel";
 import { DatabaseConsole, type DatabaseView } from "../components/database-console";
@@ -494,7 +495,10 @@ function Panel({
   switch (tab) {
     case "general":
       return service.kind === "database" ? (
-        <DatabasePanel service={service as unknown as Schemas["ServiceView"]} />
+        <>
+          <DatabasePanel service={service as unknown as Schemas["ServiceView"]} />
+          <DatabaseHaCard serviceId={id} />
+        </>
       ) : service.kind === "compose" ? (
         <>
           <StackOverview serviceId={id} />
@@ -503,6 +507,7 @@ function Panel({
       ) : (
         <>
           <DeployImageCard service={service} />
+          <ServiceReplicationCard serviceId={id} />
           <DyminiPanelImagesCard service={service} />
         </>
       );

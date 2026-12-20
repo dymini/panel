@@ -36,7 +36,7 @@ use crate::routes::account::{
 use crate::routes::agents::{EnrollRequest, EnrollResponse, JoinToken};
 use crate::routes::backups::{
     BackupJobView, BackupRunView, DestinationView, EventView, RunAccepted, SaveBackupJob,
-    SaveDestination, TestResult,
+    SaveDestination, TestResult, VerifyBackupRun,
 };
 use crate::routes::builders::{
     BuilderCacheEntry, BuilderCacheFilter, BuilderCachePruned, BuilderInventory, BuilderJob,
@@ -57,6 +57,13 @@ use crate::routes::cloudflare::{
     CloudflareStatus, ConfirmSsh, CreateTunnel, PreflightCheckView, PublishRequest, Readiness,
     SaveCredentials, SetEnforcement, SetReplicas, SetZone, SetupAccess, SetupSsh, SshScript,
     SshSetup, TeardownReport,
+};
+use crate::routes::cluster::{
+    ClusterJoinRequest, ClusterJoinResponse, ClusterJoinTunnel, ClusterOverview,
+    ClusterSettingsView, CreatePrimaryNode, CreatedPrimaryNode, DatabaseHaNodeStatus,
+    DatabaseHaView, HaDatabaseSummary, PrimaryJoinToken, PrimaryNodeView, PromoteDatabaseHa,
+    ReplicatedServiceSummary, RotatePrimaryJoinToken, ServiceNodeStatus, ServiceReplicationView,
+    UpdateClusterSettings, UpdateDatabaseHa, UpdatePrimaryNode, UpdateServiceReplication,
 };
 use crate::routes::compose_database_extraction::{
     ComposeDatabaseExtraction, ExtractComposeDatabase,
@@ -124,7 +131,7 @@ use crate::routes::plugins::{
 };
 use crate::routes::s3_admin::{
     BucketListing, BucketObject, BucketUsage, DeletedObject, DestinationDay, DestinationJob,
-    DestinationStats,
+    DestinationStats, StorageBackupVerification, VerifyStorageBackup,
 };
 use crate::routes::security::{
     BlockView, EdgeStats, RateLimitStat, RateLimitView, SaveRateLimit, SecurityFindingView,
@@ -135,6 +142,9 @@ use crate::routes::stacks::{
     StackVariableView, StackView, TemplateDeployed, TemplateDetail, TemplateVariableView,
     TemplateView, UpdateStack,
 };
+use crate::routes::static_pages::{
+    SaveStaticHost, SaveStaticPage, StaticHost, StaticPage, StaticPageSummary,
+};
 use crate::routes::stats::{
     JobStats, ServerDisk, StatsCounts, StatsMetrics, StatsOperations, StatsOverview, StatsPoint,
     TopService, TrafficStats,
@@ -143,9 +153,11 @@ use crate::routes::system::{PanelBackupRequest, SystemInfo};
 use crate::routes::updates::{ComponentsStarted, UpdateOverview, UpdateSettings, UpdateStarted};
 use crate::stacks::StackGit;
 use crate::tunnel::{
-    CloudflaredRelease, TunnelConnection, TunnelReplica, TunnelStatus, TunnelUpdateProgress,
+    CloudflaredRelease, NodeTunnelReplicas, TunnelConnection, TunnelReplica, TunnelStatus,
+    TunnelUpdateProgress,
 };
 use crate::tunnel_update::UpdateTunnel;
+use crate::update::primary::PrimaryUpdateStarted;
 use crate::update::{ComponentStatus, ReleaseInfo, UpdateCheck, UpdateHistoryEntry};
 use dymini_panel_core::{
     CacheHostStats, CachePurgeResult, CacheRule, CacheStats, GuardLevel, GuardReason, HostPressure,
@@ -165,6 +177,13 @@ use crate::routes::mfa::{
         description = "Control-plane API for the Dymini Panel deployment panel."
     ),
     components(schemas(
+        SaveStaticHost, SaveStaticPage, StaticHost, StaticPage, StaticPageSummary,
+        PrimaryNodeView, ReplicatedServiceSummary, HaDatabaseSummary, ClusterOverview,
+        UpdateClusterSettings, ClusterSettingsView, CreatePrimaryNode,
+        CreatedPrimaryNode, UpdatePrimaryNode, RotatePrimaryJoinToken, PrimaryJoinToken,
+        ClusterJoinRequest, ClusterJoinTunnel, ClusterJoinResponse, UpdateServiceReplication,
+        ServiceNodeStatus, ServiceReplicationView, DatabaseHaNodeStatus, DatabaseHaView,
+        UpdateDatabaseHa, PromoteDatabaseHa, NodeTunnelReplicas,
         FactorInput,MfaReauth,PasskeyRegister,PasskeyVerify,MfaFinish,MfaChallenge,MfaProof,PasskeyName,PasskeyView,MfaMethods,EmailMfaSend,EmailMfaEnable,
         HealthResponse,
         SetupStatus,
@@ -488,9 +507,13 @@ use crate::routes::mfa::{
         PanelBackupVerification,
         PanelBackupInventory,
         VerifyPanelBackup,
+        VerifyBackupRun,
+        VerifyStorageBackup,
+        StorageBackupVerification,
         UpdateOverview,
         UpdateSettings,
         UpdateStarted,
+        PrimaryUpdateStarted,
         ComponentsStarted,
         DocSummary,
         DocHit,
@@ -589,6 +612,15 @@ pub fn document() -> OpenApi {
 }
 
 pub(crate) const ROUTES: &[Route] = &[
+    Route { path: "/api/v1/static-page-hosts", method: HttpMethod::Get, tag: "edge", summary: "List static page hostnames", request: None, response: Some("[StaticHost]"), status: 200 },
+    Route { path: "/api/v1/static-page-hosts", method: HttpMethod::Post, tag: "edge", summary: "Create a dedicated or shared static page hostname", request: Some("SaveStaticHost"), response: Some("StaticHost"), status: 201 },
+    Route { path: "/api/v1/static-page-hosts/{id}", method: HttpMethod::Put, tag: "edge", summary: "Update a static page hostname and routing", request: Some("SaveStaticHost"), response: Some("StaticHost"), status: 200 },
+    Route { path: "/api/v1/static-page-hosts/{id}", method: HttpMethod::Delete, tag: "edge", summary: "Delete a static hostname and its pages", request: None, response: None, status: 204 },
+    Route { path: "/api/v1/static-pages", method: HttpMethod::Get, tag: "edge", summary: "List static pages", request: None, response: Some("[StaticPageSummary]"), status: 200 },
+    Route { path: "/api/v1/static-pages", method: HttpMethod::Post, tag: "edge", summary: "Create a static HTML page", request: Some("SaveStaticPage"), response: Some("StaticPage"), status: 201 },
+    Route { path: "/api/v1/static-pages/{id}", method: HttpMethod::Get, tag: "edge", summary: "Read a static page and its HTML", request: None, response: Some("StaticPage"), status: 200 },
+    Route { path: "/api/v1/static-pages/{id}", method: HttpMethod::Put, tag: "edge", summary: "Replace a static page", request: Some("SaveStaticPage"), response: Some("StaticPage"), status: 200 },
+    Route { path: "/api/v1/static-pages/{id}", method: HttpMethod::Delete, tag: "edge", summary: "Delete a static page", request: None, response: None, status: 204 },
     Route { path: "/api/v1/builders", method: HttpMethod::Get, tag: "catalog", summary: "List remote builder candidates, including disabled servers, and unclaimed waiting jobs", request: None, response: Some("BuilderInventory"), status: 200 },
     Route { path: "/api/v1/builders", method: HttpMethod::Post, tag: "catalog", summary: "Create a builder with no workloads; assigning a workload later also makes it a deploy target. Installer uses --builder --no-edge", request: Some("CreateBuilder"), response: Some("CreatedBuilder"), status: 201 },
     Route { path: "/api/v1/builders/{id}", method: HttpMethod::Patch, tag: "catalog", summary: "Configure builder mode on an existing remote server; max_jobs is 1 to 32, cache_limit_bytes is non-negative", request: Some("UpdateBuilder"), response: Some("BuilderView"), status: 200 },
@@ -667,6 +699,15 @@ pub(crate) const ROUTES: &[Route] = &[
         summary: "Back up, then update the panel to the latest verified release with rollback (admin, write)",
         request: None,
         response: Some("UpdateStarted"),
+        status: 202,
+    },
+    Route {
+        path: "/api/v1/system/updates/primaries/{id}",
+        method: HttpMethod::Post,
+        tag: "system",
+        summary: "Update an older online primary to the dashboard's signed release. Run the returned bootstrap command once on pre-0.31 hosts (admin, write)",
+        request: None,
+        response: Some("PrimaryUpdateStarted"),
         status: 202,
     },
     Route {
@@ -1516,6 +1557,33 @@ pub(crate) const ROUTES: &[Route] = &[
         status: 200,
     },
     Route {
+        path: "/api/v1/s3-destinations/{id}/verify-backup",
+        method: HttpMethod::Post,
+        tag: "backups",
+        summary: "Non-destructively verify any backup object stored in an S3 destination (SHA-256, optional decryption, decompression, and format/pg_restore/tar/settings validation)",
+        request: Some("VerifyStorageBackup"),
+        response: Some("StorageBackupVerification"),
+        status: 202,
+    },
+    Route {
+        path: "/api/v1/s3-destinations/{id}/verifications",
+        method: HttpMethod::Get,
+        tag: "backups",
+        summary: "List recent storage backup verification results for an S3 destination (optional ?key= and ?limit=1..200)",
+        request: None,
+        response: Some("[StorageBackupVerification]"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/s3-destinations/{id}/verifications/{verification_id}",
+        method: HttpMethod::Get,
+        tag: "backups",
+        summary: "Get one storage backup verification record by id",
+        request: None,
+        response: Some("StorageBackupVerification"),
+        status: 200,
+    },
+    Route {
         path: "/api/v1/services/{id}/logs",
         method: HttpMethod::Get,
         tag: "logs",
@@ -1757,6 +1825,24 @@ pub(crate) const ROUTES: &[Route] = &[
         request: Some("RestoreRequest"),
         response: Some("RunAccepted"),
         status: 202,
+    },
+    Route {
+        path: "/api/v1/backup-runs/{id}/verify",
+        method: HttpMethod::Post,
+        tag: "backups",
+        summary: "Non-destructively verify a completed backup run copy from its S3 destination",
+        request: Some("VerifyBackupRun"),
+        response: Some("StorageBackupVerification"),
+        status: 202,
+    },
+    Route {
+        path: "/api/v1/backup-runs/{id}/verifications",
+        method: HttpMethod::Get,
+        tag: "backups",
+        summary: "List verification results for a backup run",
+        request: None,
+        response: Some("[StorageBackupVerification]"),
+        status: 200,
     },
     Route {
         path: "/api/v1/events",
@@ -2638,6 +2724,141 @@ pub(crate) const ROUTES: &[Route] = &[
         summary: "Agent install script (text/x-shellscript)",
         request: None,
         response: None,
+        status: 200,
+    },
+    Route {
+        path: "/install-primary.sh",
+        method: HttpMethod::Get,
+        tag: "system",
+        summary: "Primary cluster node single-command install script (text/x-shellscript)",
+        request: None,
+        response: None,
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/cluster/primaries",
+        method: HttpMethod::Get,
+        tag: "system",
+        summary: "List primary cluster nodes, shared tunnel status, and replicated services",
+        request: None,
+        response: Some("ClusterOverview"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/cluster/primaries",
+        method: HttpMethod::Post,
+        tag: "system",
+        summary: "Create a peer primary node and generate its single-command deploy command",
+        request: Some("CreatePrimaryNode"),
+        response: Some("CreatedPrimaryNode"),
+        status: 201,
+    },
+    Route {
+        path: "/api/v1/cluster/primaries/{id}",
+        method: HttpMethod::Patch,
+        tag: "system",
+        summary: "Update a primary node's shared tunnel replicas, enabled flag, or peer URL",
+        request: Some("UpdatePrimaryNode"),
+        response: Some("PrimaryNodeView"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/cluster/primaries/{id}",
+        method: HttpMethod::Delete,
+        tag: "system",
+        summary: "Remove a peer primary node from the cluster and revoke its cluster token",
+        request: None,
+        response: None,
+        status: 204,
+    },
+    Route {
+        path: "/api/v1/cluster/primaries/{id}/join-token",
+        method: HttpMethod::Post,
+        tag: "system",
+        summary: "Rotate a primary node's one-time join token and single-command deploy command",
+        request: Some("RotatePrimaryJoinToken"),
+        response: Some("PrimaryJoinToken"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/cluster/join",
+        method: HttpMethod::Post,
+        tag: "system",
+        summary: "Exchange a one-time primary join token for cluster bootstrap credentials",
+        request: Some("ClusterJoinRequest"),
+        response: Some("ClusterJoinResponse"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/cluster/db-tunnel",
+        method: HttpMethod::Get,
+        tag: "system",
+        summary: "Authenticated WebSocket tunnel to PostgreSQL for bridged primary nodes",
+        request: None,
+        response: None,
+        status: 101,
+    },
+    Route {
+        path: "/api/v1/cluster/service-db-tunnel/{id}",
+        method: HttpMethod::Get,
+        tag: "system",
+        summary: "Authenticated WebSocket tunnel to an HA database primary container for peer standbys",
+        request: None,
+        response: None,
+        status: 101,
+    },
+    Route {
+        path: "/api/v1/cluster/settings",
+        method: HttpMethod::Patch,
+        tag: "system",
+        summary: "Update cluster-wide automatic parallel database HA and failover settings",
+        request: Some("UpdateClusterSettings"),
+        response: Some("ClusterSettingsView"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/services/{id}/replication",
+        method: HttpMethod::Get,
+        tag: "catalog",
+        summary: "Inspect active-active primary replication status for a service",
+        request: None,
+        response: Some("ServiceReplicationView"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/services/{id}/replication",
+        method: HttpMethod::Patch,
+        tag: "catalog",
+        summary: "Enable or disable active-active replication across all primary nodes for a service",
+        request: Some("UpdateServiceReplication"),
+        response: Some("ServiceReplicationView"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/services/{id}/database-ha",
+        method: HttpMethod::Get,
+        tag: "databases",
+        summary: "Inspect parallel HA replication topology and lag for a database service",
+        request: None,
+        response: Some("DatabaseHaView"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/services/{id}/database-ha",
+        method: HttpMethod::Patch,
+        tag: "databases",
+        summary: "Enable or disable parallel HA replication across primary nodes for a database service",
+        request: Some("UpdateDatabaseHa"),
+        response: Some("DatabaseHaView"),
+        status: 200,
+    },
+    Route {
+        path: "/api/v1/services/{id}/database-ha/promote",
+        method: HttpMethod::Post,
+        tag: "databases",
+        summary: "Promote a standby primary node to become the active primary for an HA database",
+        request: Some("PromoteDatabaseHa"),
+        response: Some("DatabaseHaView"),
         status: 200,
     },
     Route {

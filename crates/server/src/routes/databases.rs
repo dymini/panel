@@ -143,6 +143,7 @@ pub struct DatabaseInfo {
     pub server_id: Uuid,
     pub engine: Engine,
     pub version: String,
+    pub image: String,
     pub container: String,
     pub volume: String,
     pub database: String,
@@ -283,11 +284,16 @@ pub async fn load_database(state: &AppState, service_id: Uuid) -> Result<Databas
             name: volume.clone(),
         }
     };
+    let version = spec_str(&spec, "version").unwrap_or_default();
+    let image = spec_str(&spec, "image")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| format!("{}:{version}", engine.as_str()));
     Ok(DatabaseInfo {
         service_id: row.id,
         server_id: row.server_id,
         engine,
-        version: spec_str(&spec, "version").unwrap_or_default(),
+        version,
+        image,
         container: spec_str(&spec, "container").unwrap_or_default(),
         volume,
         database: spec_str(&spec, "database").unwrap_or_default(),
@@ -471,11 +477,14 @@ async fn create_database(
         if server_kind(&state, body.server_id).await? == "local" {
             if let Err(error) = start_service(&state, service_id).await {
                 tracing::warn!(%service_id, message = %error.public_message(), "database did not start");
+            } else {
+                crate::database_ha::maybe_auto_enable_new_database(&state, service_id).await;
             }
         } else {
             // The row stays so the database starts once the agent connects.
             driver_for(&state, body.server_id).await?;
             start_service(&state, service_id).await?;
+            crate::database_ha::maybe_auto_enable_new_database(&state, service_id).await;
         }
     }
     let view = super::catalog::load_service_view(&state, service_id).await?;

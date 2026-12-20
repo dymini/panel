@@ -433,7 +433,7 @@ async fn delete_server(
     let Some(row) = row else {
         return Err(not_found("server not found"));
     };
-    if row.kind == "local" {
+    if row.kind == "local" || crate::nodes::is_self_server(&state, id).await? {
         return Err(conflict(
             "local_server",
             "the local server cannot be removed",

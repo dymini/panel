@@ -6,7 +6,7 @@
 use std::net::SocketAddr;
 
 use axum::body::Body;
-use axum::extract::{Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -27,6 +27,7 @@ use super::Tool;
 const PROTOCOL: &str = "2025-03-26";
 const MAX_BODY: usize = 1024 * 1024;
 const MAX_TOOL_RESPONSE: usize = 256 * 1024;
+const MAX_STATIC_PAGE_BODY: usize = 12_700_000;
 
 pub fn router() -> axum::Router<AppState> {
     axum::Router::new()
@@ -50,7 +51,13 @@ pub fn router() -> axum::Router<AppState> {
         .route("/oauth/authorize", get(authorize))
         .route("/oauth/token", post(token))
         .route("/oauth/revoke", post(revoke))
-        .route("/mcp", post(rpc).get(mcp_unused).delete(mcp_end))
+        .route(
+            "/mcp",
+            post(rpc)
+                .layer(DefaultBodyLimit::max(MAX_STATIC_PAGE_BODY))
+                .get(mcp_unused)
+                .delete(mcp_end),
+        )
 }
 
 fn no_store(response: Response) -> Response {
@@ -674,7 +681,7 @@ async fn rpc(
                 .into_response(),
         );
     }
-    if body.len() > MAX_BODY {
+    if body.len() > MAX_STATIC_PAGE_BODY {
         return no_store(
             (
                 StatusCode::PAYLOAD_TOO_LARGE,
@@ -695,6 +702,30 @@ async fn rpc(
             )
         }
     };
+    if body.len() > MAX_BODY {
+        let name = message
+            .pointer("/params/name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let static_write = message.get("method").and_then(Value::as_str) == Some("tools/call")
+            && super::tools().iter().any(|tool| {
+                tool.name == name
+                    && matches!(
+                        tool.path,
+                        "/api/v1/static-pages" | "/api/v1/static-pages/{id}"
+                    )
+                    && matches!(tool.method, "POST" | "PUT")
+            });
+        if !static_write {
+            return no_store(
+                (
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    Json(rpc_error(Value::Null, -32600, "request is too large")),
+                )
+                    .into_response(),
+            );
+        }
+    }
     let id = message.get("id").cloned().unwrap_or(Value::Null);
     let method = message
         .get("method")
@@ -975,7 +1006,15 @@ async fn execute_tool(
         .await
         .map_err(|_| "the panel did not answer")?;
     let status = response.status();
-    let bytes = match axum::body::to_bytes(response.into_body(), MAX_TOOL_RESPONSE).await {
+    let response_limit = if matches!(
+        (tool.path, tool.method),
+        ("/api/v1/static-pages", "POST") | ("/api/v1/static-pages/{id}", "GET" | "PUT")
+    ) {
+        MAX_STATIC_PAGE_BODY
+    } else {
+        MAX_TOOL_RESPONSE
+    };
+    let bytes = match axum::body::to_bytes(response.into_body(), response_limit).await {
         Ok(bytes) => (bytes.to_vec(), false),
         Err(_) => (b"response truncated; narrow the query".to_vec(), true),
     };

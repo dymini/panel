@@ -62,6 +62,10 @@ pub fn router() -> axum::Router<AppState> {
         .route("/api/v1/system/updates/check", post(check))
         .route("/api/v1/system/updates/settings", put(settings))
         .route("/api/v1/system/updates/apply", post(apply))
+        .route(
+            "/api/v1/system/updates/primaries/{id}",
+            post(update_primary),
+        )
         .route("/api/v1/system/updates/components", post(components))
 }
 
@@ -204,4 +208,27 @@ async fn components(
     )
     .await;
     Ok((StatusCode::ACCEPTED, Json(ComponentsStarted { queued })))
+}
+
+async fn update_primary(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    axum::extract::Path(node): axum::extract::Path<Uuid>,
+) -> Result<(StatusCode, Json<update::primary::PrimaryUpdateStarted>), ApiError> {
+    auth.require_admin()?;
+    auth.require_write()?;
+    let request = update::primary::queue(&state, node, auth.id)
+        .await
+        .map_err(apply_error)?;
+    audit::record(
+        &state.pool,
+        Some(auth.id),
+        "panel.update_primary",
+        "server",
+        Some(&node.to_string()),
+        json!({"history_id":request.history_id,"to_version":dymini_panel_core::VERSION}),
+        None,
+    )
+    .await;
+    Ok((StatusCode::ACCEPTED, Json(request)))
 }

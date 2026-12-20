@@ -220,6 +220,58 @@ export function TunnelManagement({
           </table>
         </div>
       )}
+      {data.node_replicas && data.node_replicas.length > 1 ? (
+        <div className="space-y-3">
+          <h4 className="text-sm font-medium">{t("Primary cluster connectors")}</h4>
+          {data.node_replicas.map((node) => (
+            <div
+              key={node.server_id}
+              className="space-y-2 rounded-alert border border-line p-3 text-sm"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium">
+                  {node.server_name}
+                  {node.is_self ? ` (${t("This node")})` : ""}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Badge value={node.status} />
+                  <span className="text-xs text-muted">
+                    {t("{running}/{wanted} replicas", {
+                      running: node.running_replicas,
+                      wanted: node.desired_replicas,
+                    })}
+                  </span>
+                </div>
+              </div>
+              {node.replicas.length === 0 ? (
+                <p className="text-xs text-muted">
+                  {node.tunnel_enabled
+                    ? t("Waiting for connector heartbeat…")
+                    : t("Tunnel paused on this node")}
+                </p>
+              ) : (
+                <div className="grid min-w-0 gap-2 md:grid-cols-2">
+                  {node.replicas.map((replica) => (
+                    <div
+                      key={`${node.server_id}-${replica.id}`}
+                      className="min-w-0 rounded border border-line p-2 text-xs [overflow-wrap:anywhere]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium">{replica.name}</span>
+                        <Badge value={replica.state} />
+                      </div>
+                      <p className="mt-1 text-muted">
+                        {t("Version")}: {replica.version ?? t("Unknown")} · {t("Restarts")}:{" "}
+                        {replica.restarts}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      ) : null}
       <h4 className="text-sm font-medium">{t("Local replicas")}</h4>
       {data.replicas.length === 0 ? (
         <p className="text-sm text-muted">

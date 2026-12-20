@@ -81,6 +81,8 @@ pub enum LogFormat {
 pub struct Config {
     pub database_url: String,
     pub bind: SocketAddr,
+    /// Internal HTTP origin used exclusively for static page routes.
+    pub static_origin_port: u16,
     master_key: [u8; 32],
     pub data_dir: PathBuf,
     pub public_url: Option<String>,
@@ -138,6 +140,15 @@ pub struct Config {
     /// Allow notification webhooks and custom Telegram API endpoints to resolve to private networks.
     /// Off by default because notification delivery is server-side egress.
     pub notification_allow_private: bool,
+    /// Explicit primary node ID (`servers.id`) for multi-primary deployments.
+    /// When unset, the panel binds to the default `kind = 'local'` server row.
+    pub node_id: Option<uuid::Uuid>,
+    /// True when this primary node reaches PostgreSQL through a peer DB bridge
+    /// rather than hosting PostgreSQL directly; prevents `/api/v1/cluster/db-tunnel` loops.
+    pub db_bridge_mode: bool,
+    /// Optional direct peer origin URL (e.g. `http://10.0.0.2:8081`) advertised to
+    /// peer primary nodes for forwarding single-node tunnel routes.
+    pub peer_url: Option<String>,
 }
 
 /// Release signing key compiled into official builds.
@@ -192,6 +203,25 @@ impl Config {
                 name: "DYMINI_PANEL_BIND",
                 reason: error.to_string(),
             })?;
+        let static_origin_port = vars
+            .get("DYMINI_PANEL_STATIC_ORIGIN_PORT")
+            .map(String::as_str)
+            .unwrap_or("8082")
+            .parse::<u16>()
+            .map_err(|error| ConfigError::Invalid {
+                name: "DYMINI_PANEL_STATIC_ORIGIN_PORT",
+                reason: error.to_string(),
+            })?;
+        if static_origin_port == 0
+            || static_origin_port == bind.port()
+            || static_origin_port == dymini_panel_core::TUNNEL_ORIGIN_PORT
+        {
+            return Err(ConfigError::Invalid {
+                name: "DYMINI_PANEL_STATIC_ORIGIN_PORT",
+                reason: "must be a nonzero port distinct from the panel and tunnel origin ports"
+                    .into(),
+            });
+        }
         let data_dir = PathBuf::from(
             vars.get("DYMINI_PANEL_DATA_DIR")
                 .map(String::as_str)
@@ -395,9 +425,44 @@ impl Config {
             .filter(|v| !v.is_empty());
         let notification_allow_private =
             parse_bool(vars, "DYMINI_PANEL_NOTIFICATION_ALLOW_PRIVATE", false)?;
+        let node_id = match vars
+            .get("DYMINI_PANEL_NODE_ID")
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+        {
+            Some(raw) => Some(
+                raw.parse::<uuid::Uuid>()
+                    .map_err(|_| ConfigError::Invalid {
+                        name: "DYMINI_PANEL_NODE_ID",
+                        reason: "expected a UUID".into(),
+                    })?,
+            ),
+            None => None,
+        };
+        let db_bridge_default = url::Url::parse(&database_url)
+            .ok()
+            .and_then(|u| {
+                u.host_str()
+                    .map(|h| h.eq_ignore_ascii_case("dymini-panel-db-bridge"))
+            })
+            .unwrap_or(false);
+        let db_bridge_mode = parse_bool(vars, "DYMINI_PANEL_DB_BRIDGE", db_bridge_default)?;
+        let peer_url = vars
+            .get("DYMINI_PANEL_PEER_URL")
+            .map(|v| v.trim().trim_end_matches('/').to_owned())
+            .filter(|v| !v.is_empty());
+        if let Some(url) = &peer_url {
+            if !url.starts_with("http://") && !url.starts_with("https://") {
+                return Err(ConfigError::Invalid {
+                    name: "DYMINI_PANEL_PEER_URL",
+                    reason: "expected an http:// or https:// URL".into(),
+                });
+            }
+        }
         Ok(Self {
             database_url,
             bind,
+            static_origin_port,
             master_key,
             data_dir,
             public_url,
@@ -429,6 +494,9 @@ impl Config {
             cloudflared_image_overridden,
             setup_token,
             notification_allow_private,
+            node_id,
+            db_bridge_mode,
+            peer_url,
         })
     }
 }
@@ -463,6 +531,7 @@ impl fmt::Debug for Config {
             .debug_struct("Config")
             .field("database_url", &redact_database_url(&self.database_url))
             .field("bind", &self.bind)
+            .field("static_origin_port", &self.static_origin_port)
             .field("master_key", &"[redacted]")
             .field(
                 "setup_token",
@@ -487,6 +556,9 @@ impl fmt::Debug for Config {
             .field("github_api_url", &self.github_api_url)
             .field("update_public_key", &self.update_public_key.is_some())
             .field("self_container", &self.self_container)
+            .field("node_id", &self.node_id)
+            .field("db_bridge_mode", &self.db_bridge_mode)
+            .field("peer_url", &self.peer_url)
             .finish()
     }
 }
@@ -630,6 +702,7 @@ mod tests {
     fn loads_defaults_and_redacts_secrets() {
         let config = Config::from_map(&base_vars(), |_| unreachable!()).unwrap();
         assert_eq!(config.bind, "0.0.0.0:3000".parse().unwrap());
+        assert_eq!(config.static_origin_port, 8082);
         assert_eq!(config.github_repo, DEFAULT_GITHUB_REPO);
         assert_eq!(config.github_api_url, "https://api.github.com");
         assert_eq!(config.log_format, LogFormat::Json);
@@ -639,6 +712,25 @@ mod tests {
         assert!(rendered.contains("[redacted]"));
         assert!(!rendered.contains("secret"));
         assert!(!rendered.contains("1111"));
+    }
+
+    #[test]
+    fn static_origin_port_must_not_collide_with_panel_or_tunnel() {
+        let mut vars = base_vars();
+        for value in ["0", "3000", "8081", "invalid"] {
+            vars.insert("DYMINI_PANEL_STATIC_ORIGIN_PORT".into(), value.into());
+            assert!(
+                Config::from_map(&vars, |_| unreachable!()).is_err(),
+                "{value}"
+            );
+        }
+        vars.insert("DYMINI_PANEL_STATIC_ORIGIN_PORT".into(), "9002".into());
+        assert_eq!(
+            Config::from_map(&vars, |_| unreachable!())
+                .unwrap()
+                .static_origin_port,
+            9002
+        );
     }
 
     #[test]

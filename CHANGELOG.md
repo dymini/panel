@@ -8,6 +8,59 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-16
+
+### Added
+
+- **Update another primary from one dashboard.** In **System → Updates**, select an older online primary to bring it to this dashboard’s signed version. For nodes older than 0.31.0, run the command shown on the selected Docker host once. Future updates need only the dashboard.
+
+## [0.30.1] - 2026-12-14
+
+### Security
+
+- **Removed an outdated RSA library.** The panel now resolves only the patched RSA library for CVE-2023-49092. Existing Git deploy keys continue to work. Building from source now requires Rust 1.94 or newer.
+
+## [0.30.0] - 2026-12-14
+
+### Added
+
+- **Automatic parallel database HA when a new primary node joins.** When a second (or additional) primary node comes online in the cluster, eligible managed PostgreSQL, MySQL, MariaDB, and Redis databases are automatically converted to parallel high-availability mode with live streaming standby replicas running on peer primary nodes over the authenticated cluster tunnel (`/mcp/api/v1/cluster/service-db-tunnel/{id}`). Operators can view per-node replication state and lag, toggle cluster-wide auto-HA or opt-in automatic failover under **Servers → Dual-primary cluster**, override HA per database under **Database → General → Parallel database HA**, and promote a healthy standby to primary with one click. All controls are available on the HTTP API and MCP under the `system` and `databases` scopes.
+- **Convert Compose stack databases directly into HA-ready managed database services.** Extracting a connected PostgreSQL, MySQL, MariaDB, or Redis component from a Compose stack (`GET/POST /api/v1/services/{id}/stack/databases/{component}/extraction`) now checks parallel HA eligibility, supports an optional `enable_ha` flag in the UI and API/MCP to enable parallel standby replication immediately after extraction (or follow the cluster's `auto_database_ha` policy automatically), and attaches the existing container to the panel proxy network without restarting it so existing Compose applications keep their hostname and connections uninterrupted.
+- **Automatic zero-downtime rollback for failed HA database conversions.** Database HA conversions now track their transition lifecycle (`converting`, `active`, `rolled_back`). While converting, the original primary container stays online and untouched. If primary preparation fails, a standby reports an error, or replication does not reach `streaming` within 180 seconds, Rudder records the exact error (`ha_last_error`), automatically reverts the database to single-database standalone mode without downtime, cleans up peer standby and bridge containers, and surfaces a **Retry HA conversion** action in the UI and API/MCP.
+- **Database HA promotion and replication safety guards.** Standby promotion now requires the target standby to be actively `streaming` (`409 standby_not_ready` otherwise), verifies the engine promotion command succeeds, stops the demoted primary container (keeping its volume intact) to prevent split-brain, preserves promoted primary status across container restarts, passes database credentials via environment variables (`PGPASSWORD`, `MYSQL_PWD`, `REDISCLI_AUTH`), and validates `wal_level`, `max_wal_senders`, and `log_bin` on primaries.
+
+## [0.29.1] - 2026-12-13
+
+### Fixed
+
+- **Join nodes through a Cloudflare Tunnel after closing public ports.** Agent and primary install commands use the configured HTTPS panel domain when the original install URL uses HTTP. New primaries keep the HTTPS address for the database bridge unless you set a separate bridge URL.
+
+## [0.29.0] - 2026-12-13
+
+### Added
+
+- **Dual-primary active-active cluster sharing one Cloudflare Tunnel.** Run two or more full Dymini Panel primary nodes in parallel using the exact same Cloudflare Tunnel token so Cloudflare automatically load-balances and fails over incoming traffic across every primary node. Deploy the second primary node with a single generated command (`curl -fsSL https://<panel>/mcp/install-primary.sh | sudo sh -s -- --server … --token …`) from **Servers** or **Security → Cloudflare → Tunnel & connectors**. Both zero-config PostgreSQL tunneling over HTTPS/WSS (`dymini-panel-server db-bridge`) and direct shared PostgreSQL URLs are supported. Primary nodes automatically coordinate via PostgreSQL leader election (preventing duplicate backups, alerts, and rollups), synchronize routes and `cloudflared` connectors, support opt-in **Active-active primary replication** for application services so both nodes serve app traffic locally, and support peer origin forwarding with loop protection (`X-Dymini-Peer-Hop`) for single-node services. All cluster and replication controls are available on the HTTP API and MCP under the `system` and `catalog` scopes.
+
+## [0.28.0] - 2026-12-13
+
+### Added
+
+- **Verify backups directly from S3 storage repositories.** Browse any configured S3 destination under **System → Panel backups → Verify from storage** or **Storage → S3 destinations**, select any stored backup object (including orphaned backups or archives from another server), and run a non-destructive integrity check covering SHA-256, authenticated decryption, decompression, archive contents, settings JSON, and `pg_restore --list`. Completed archive and database backup runs also now include a **Verify** action, and all verification operations are exposed on the API and MCP under the `backups` scope.
+- **Custom passphrase verification override.** Panel backup copies and storage objects can be verified with a one-off passphrase without modifying the backup job's stored passphrase.
+
+### Fixed
+
+- **Panel backup verification status display and readiness checks.** Fixed a status mismatch (`passed` vs `succeeded`) that caused **System → Panel backups** to keep showing verified remote copies as unverified with a warning badge and `0` verified copies even after verification succeeded. The readiness check now prioritizes full-panel database copies, shows clear non-contradictory labels, and filters verified copies properly.
+- **Backup runs with spaces or non-ASCII job names.** Backup job and service names containing spaces or Unicode characters are now safely sanitized into ASCII S3 object keys instead of failing at backup runtime.
+- **Stuck backup runs and verifications after panel restarts.** Interrupted backup runs and verifications left in `queued` or `running` state across a restart are now automatically recovered on startup so scheduled jobs and verification actions are never permanently blocked.
+- **Panel backup verification reliability and diagnostics.** Verification now uses a session advisory lock instead of holding a long-lived idle PostgreSQL transaction, reports exact download/decryption/missing-entry/`pg_restore` errors, automatically verifies panel copies when `verify_after_upload` is enabled, batches database and S3 destination lookups in inventory, and fixes a column-name bug (`consistency_spec`) when updating plugin backup hooks.
+
+## [0.27.0] - 2026-12-10
+
+### Added
+
+- **Static HTML pages.** Publish pages on separate hostnames or as slugs under one shared hostname, with direct or Cloudflare routing, TLS, and Cloudflare Tunnel support. Manage them from **Network → Static pages** or the API and MCP. The panel uses internal port 8082 for the static origin; if it conflicts, set `DYMINI_PANEL_STATIC_ORIGIN_PORT` to an unused port.
+
 ## [0.26.0] - 2026-12-07
 
 ### Changed
@@ -16,7 +69,7 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 - **Sharded upstream connection pool, async DNS cache, and `SO_REUSEPORT` listeners in Dymini Edge.** Replaced the global upstream pool lock with a 32-shard LIFO HTTP/1.1 & HTTP/2 connection pool keyed directly by upstream target (up to 1,024 idle connections per upstream), added a 3-second single-flight DNS cache with instant connect-error invalidation for rolling container deploys, and enabled multi-listener `SO_REUSEPORT` with an 8,192 listen backlog and TCP keepalive.
 - **In-process GCRA rate limiting, Access bypass short-circuiting, faster panel gate, and native HDR latency metrics.** Dymini Edge now evaluates published rate-limit rules directly in-process using a bounded lock-free GCRA table, short-circuits Dymini Panel Access bypass paths without calling the panel, forwards only minimal headers on Access checks, and exposes an optional internal `--metrics-listen` endpoint (`/metrics` Prometheus and `/stats` JSON with HDR p50/p95/p99 latency histograms). The panel's edge gate also caches its gate secret in memory, bounds rate-limit buckets against IP floods, and batches blocked-request inserts asynchronously.
 - **Zero-hop in-process L1 HTTP cache in Dymini Edge and 64-shard `dymini-panel-cache` server.** Dymini Edge now supports an optional `--cache-rules` (`--cache-memory-bytes`) in-process 64-shard L1 HTTP cache with zero-copy `Bytes` hits, hot-reloaded `cache/rules.json`, direct origin forwarding on misses/bypasses, and `POST /cache/purge` on the internal metrics listener. The standalone `dymini-panel-cache` server also upgrades to 64 memory shards, dynamic worker threads (`--threads`), `ArcSwap` rules, lock-free atomic counters, in-process DNS caching, and `mimalloc`.
-- **Thread-per-Core shared-nothing runtime and Profile-Guided Optimization (PGO) for Dymini Edge.** Dymini Edge now runs a dedicated `current_thread` Tokio event loop per pinned CPU core (automatically respecting Linux CPU affinity and cgroup v1/v2 quotas, with `--workers` and `--no-pin` overrides), worker-private route snapshots and upstream pools, Linux `TCP_DEFER_ACCEPT`, tuned HTTP/1.1 & HTTP/2 buffers, and automated PGO release builds for Linux x86-64. Standalone routes using in-process rate limiting without Dymini Panel Access no longer require remote gate credentials.
+- **Thread-per-Core shared-nothing runtime and Profile-Guided Optimization (PGO) for Dymini Edge.** Dymini Edge now runs a dedicated `current_thread` Tokio event loop per pinned CPU core (automatically respecting Linux CPU affinity and cgroup v1/v2 quotas, with `--workers` and `--no-pin` overrides), worker-private route snapshots and upstream pools, Linux `TCP_DEFER_ACCEPT`, tuned HTTP/1.1 & HTTP/2 buffers, and automated PGO static musl release builds for Linux x86-64. Standalone routes using in-process rate limiting without Dymini Panel Access no longer require remote gate credentials.
 
 ### Fixed
 

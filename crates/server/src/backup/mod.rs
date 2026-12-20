@@ -145,8 +145,8 @@ pub async fn job_server(state: &AppState, job: &Job) -> Result<Uuid, ApiError> {
     if let Some(server_id) = job.server_id {
         return Ok(server_id);
     }
-    sqlx::query_scalar!(r#"SELECT id FROM servers WHERE kind = 'local' LIMIT 1"#)
-        .fetch_optional(&state.pool)
+    state
+        .self_server_id()
         .await
         .map_err(ApiError::database)?
         .ok_or_else(|| not_found("local server not found"))
@@ -1057,6 +1057,16 @@ async fn finish_success(
     )
     .execute(&state.pool)
     .await;
+    if job.verify_after_upload
+        && matches!(job.target_kind.as_str(), "panel_db" | "panel_settings")
+        && !result.outcome.succeeded.is_empty()
+    {
+        crate::routes::panel_backups::spawn_auto_verify(
+            state.clone(),
+            run_id,
+            result.outcome.succeeded.clone(),
+        );
+    }
     if status == "partial" {
         events::record(
             &state.pool,
@@ -1514,6 +1524,39 @@ async fn restore_inner(
         }
         other => Err(format!("{other} backups cannot be restored here")),
     }
+}
+
+/// Mark backup runs and verifications left in `queued`/`running` when the panel
+/// restarted as failed so scheduled jobs and verify buttons are never stuck.
+pub async fn recover_interrupted(pool: &sqlx::PgPool) -> Result<(u64, u64, u64), sqlx::Error> {
+    let runs = sqlx::query(
+        "UPDATE backup_runs \
+         SET status = 'failed', finished_at = now(), \
+             error = COALESCE(error, 'Interrupted by panel restart; run it again.') \
+         WHERE status IN ('queued', 'running')",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+    let panel_verifications = sqlx::query(
+        "UPDATE panel_backup_verifications \
+         SET status = 'failed', finished_at = now(), \
+             error = COALESCE(error, 'Verification was interrupted by a panel restart; run it again.') \
+         WHERE status = 'running'",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+    let storage_verifications = sqlx::query(
+        "UPDATE storage_backup_verifications \
+         SET status = 'failed', finished_at = now(), \
+             error = COALESCE(error, 'Verification was interrupted by a panel restart; run it again.') \
+         WHERE status = 'running'",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok((runs, panel_verifications, storage_verifications))
 }
 
 /// Start runs for jobs whose schedule is due. Returns how many started.

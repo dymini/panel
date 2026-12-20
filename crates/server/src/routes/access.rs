@@ -412,6 +412,7 @@ async fn put_settings(
         current.portal_host.clone()
     };
     if let Some(host) = &portal_host {
+        crate::routes::static_pages::ensure_not_static(&state.pool, host).await?;
         if body.portal_host.is_some() && crate::cloudflare::tunnel_published(&state.pool).await {
             let zones = crate::cloudflare_zones::list(&state.pool).await?;
             if let Err(error) = crate::cloudflare_zones::resolve(&zones, host) {

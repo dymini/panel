@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, RwLock};
 
 use governor::clock::DefaultClock;
 use governor::middleware::NoOpMiddleware;
@@ -49,6 +50,12 @@ pub struct AppState {
     pub(crate) tunnel_proxy: Arc<crate::tunnel_proxy::TunnelProxy>,
     /// Recently verified sessions and tokens, which skip the anonymous slots.
     pub credentials: Arc<crate::shed::Known>,
+    /// The `servers.id` representing this running primary panel process.
+    self_node_id: Arc<RwLock<Option<Uuid>>>,
+    /// True while this primary process holds the PostgreSQL cluster leader advisory lock.
+    pub cluster_leader: Arc<AtomicBool>,
+    /// Last `panel_settings.cluster_route_version` reconciled locally by this process.
+    pub cluster_route_version: Arc<AtomicI64>,
 }
 
 impl AppState {
@@ -65,6 +72,7 @@ impl AppState {
                 .with_cache_admin(&config.cache_admin_url)
                 .with_host_proc(&config.host_proc),
         );
+        let initial_node_id = config.node_id;
         Self {
             pool,
             config: Arc::new(config),
@@ -83,6 +91,49 @@ impl AppState {
             cloudflare: Arc::default(),
             tunnel_proxy: Arc::default(),
             credentials: Arc::default(),
+            self_node_id: Arc::new(RwLock::new(initial_node_id)),
+            cluster_leader: Arc::new(AtomicBool::new(true)),
+            cluster_route_version: Arc::new(AtomicI64::new(0)),
         }
+    }
+
+    /// Record the resolved `servers.id` for this panel process.
+    pub fn set_self_server_id(&self, id: Uuid) {
+        if let Ok(mut guard) = self.self_node_id.write() {
+            *guard = Some(id);
+        }
+    }
+
+    /// Cached `servers.id` for this panel process if already resolved.
+    pub fn cached_self_server_id(&self) -> Option<Uuid> {
+        self.self_node_id.read().ok().and_then(|guard| *guard)
+    }
+
+    /// Resolve and cache the `servers.id` representing this running primary node.
+    pub async fn self_server_id(&self) -> Result<Option<Uuid>, sqlx::Error> {
+        if let Some(id) = self.cached_self_server_id() {
+            return Ok(Some(id));
+        }
+        let id = if let Some(configured) = self.config.node_id {
+            sqlx::query_scalar(
+                "SELECT id FROM servers WHERE id = $1 AND kind IN ('local', 'primary')",
+            )
+            .bind(configured)
+            .fetch_optional(&self.pool)
+            .await?
+        } else {
+            sqlx::query_scalar("SELECT id FROM servers WHERE kind = 'local' LIMIT 1")
+                .fetch_optional(&self.pool)
+                .await?
+        };
+        if let Some(id) = id {
+            self.set_self_server_id(id);
+        }
+        Ok(id)
+    }
+
+    /// Whether this primary process currently holds cluster leadership for singleton schedules.
+    pub fn is_cluster_leader(&self) -> bool {
+        self.cluster_leader.load(Ordering::Relaxed)
     }
 }
