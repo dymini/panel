@@ -90,7 +90,10 @@ pub async fn launch(driver: &LocalDriver, request: &EdgeSwitch) -> Result<(), Er
     }
     if driver
         .docker()?
-        .inspect_image(&request.image)
+        .inspect_image(
+            &request.image,
+            None::<bollard::query_parameters::InspectImageOptions>,
+        )
         .await
         .is_err()
     {
