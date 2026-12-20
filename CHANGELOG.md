@@ -8,6 +8,10 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.31.1] - 2026-12-20
+
+**Updating from 0.31.0.** Open **System → Updates**, select **Check now**, confirm the release is verified, then choose **Update to 0.31.1**. Expect a brief dashboard interruption while the Panel restarts. No manual database migration, configuration change or certificate replacement is required.
+
 ### Fixed
 
 - **Backup schedules.** The next run now shows a future time even when you open the job just as a scheduled run starts.
