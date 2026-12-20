@@ -51,6 +51,8 @@ async fn replace_keeps_settings_and_rolls_back_a_failed_probe() {
         .await
         .unwrap();
     driver.start_container(&name).await.unwrap();
+    // Repeating an already satisfied request must also succeed.
+    driver.start_container(&name).await.unwrap();
 
     let probe = ReadyProbe::Exec {
         command: vec!["sh".into(), "-c".into(), "echo $GREETING".into()],
@@ -121,6 +123,8 @@ async fn replace_keeps_settings_and_rolls_back_a_failed_probe() {
         None
     );
 
+    driver.stop_container(&name, 3).await.unwrap();
+    driver.stop_container(&name, 3).await.unwrap();
     driver.remove_container(&name, true).await.unwrap();
     let _ = std::fs::remove_dir_all(root);
 }

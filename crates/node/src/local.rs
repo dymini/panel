@@ -287,6 +287,7 @@ impl NodeDriver for LocalDriver {
         self.docker()?
             .start_container(id, None)
             .await
+            .map(|_| ())
             .map_err(Self::node)
     }
 
@@ -297,6 +298,7 @@ impl NodeDriver for LocalDriver {
         self.docker()?
             .stop_container(id, Some(options))
             .await
+            .map(|_| ())
             .map_err(Self::node)
     }
 
@@ -781,7 +783,10 @@ impl NodeDriver for LocalDriver {
         validate_image_ref(image)?;
         let inspected = self
             .docker()?
-            .inspect_image(image)
+            .inspect_image(
+                image,
+                None::<bollard::query_parameters::InspectImageOptions>,
+            )
             .await
             .map_err(Self::node)?;
         if let Some(digest) = inspected
@@ -814,10 +819,16 @@ impl NodeDriver for LocalDriver {
     async fn save_image(&self, image: &str) -> Result<ByteStream, Error> {
         validate_image_ref(image)?;
         let docker = self.docker()?;
-        docker.inspect_image(image).await.map_err(Self::node)?;
+        docker
+            .inspect_image(
+                image,
+                None::<bollard::query_parameters::InspectImageOptions>,
+            )
+            .await
+            .map_err(Self::node)?;
         Ok(Box::pin(
             docker
-                .export_image(image)
+                .export_image(image, None::<bollard::query_parameters::ExportImageOptions>)
                 .map(|item| item.map_err(Self::node)),
         ))
     }
@@ -1489,7 +1500,15 @@ impl LocalDriver {
     }
 
     async fn ensure_image(&self, image: &str) -> Result<(), Error> {
-        if self.docker()?.inspect_image(image).await.is_ok() {
+        if self
+            .docker()?
+            .inspect_image(
+                image,
+                None::<bollard::query_parameters::InspectImageOptions>,
+            )
+            .await
+            .is_ok()
+        {
             return Ok(());
         }
         self.pull_image(image, None).await

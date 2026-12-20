@@ -1,6 +1,6 @@
 use chrono::{Duration, TimeZone, Utc};
 
-use super::next_run;
+use super::{next_run, next_run_at};
 
 #[test]
 fn next_run_uses_timezone_and_anchor() {
@@ -17,6 +17,15 @@ fn next_run_uses_timezone_and_anchor() {
 #[test]
 fn next_run_never_points_into_the_past() {
     let anchor = Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap();
-    let next = next_run(Some("@hourly"), "UTC", anchor).unwrap();
-    assert!(next > Utc::now());
+    let hour = Utc.with_ymd_and_hms(2026, 12, 20, 12, 0, 0).unwrap();
+    for (now, expected) in [
+        (hour - Duration::milliseconds(1), hour),
+        (hour, hour + Duration::hours(1)),
+        (hour + Duration::milliseconds(1), hour + Duration::hours(1)),
+    ] {
+        assert_eq!(
+            next_run_at(Some("@hourly"), "UTC", anchor, now),
+            Some(expected)
+        );
+    }
 }
