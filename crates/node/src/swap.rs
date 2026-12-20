@@ -156,7 +156,7 @@ impl LocalDriver {
             .unwrap_or_default();
         let defaults = match current.image.as_deref() {
             Some(id) => docker
-                .inspect_image(id)
+                .inspect_image(id, None::<bollard::query_parameters::InspectImageOptions>)
                 .await
                 .ok()
                 .and_then(|image| image.config),
@@ -192,7 +192,7 @@ impl LocalDriver {
                 .await
             {
                 Ok(_) => match docker.start_container(name, None).await {
-                    Ok(()) => return Ok(swap),
+                    Ok(_) => return Ok(swap),
                     Err(error) => {
                         last_error = Some(Error::Node(format!("start {name} on {image}: {error}")))
                     }
@@ -319,7 +319,7 @@ impl LocalDriver {
             .map_err(Self::node)?;
         let defaults = match current.image.as_deref() {
             Some(id) => docker
-                .inspect_image(id)
+                .inspect_image(id, None::<bollard::query_parameters::InspectImageOptions>)
                 .await
                 .ok()
                 .and_then(|image| image.config),
@@ -378,6 +378,7 @@ impl LocalDriver {
         self.docker()?
             .start_container(&swap.name, None)
             .await
+            .map(|_| ())
             .map_err(Self::node)
     }
 

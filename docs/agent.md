@@ -15,6 +15,8 @@ agent port first and uses the tunnel when that fails, then remembers the
 working transport for reconnects. Cloudflare only ever relays WebSocket bytes;
 the end-to-end mTLS handshake is unchanged.
 
+Starting a running container or stopping a stopped container succeeds without changing its state.
+
 ## Add a server
 
 If the installation URL still uses HTTP, join commands use the HTTPS panel domain configured in the panel settings when available.

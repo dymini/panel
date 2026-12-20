@@ -30,7 +30,7 @@ impl LocalDriver {
         let state = info.state.unwrap_or_default();
         let digest = match info.image.as_deref() {
             Some(id) => docker
-                .inspect_image(id)
+                .inspect_image(id, None::<bollard::query_parameters::InspectImageOptions>)
                 .await
                 .ok()
                 .and_then(|image| {
