@@ -8,6 +8,8 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-23
+
 ### Added
 
 - **Push large images through Cloudflare.** Update the panel before the CLI. Large archives upload in 50 MB parts with progress and automatic retries. Use `dymini-panel push --chunk-size-mb 25` to choose a smaller size (1–95 MB).
