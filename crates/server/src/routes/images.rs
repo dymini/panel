@@ -1,6 +1,8 @@
 //! Dymini Panel Image store (Cloudflare R2 / S3) settings, per-service auto-deploy/retention
 //! policy, image upload/push with R2 retention pruning, and image deployment.
 
+mod uploads;
+
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -129,6 +131,13 @@ pub struct DeleteImageQuery {
 
 pub fn router() -> axum::Router<AppState> {
     axum::Router::new()
+        .route("/v2/{id}/blobs/uploads/", post(uploads::start))
+        .route(
+            "/v2/{id}/blobs/uploads/{upload_id}",
+            get(uploads::status)
+                .patch(uploads::append)
+                .put(uploads::finish),
+        )
         .route(
             "/api/v1/image-store/settings",
             get(get_image_store_settings).put(update_image_store_settings),
@@ -377,15 +386,7 @@ fn parse_compression(name: &str) -> Result<(&'static str, Compression), ApiError
     }
 }
 
-async fn push_service_image(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path(service_id): Path<Uuid>,
-    Query(query): Query<PushImageQuery>,
-    headers: HeaderMap,
-    body: Body,
-) -> Result<(StatusCode, Json<PushedImageResponse>), ApiError> {
-    auth.require_write()?;
+async fn push_target(state: &AppState, service_id: Uuid) -> Result<ServiceImageContext, ApiError> {
     let service = sqlx::query_as::<_, ServiceImageContext>(
         r#"
         SELECT id, name, kind, current_image, image_auto_deploy, image_r2_keep_count, image_r2_keep_days
@@ -405,6 +406,19 @@ async fn push_service_image(
         ));
     }
 
+    Ok(service)
+}
+
+async fn push_service_image(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(service_id): Path<Uuid>,
+    Query(query): Query<PushImageQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<(StatusCode, Json<PushedImageResponse>), ApiError> {
+    auth.require_write()?;
+    let service = push_target(&state, service_id).await?;
     let settings = load_store_settings(&state.pool).await?;
     let Some(destination_id) = settings.destination_id else {
         return Err(conflict(

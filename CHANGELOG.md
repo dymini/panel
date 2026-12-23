@@ -8,6 +8,10 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Added
+
+- **Push large images through Cloudflare.** Update the panel before the CLI. Large archives upload in 50 MB parts with progress and automatic retries. Use `dymini-panel push --chunk-size-mb 25` to choose a smaller size (1–95 MB).
+
 ## [0.31.1] - 2026-12-20
 
 **Updating from 0.31.0.** Open **System → Updates**, select **Check now**, confirm the release is verified, then choose **Update to 0.31.1**. Expect a brief dashboard interruption while the Panel restarts. No manual database migration, configuration change or certificate replacement is required.

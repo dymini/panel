@@ -105,6 +105,10 @@ The **Overview** page of the panel also shows a small Dymini Panel Image card wi
 
 ## 4. Local CI/CD workflow (`dymini-panel init`, `build`, `push`, `deploy`, `images`)
 
+Update the panel first, then run `dymini-panel update`. Keep using `dymini-panel push` or set a per-push limit with `dymini-panel push --chunk-size-mb 25`. The default is 50 MB. Choose a whole number from 1 to 95 (1 MB = 1,000,000 bytes) below your proxy limit.
+
+Archives up to the limit use the existing single request. For larger images the CLI treats the compressed Docker archive as one blob. It opens a session at `/v2/{service_id}/blobs/uploads/`, follows each Location, and reports progress for each PATCH. After a network error or 5xx it checks the received range and retries up to three times with increasing delays. The CLI verifies SHA-256 before the final PUT. Image names, R2 storage, retention and deployment settings stay the same. Allow POST, PATCH, GET and PUT through the proxy, including the CLI's `/mcp/v2/` prefix.
+
 Instead of spending GitHub Actions minutes or overloading your production VPS with `docker build`, you or your AI coding agent can run CI checks and build the image locally, then push the artifact to Cloudflare R2.
 
 ### Initialize `dymini-panel.toml`

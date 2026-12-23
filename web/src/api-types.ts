@@ -5061,6 +5061,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v2/{id}/blobs/uploads/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start an image archive upload with push query parameters and return Location */
+        post: operations["post__v2__id__blobs_uploads_"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v2/{id}/blobs/uploads/{upload_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the committed image archive byte range and current Location */
+        get: operations["get__v2__id__blobs_uploads__upload_id_"];
+        /** Verify the sha256 digest and publish the image archive to R2 */
+        put: operations["put__v2__id__blobs_uploads__upload_id_"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Append up to 95 MB of binary data using inclusive Content-Range and return Location and Range */
+        patch: operations["patch__v2__id__blobs_uploads__upload_id_"];
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -17119,6 +17155,80 @@ export interface operations {
         responses: {
             /** @description Exchange an authorization code or refresh token for an agent access token */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    post__v2__id__blobs_uploads_: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Start an image archive upload with push query parameters and return Location */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get__v2__id__blobs_uploads__upload_id_: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read the committed image archive byte range and current Location */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    put__v2__id__blobs_uploads__upload_id_: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Verify the sha256 digest and publish the image archive to R2 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushedImageResponse"];
+                };
+            };
+        };
+    };
+    patch__v2__id__blobs_uploads__upload_id_: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Append up to 95 MB of binary data using inclusive Content-Range and return Location and Range */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -21,6 +21,9 @@ pub const ACCESS_PREFIX: &str = "rdr_mca_";
 
 /// Why a documented route is not an agent tool. `None` means it is a tool.
 pub(crate) fn skip_reason(route: &Route) -> Option<&'static str> {
+    if route.path.starts_with("/v2/{id}/blobs/uploads/") {
+        return Some("binary upload session requires raw bytes and response headers; use the service image push tool");
+    }
     if route.status == 101 {
         return Some("websocket");
     }
