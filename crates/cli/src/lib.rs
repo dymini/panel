@@ -12,6 +12,9 @@ pub mod image;
 pub mod project;
 pub mod skills;
 pub mod update;
+mod upload;
+#[cfg(test)]
+mod upload_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -359,6 +362,7 @@ Options:
       --no-deploy             Store the image in R2 without deploying, even if auto-deploy is enabled
       --no-wait               Return as soon as the deployment is queued
       --timeout <SECONDS>     Maximum time to wait for deployment completion (default: 1800)
+      --chunk-size-mb <N>     Upload parts in decimal MB (1-95, default: 50)
       --r2-keep <N>           Retain the newest N versions in R2 (never prunes the deployed image)
   -f, --file <PATH>           Path to project config file (default: dymini-panel.toml)
   -h, --help                  Print this help message"
@@ -410,7 +414,9 @@ fn build_http_client(timeout: Duration) -> anyhow::Result<reqwest::Client> {
     let policy = reqwest::redirect::Policy::custom(|attempt| {
         let url = attempt.url();
         let host = url.host_str().unwrap_or_default();
-        if url.path().starts_with("/cdn-cgi/access/login")
+        if attempt.previous().first().is_some_and(|from| {
+            from.path().contains("/blobs/uploads/") && from.origin() != url.origin()
+        }) || url.path().starts_with("/cdn-cgi/access/login")
             || host.ends_with(".cloudflareaccess.com")
         {
             attempt.stop()
@@ -650,11 +656,14 @@ impl Api {
         let total_bytes = std::fs::metadata(file_path)
             .with_context(|| format!("stat {}", file_path.display()))?
             .len();
-        let max_attempts = 3u32;
+        if total_bytes > 95_000_000 {
+            bail!("archive changed during push, retry to use chunked uploads");
+        }
+        let max_attempts = 4u32;
 
         for attempt in 1..=max_attempts {
             if attempt > 1 {
-                let backoff = Duration::from_millis(500 * u64::from(attempt - 1));
+                let backoff = Duration::from_millis(500 << (attempt - 2));
                 writeln!(
                     out,
                     "==> Retrying upload (attempt {attempt}/{max_attempts}) after {:.1}s...",
@@ -726,7 +735,7 @@ impl Api {
             }
             check_cloudflare_access_interception(&self.base, path, status, &headers, &bytes)?;
 
-            if matches!(status.as_u16(), 502..=504) && attempt < max_attempts {
+            if status.is_server_error() && attempt < max_attempts {
                 writeln!(out, "==> Server returned transient {status}; will retry...")?;
                 continue;
             }
@@ -1314,6 +1323,7 @@ async fn push_cmd(
     out: &mut (dyn Write + Send),
 ) -> anyhow::Result<()> {
     let started = Instant::now();
+    let mut chunk_bytes = 50_000_000;
     let mut tag = None;
     let mut service_spec = None;
     let mut deploy_now = None;
@@ -1343,6 +1353,10 @@ async fn push_cmd(
                         .parse()
                         .context("--timeout needs seconds")?,
                 )
+            }
+            "--chunk-size-mb" => {
+                chunk_bytes =
+                    upload::chunk_bytes(&iter.next().context("--chunk-size-mb needs a value")?)?;
             }
             "--r2-keep" => {
                 r2_keep = Some(
@@ -1482,14 +1496,9 @@ async fn push_cmd(
         query.push(("r2_keep_count", keep.to_string()));
     }
 
-    let resp = api
-        .post_stream(
-            &format!("/api/v1/services/{}/images", service.id),
-            &query,
-            &archive,
-            out,
-        )
-        .await?;
+    let resp = upload::push(api, &service.id, &query, &archive, chunk_bytes, out)
+        .await
+        .with_context(|| format!("push blob {} (sha256:{})", record.image_ref, record.sha256))?;
 
     let elapsed = started.elapsed();
     writeln!(

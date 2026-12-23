@@ -1534,7 +1534,8 @@ pub fn is_cli_or_api_client_request(path: &str, headers: &axum::http::HeaderMap)
     {
         return true;
     }
-    path.starts_with("/api/v1/") && has_dymini_panel_bearer_token(headers)
+    (path.starts_with("/api/v1/") || path.starts_with("/v2/"))
+        && has_dymini_panel_bearer_token(headers)
 }
 
 /// Rewrite `/mcp/api/v1/...` (used by `dymini-panel` CLI to traverse Cloudflare's `/mcp` edge bypass
@@ -1542,7 +1543,8 @@ pub fn is_cli_or_api_client_request(path: &str, headers: &axum::http::HeaderMap)
 /// browser sessions can never use the `/mcp/api/v1` prefix.
 fn rewrite_cli_bypass_uri(request: &mut axum::extract::Request) {
     let path = request.uri().path();
-    let is_mcp_api = path == "/mcp/api/v1" || path.starts_with("/mcp/api/v1/");
+    let is_mcp_api =
+        path == "/mcp/api/v1" || path.starts_with("/mcp/api/v1/") || path.starts_with("/mcp/v2/");
     if !is_mcp_api {
         return;
     }
@@ -1672,6 +1674,22 @@ mod tests {
             axum::http::header::AUTHORIZATION,
             "Bearer rdr_0123456789abcdef".parse().unwrap(),
         );
+        let mut request = axum::http::Request::builder()
+            .uri("/mcp/v2/abc/blobs/uploads/session?digest=sha256:abcd")
+            .header("cookie", "session=test")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        rewrite_cli_bypass_uri(&mut request);
+        assert_eq!(
+            request.uri(),
+            "/v2/abc/blobs/uploads/session?digest=sha256:abcd"
+        );
+        assert!(!request.headers().contains_key("cookie"));
+        assert!(!is_cli_or_api_client_request(
+            request.uri().path(),
+            request.headers()
+        ));
+        assert!(is_cli_or_api_client_request(request.uri().path(), &bearer));
         assert!(is_cli_or_api_client_request("/api/v1/me", &bearer));
         assert!(is_cli_or_api_client_request("/api/v1/services", &bearer));
         assert!(is_cli_or_api_client_request(

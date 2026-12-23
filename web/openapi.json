@@ -7,7 +7,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "0.31.1"
+    "version": "0.32.0"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -8639,6 +8639,65 @@
         "responses": {
           "200": {
             "description": "Exchange an authorization code or refresh token for an agent access token"
+          }
+        }
+      }
+    },
+    "/v2/{id}/blobs/uploads/": {
+      "post": {
+        "tags": [
+          "source"
+        ],
+        "summary": "Start an image archive upload with push query parameters and return Location",
+        "operationId": "post__v2__id__blobs_uploads_",
+        "responses": {
+          "202": {
+            "description": "Start an image archive upload with push query parameters and return Location"
+          }
+        }
+      }
+    },
+    "/v2/{id}/blobs/uploads/{upload_id}": {
+      "get": {
+        "tags": [
+          "source"
+        ],
+        "summary": "Read the committed image archive byte range and current Location",
+        "operationId": "get__v2__id__blobs_uploads__upload_id_",
+        "responses": {
+          "204": {
+            "description": "Read the committed image archive byte range and current Location"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "source"
+        ],
+        "summary": "Verify the sha256 digest and publish the image archive to R2",
+        "operationId": "put__v2__id__blobs_uploads__upload_id_",
+        "responses": {
+          "201": {
+            "description": "Verify the sha256 digest and publish the image archive to R2",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushedImageResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "source"
+        ],
+        "summary": "Append up to 95 MB of binary data using inclusive Content-Range and return Location and Range",
+        "operationId": "patch__v2__id__blobs_uploads__upload_id_",
+        "responses": {
+          "202": {
+            "description": "Append up to 95 MB of binary data using inclusive Content-Range and return Location and Range"
           }
         }
       }
