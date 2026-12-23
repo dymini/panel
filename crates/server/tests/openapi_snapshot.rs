@@ -16,23 +16,35 @@ fn web_openapi_snapshot_is_current() {
 fn registered_routes() -> Vec<(String, String)> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/routes");
     let mut out = Vec::new();
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let source = std::fs::read_to_string(entry.unwrap().path()).unwrap();
-        let mut rest = source.as_str();
-        while let Some(start) = rest.find(".route(") {
-            rest = &rest[start + ".route(".len()..];
-            let segment = &rest[..rest.find(".route(").unwrap_or(rest.len())];
-            let segment = &segment[..segment.find(';').unwrap_or(segment.len())];
-            let Some(path) = segment.split('"').nth(1) else {
+    let mut directories = vec![std::path::PathBuf::from(dir)];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                directories.push(path);
                 continue;
-            };
-            for method in ["get", "post", "put", "patch", "delete"] {
-                let call = format!("{method}(");
-                let found = segment.match_indices(&call).any(|(at, _)| {
-                    !segment[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
-                });
-                if found {
-                    out.push((method.to_owned(), path.to_owned()));
+            }
+            if path.extension().is_none_or(|ext| ext != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(path).unwrap();
+            let mut rest = source.as_str();
+            while let Some(start) = rest.find(".route(") {
+                rest = &rest[start + ".route(".len()..];
+                let segment = &rest[..rest.find(".route(").unwrap_or(rest.len())];
+                let segment = &segment[..segment.find(';').unwrap_or(segment.len())];
+                let Some(path) = segment.split('"').nth(1) else {
+                    continue;
+                };
+                for method in ["get", "post", "put", "patch", "delete"] {
+                    let call = format!("{method}(");
+                    let found = segment.match_indices(&call).any(|(at, _)| {
+                        !segment[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                    });
+                    if found {
+                        out.push((method.to_owned(), path.to_owned()));
+                    }
                 }
             }
         }
