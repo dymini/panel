@@ -81,5 +81,5 @@ x509-parser = "0.18"
 dymini-panel-agent = { path = "../agent" }
 dymini-panel-cli = { path = "../cli" }
 tower = { version = "0.5.3", features = ["util"] }
-minisign = "0.10"
+minisign = "0.11"
 webauthn-authenticator-rs = { version = "=0.5.5", features = ["softpasskey"] }
