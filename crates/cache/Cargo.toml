@@ -16,7 +16,7 @@ dymini-panel-core = { path = "../core" }
 anyhow.workspace = true
 arc-swap = "1"
 mimalloc = { version = "0.1", default-features = false }
-parking_lot = "0.12"
+parking_lot = "0.13"
 rustc-hash = "2"
 serde_json.workspace = true
 tracing.workspace = true
