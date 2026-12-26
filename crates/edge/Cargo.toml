@@ -27,7 +27,7 @@ hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "server-auto", "tokio", "http1", "http2"] }
 itoa = "1"
 memchr = "2"
-mimalloc = { version = "0.1", default-features = false }
+mimalloc = { version = "3.7", default-features = false }
 parking_lot = "0.12"
 rustc-hash = "2"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
