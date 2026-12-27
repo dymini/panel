@@ -206,23 +206,6 @@ pub struct ContainerSpec {
     pub labels: Vec<(String, String)>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn registry_password_is_redacted_in_debug() {
-        let auth = RegistryAuth {
-            server: "ghcr.io".into(),
-            username: "octocat".into(),
-            password: "super-secret".into(),
-        };
-        let rendered = format!("{auth:?}");
-        assert!(rendered.contains("ghcr.io"));
-        assert!(!rendered.contains("super-secret"));
-    }
-}
-
 /// How a replaced container proves it is up before the old one is discarded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -466,4 +449,21 @@ pub enum HealthState {
     Starting,
     Healthy,
     Unhealthy,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_password_is_redacted_in_debug() {
+        let auth = RegistryAuth {
+            server: "ghcr.io".into(),
+            username: "octocat".into(),
+            password: "super-secret".into(),
+        };
+        let rendered = format!("{auth:?}");
+        assert!(rendered.contains("ghcr.io"));
+        assert!(!rendered.contains("super-secret"));
+    }
 }
