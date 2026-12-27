@@ -3074,5 +3074,12 @@ export const vi: Record<string, string> = {
   "Your primary database stayed online without interruption. Fix the issue below, then retry HA conversion.": "Cơ sở dữ liệu chính vẫn hoạt động liên tục không bị gián đoạn. Hãy xử lý lỗi bên dưới rồi thử chuyển đổi lại sang HA.",
   "Rolled back at {time}": "Tự động quay về lúc {time}",
   "Retry HA conversion": "Thử chuyển đổi HA lại",
+  "Agent deploy": "Triển khai bằng Agent",
+  "Safe coding-agent profile: inspect services, read logs, deploy images, purge cache, view env key names (redacted), and search docs. Cannot delete projects/services, change users/tokens/MFA, or update the panel.": "Hồ sơ an toàn cho coding agent: kiểm tra dịch vụ, đọc log, triển khai image, xóa cache, xem tên biến env (ẩn giá trị) và tra cứu tài liệu. Không thể xóa dự án/dịch vụ, sửa người dùng/token/MFA hay cập nhật panel.",
+  "Not referenced in compose_yaml": "Chưa được tham chiếu trong compose_yaml",
+  "These saved variables are not referenced as ${NAME} in compose_yaml, so containers will not receive them until you add them to the compose file: {names}": "Các biến đã lưu này chưa được tham chiếu dạng ${NAME} trong compose_yaml, nên container sẽ không nhận được cho đến khi bạn thêm chúng vào file compose: {names}",
+  "Variable not referenced in compose_yaml": "Biến chưa được tham chiếu trong compose_yaml",
+  "{key} is not referenced as ${{{key}}} in compose_yaml. Saving it will not pass it to your container unless you reference it in the compose file.": "{key} chưa được tham chiếu dạng ${{{key}}} trong compose_yaml. Lưu biến này sẽ không truyền được vào container cho đến khi bạn tham chiếu nó trong file compose.",
+  "unused": "chưa dùng",
 
 };

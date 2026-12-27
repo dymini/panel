@@ -33,6 +33,8 @@ function templateLabel(t: (key: string) => string, id: string): string {
       return t("Operate");
     case "observer":
       return t("Watch");
+    case "agent-deploy":
+      return t("Agent deploy");
     default:
       return t("Custom");
   }

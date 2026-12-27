@@ -57,6 +57,13 @@ function templateCopy(t: (key: string) => string, id: string): { name: string; s
         name: t("Watch"),
         summary: t("Read health, logs, metrics, cache stats, and security checks."),
       };
+    case "agent-deploy":
+      return {
+        name: t("Agent deploy"),
+        summary: t(
+          "Safe coding-agent profile: inspect services, read logs, deploy images, purge cache, view env key names (redacted), and search docs. Cannot delete projects/services, change users/tokens/MFA, or update the panel.",
+        ),
+      };
     default:
       return { name: t("Custom"), summary: t("Choose each area this agent may read or change.") };
   }

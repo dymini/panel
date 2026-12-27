@@ -1138,12 +1138,43 @@ export function EnvironmentPanel({
   });
   const list = vars.data ?? [];
   const stack = useStack(serviceId, isStack);
+  const composeLoaded = Boolean(isStack && stack.data?.compose_yaml);
+  const referencedVars = new Set(stack.data?.variables ?? []);
+  const isPanelManagedVar = (name: string) =>
+    name.startsWith("DYMINI_PANEL_") || name.startsWith("RUDDER_");
+  const isUnreferenced = (name: string, isBuildSecret: boolean) => {
+    const trimmed = name.trim();
+    return (
+      composeLoaded &&
+      !isBuildSecret &&
+      trimmed.length > 0 &&
+      !isPanelManagedVar(trimmed) &&
+      !referencedVars.has(trimmed)
+    );
+  };
+  const draftUnreferenced = isUnreferenced(key, buildSecret);
+  const unreferencedSaved = composeLoaded
+    ? list
+        .filter((item) => isUnreferenced(item.key, item.is_build_secret))
+        .map((item) => item.key)
+    : [];
   const needed = stack.data?.variable_details.filter((variable) => !variable.set) ?? [];
   const [checking, setChecking] = useState<EnvVar | null>(null);
   return (
     <div className="grid gap-6">
       {isStack && stack.data ? (
         <StackVariables stack={stack.data} needed={needed} onPick={setKey} />
+      ) : null}
+      {unreferencedSaved.length > 0 ? (
+        <Alert
+          tone="warning"
+          title={t("Not referenced in compose_yaml")}
+        >
+          {t(
+            "These saved variables are not referenced as ${NAME} in compose_yaml, so containers will not receive them until you add them to the compose file: {names}",
+            { names: unreferencedSaved.join(", ") },
+          )}
+        </Alert>
       ) : null}
       <Card
         title={t("Environment variables")}
@@ -1221,6 +1252,16 @@ export function EnvironmentPanel({
             {t("Build secret")}
             <span className="text-muted">— {t("only available while building the image")}</span>
           </label>
+          {draftUnreferenced ? (
+            <div className="md:col-span-3">
+              <Alert tone="warning" title={t("Variable not referenced in compose_yaml")}>
+                {t(
+                  "{key} is not referenced as ${{{key}}} in compose_yaml. Saving it will not pass it to your container unless you reference it in the compose file.",
+                  { key: key.trim() },
+                )}
+              </Alert>
+            </div>
+          ) : null}
         </form>
         {list.length === 0 && !vars.isLoading ? (
           <div className="border-t border-line">
@@ -1245,7 +1286,17 @@ export function EnvironmentPanel({
           >
             {list.map((item) => (
               <tr key={item.key}>
-                <Td className="font-mono text-[13px] font-medium text-ink">{item.key}</Td>
+                <Td className="font-mono text-[13px] font-medium text-ink">
+                  <span className="inline-flex flex-wrap items-center gap-2">
+                    <span>{item.key}</span>
+                    {isUnreferenced(item.key, item.is_build_secret) ? (
+                      <Badge
+                        value={t("unused")}
+                        tone="warning"
+                      />
+                    ) : null}
+                  </span>
+                </Td>
                 <Td className="font-mono text-[13px] text-faint" title={t("Write-only")}>
                   •••••••• <span className="font-sans text-xs">{t("{count} characters", { count: item.length })}</span>
                 </Td>

@@ -8,6 +8,22 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Added
+
+- **Compact semantic MCP tools and `Agent deploy` template.** Connect to `/mcp?mode=semantic` or choose the new **Agent deploy** permission template to expose 18 task-oriented tools (`service_list`, `service_inspect`, `service_deploy`, `service_logs`, `service_env`, `cache_purge`, `db_query`, `docs_search`, and more) instead of 200+ raw routes, while accepting `project/env/name` directly. **Agent deploy** blocks deleting projects/services, editing users/tokens/MFA/passkeys, backups, and panel updates.
+- **Safe CLI environment variable commands (`dymini-panel env`).** Added `env list` (redacted keys, status, length only), `env set` (single-key upsert with `--stdin` support), `env unset`, `env diff --example <file> [--fail-on-missing]`, and `env verify --stdin`, plus `PATCH /api/v1/services/{id}/env/{key}` on the HTTP API.
+- **Unified service inspection (`dymini-panel inspect <service>`).** New `GET /api/v1/services/{id}/inspect` endpoint and CLI command return running image tag and digest, latest deployment, domains/TLS/health URL, compose containers, redacted env keys, missing compose variables, and warnings in one call.
+- **Global `--json` and `--format json|table|jsonl` output.** Supported across CLI read and write commands (`whoami`, `services`, `inspect`, `env`, `images`, `logs`, `status`, `build`, `push`, `deploy`, `rollback`, `restart`, `cache purge`, and `docs`).
+- **Enhanced logs filtering.** Added `--container`, `--since-deploy`, `--exclude-health`, and `--all` on both `GET /api/v1/logs` and `dymini-panel logs`. Compose logs show component labels (`[app:api]`, `[app:db]`), noisy 2xx proxy `/health` access logs are hidden by default in the CLI unless `--all` or `--source proxy` is used, and `dymini-panel logs --help` now documents valid `--source` and `--level` values.
+- **Post-deploy health verification, auto-rollback, dry-run, and top-level `rollback` / `restart`.** Added `--wait-health`, `--health-url`, `--health-timeout`, `--rollback-on-fail`, and `--dry-run` (with `--example` env diff and database-container warning) to `dymini-panel deploy` and `push --deploy`, plus top-level `dymini-panel rollback [<service>] [TAG]` and `dymini-panel restart [<service>]`.
+- **Compact build progress and `checks_cwd`.** Added `--progress summary|quiet` (prints the last 80 lines only on failure), `--checks-cwd`, and `checks_cwd` in `dymini-panel.toml`. Stack deploy logs now list sorted redacted `.env` variable names instead of only a count.
+- **Warning for unreferenced Compose environment variables.** The **Environment** tab now warns immediately (both while typing a variable key and with a banner/badge on saved rows) when a runtime variable is not referenced as `${NAME}` in `compose_yaml`, so containers never silently miss newly added variables.
+
+### Changed
+
+- **Build checks and Git SHA fallback clarity.** Local `checks` now run in `checks_cwd` or the directory containing `dymini-panel.toml` / `rudder.toml` rather than `context`, so monorepo configs work cleanly. Git SHA detection checks `context` first and falls back to the config directory.
+- **Legacy `rudder` skill and config warnings.** `dymini-panel skills list` now displays version skew, and `dymini-panel skills install` warns about outdated pre-rebrand `rudder` skills (pass `--remove-legacy` to remove them). Config auto-detection checks `dymini-panel.toml` then `rudder.toml`, printing a stderr notice outside `--json` mode when using the legacy filename.
+
 ## [0.32.0] - 2026-12-23
 
 ### Added
