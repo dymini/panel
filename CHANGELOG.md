@@ -8,6 +8,8 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-27
+
 ### Added
 
 - **Compact semantic MCP tools and `Agent deploy` template.** Connect to `/mcp?mode=semantic` or choose the new **Agent deploy** permission template to expose 18 task-oriented tools (`service_list`, `service_inspect`, `service_deploy`, `service_logs`, `service_env`, `cache_purge`, `db_query`, `docs_search`, and more) instead of 200+ raw routes, while accepting `project/env/name` directly. **Agent deploy** blocks deleting projects/services, editing users/tokens/MFA/passkeys, backups, and panel updates.
