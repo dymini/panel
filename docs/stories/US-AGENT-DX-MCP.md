@@ -8,11 +8,11 @@ integration: 0
 lane: normal
 notes: null
 platform: 0
-status: in_progress
+status: implemented
 title: "Semantic MCP tools, agent-deploy permission template, and service path resolution"
 type: story
-unit: 0
-updated_at: "2026-12-27T02:27:34.420191062+00:00"
+unit: 1
+updated_at: "2026-12-27T02:47:28.399788408+00:00"
 verify: null
 ---
 

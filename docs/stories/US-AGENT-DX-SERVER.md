@@ -8,11 +8,11 @@ integration: 0
 lane: normal
 notes: null
 platform: 0
-status: in_progress
+status: implemented
 title: "Service inspect API, single-key PATCH env, enhanced log filters, and redacted stack .env summary"
 type: story
-unit: 0
-updated_at: "2026-12-27T02:29:41.964075839+00:00"
+unit: 1
+updated_at: "2026-12-27T02:47:28.518115932+00:00"
 verify: null
 ---
 
