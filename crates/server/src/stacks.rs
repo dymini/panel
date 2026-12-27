@@ -100,6 +100,8 @@ pub struct StackPreview {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StackAction {
     Up,
+    /// Write `.env` and force-recreate only `main_service` (when set) so databases stay running.
+    ApplyEnv,
     /// `up --build`: rebuild images from their `build:` sections, then start.
     Rebuild,
     /// `up --pull always`: fetch newer images, then start.
@@ -113,6 +115,7 @@ impl StackAction {
     pub fn parse(text: &str) -> Result<Self, ApiError> {
         match text {
             "up" => Ok(Self::Up),
+            "apply-env" | "recreate" => Ok(Self::ApplyEnv),
             "rebuild" => Ok(Self::Rebuild),
             "update" => Ok(Self::Update),
             "down" => Ok(Self::Down),
@@ -125,6 +128,7 @@ impl StackAction {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Up => "up",
+            Self::ApplyEnv => "apply-env",
             Self::Rebuild => "rebuild",
             Self::Update => "update",
             Self::Down => "down",
@@ -137,7 +141,7 @@ impl StackAction {
     fn compose(self, build_on_deploy: bool) -> ComposeAction {
         match self {
             Self::Up if build_on_deploy => ComposeAction::UpBuild,
-            Self::Up => ComposeAction::Up,
+            Self::Up | Self::ApplyEnv => ComposeAction::Up,
             Self::Rebuild => ComposeAction::UpBuild,
             Self::Update => ComposeAction::UpPull,
             Self::Down => ComposeAction::Down,
@@ -147,17 +151,23 @@ impl StackAction {
     }
 
     fn writes_files(self) -> bool {
-        matches!(self, Self::Up | Self::Rebuild | Self::Update | Self::Pull)
+        matches!(
+            self,
+            Self::Up | Self::ApplyEnv | Self::Rebuild | Self::Update | Self::Pull
+        )
     }
 
     /// Brings containers up, so a failure leaves the service failed.
     fn starts(self) -> bool {
-        matches!(self, Self::Up | Self::Rebuild | Self::Update)
+        matches!(
+            self,
+            Self::Up | Self::ApplyEnv | Self::Rebuild | Self::Update
+        )
     }
 
     /// Talks to registries, so saved logins apply.
     fn pulls(self) -> bool {
-        self.writes_files()
+        matches!(self, Self::Up | Self::Rebuild | Self::Update | Self::Pull)
     }
 }
 
@@ -1258,7 +1268,44 @@ async fn run(state: &AppState, id: Uuid, action: StackAction, log: &LiveLog) -> 
     if !stack.spec.detached_databases.is_empty() {
         compose = compose.keep_orphans();
     }
-    log.push(&format!("$ docker compose {}\n", compose_label(compose)));
+    let (force_recreate, target_services) = if action == StackAction::ApplyEnv {
+        let targets: Vec<String> = stack
+            .spec
+            .main_service
+            .as_deref()
+            .filter(|name| stack.spec.services.iter().any(|s| s.name == *name))
+            .map(|name| vec![name.to_owned()])
+            .unwrap_or_default();
+        if !targets.is_empty() {
+            log.push(&format!(
+                "applying updated .env by recreating only '{}' (databases and other services stay untouched)\n",
+                targets.join(", ")
+            ));
+        } else {
+            log.push("applying updated .env by force-recreating stack services\n");
+        }
+        (true, targets)
+    } else {
+        (false, Vec::new())
+    };
+    let options = ComposeOptions {
+        logins,
+        force_recreate,
+        services: target_services.clone(),
+    };
+    let extra_label = if force_recreate {
+        if target_services.is_empty() {
+            " --force-recreate".to_owned()
+        } else {
+            format!(" --force-recreate --no-deps {}", target_services.join(" "))
+        }
+    } else {
+        String::new()
+    };
+    log.push(&format!(
+        "$ docker compose {}{extra_label}\n",
+        compose_label(compose)
+    ));
     let sink: LogSink = {
         let log = log.clone();
         Arc::new(move |text: &str| log.push(text))
@@ -1269,7 +1316,7 @@ async fn run(state: &AppState, id: Uuid, action: StackAction, log: &LiveLog) -> 
             &stack.spec.project,
             &stack.spec.compose_path,
             compose,
-            &ComposeOptions { logins },
+            &options,
             Some(&sink),
         )
         .await;

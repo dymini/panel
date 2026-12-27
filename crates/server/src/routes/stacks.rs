@@ -6,9 +6,10 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::Json;
+use chrono::{DateTime, Utc};
 use dymini_panel_core::{
-    compose_variable_refs, is_dymini_panel_image_env_var, validate_host, validate_name, Template,
-    VariableKind,
+    attach_compose_env_var, compose_uses_dot_env_file, compose_variable_refs,
+    is_dymini_panel_image_env_var, validate_host, validate_name, Template, VariableKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -97,6 +98,15 @@ pub struct StackView {
     pub variables: Vec<String>,
     /// Referenced variables with no value under Environment and no fallback in the file.
     pub missing_variables: Vec<String>,
+    /// Saved runtime variables that are not referenced as `${NAME}` in `compose_yaml`
+    /// (empty when the compose file loads `.env` via `env_file`).
+    pub unused_variables: Vec<String>,
+    /// True when any service in `compose_yaml` loads `.env` via `env_file`.
+    pub uses_dot_env_file: bool,
+    /// True when runtime env vars were updated after the last succeeded deployment.
+    pub env_dirty: bool,
+    pub env_updated_at: Option<DateTime<Utc>>,
+    pub last_deployed_at: Option<DateTime<Utc>>,
     /// Every variable the file reads, and whether it is set or has a fallback.
     pub variable_details: Vec<StackVariableView>,
     /// Deploy also builds images that have a `build:` section.
@@ -200,6 +210,13 @@ pub struct TemplateDeployed {
     pub generated: Vec<GeneratedValue>,
 }
 
+#[derive(Deserialize, ToSchema)]
+pub struct AttachStackVariable {
+    pub key: String,
+    /// Optional target compose service name (defaults to `main_service`).
+    pub service: Option<String>,
+}
+
 pub fn router() -> axum::Router<AppState> {
     axum::Router::new()
         .route("/api/v1/environments/{id}/stacks", post(create_stack))
@@ -210,6 +227,10 @@ pub fn router() -> axum::Router<AppState> {
         .route("/api/v1/services/{id}/stack/logs", get(stack_logs))
         .route("/api/v1/services/{id}/stack/cancel", post(cancel_stack))
         .route("/api/v1/services/{id}/stack/refresh", post(refresh_stack))
+        .route(
+            "/api/v1/services/{id}/stack/variables/attach",
+            post(attach_variable),
+        )
         .route("/api/v1/services/{id}/stack/{action}", post(stack_action))
         .route("/api/v1/templates", get(list_templates))
         .route("/api/v1/templates/{slug}", get(get_template))
@@ -330,6 +351,37 @@ pub(super) async fn stack_view(state: &AppState, id: Uuid) -> Result<StackView, 
         .filter(|variable| !variable.has_default && !is_provided(&variable.name))
         .map(|variable| variable.name.clone())
         .collect();
+    let uses_dot_env_file = compose_uses_dot_env_file(&stack.spec.compose_yaml);
+    let unused_variables = if !stack.spec.compose_yaml.is_empty() && !uses_dot_env_file {
+        keys.iter()
+            .filter(|k| {
+                !k.starts_with("DYMINI_PANEL_")
+                    && !k.starts_with("RUDDER_")
+                    && !variables.iter().any(|v| v == *k)
+            })
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let env_updated_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT MAX(updated_at) FROM env_vars WHERE service_id = $1 AND is_build_secret = FALSE",
+    )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    let last_deployed_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT MAX(COALESCE(started_at, created_at)) FROM deployments WHERE service_id = $1 AND status = 'succeeded'",
+    )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    let env_dirty = match (env_updated_at, last_deployed_at) {
+        (Some(env_ts), Some(dep_ts)) => env_ts > dep_ts,
+        _ => false,
+    };
     let variable_details = refs
         .into_iter()
         .map(|variable| StackVariableView {
@@ -366,6 +418,11 @@ pub(super) async fn stack_view(state: &AppState, id: Uuid) -> Result<StackView, 
         warnings: spec.warnings,
         variables,
         missing_variables,
+        unused_variables,
+        uses_dot_env_file,
+        env_dirty,
+        env_updated_at,
+        last_deployed_at,
         variable_details,
         build_on_deploy: spec.build_on_deploy,
         deploy_on_push: spec.deploy_on_push,
@@ -519,6 +576,63 @@ async fn refresh_stack(
         "service",
         Some(&id.to_string()),
         json!({}),
+        None,
+    )
+    .await;
+    Ok(Json(stack_view(&state, id).await?))
+}
+
+/// Insert `KEY: "${KEY}"` into the target compose service's `environment:` section (inline stacks only).
+async fn attach_variable(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<AttachStackVariable>,
+) -> Result<Json<StackView>, ApiError> {
+    auth.require_write()?;
+    let mut stack = stacks::load(&state, id).await?;
+    if stack.status == "deploying" {
+        return Err(conflict(
+            "deploy_in_progress",
+            "wait for the running stack action",
+        ));
+    }
+    if stack.spec.source != "inline" {
+        return Err(bad(
+            "git_managed",
+            "edit the compose file in your Git repository and press Refresh from Git",
+        ));
+    }
+    let target = body
+        .service
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| stack.spec.main_service.clone())
+        .or_else(|| {
+            stack
+                .spec
+                .services
+                .iter()
+                .find(|s| s.routed)
+                .map(|s| s.name.clone())
+        })
+        .or_else(|| stack.spec.services.first().map(|s| s.name.clone()))
+        .ok_or_else(|| bad("no_service", "the stack has no compose service"))?;
+    let updated = attach_compose_env_var(&stack.spec.compose_yaml, &target, body.key.trim())
+        .map_err(core_error)?;
+    stack.spec.compose_yaml = updated;
+    let routed = stacks::routed_services(&state, id, &stack.spec).await?;
+    stacks::replan(&mut stack.spec, &routed)?;
+    stacks::save(&state, id, &stack.spec).await?;
+    audit::record(
+        &state.pool,
+        Some(auth.id),
+        "stack.attach_env",
+        "service",
+        Some(&id.to_string()),
+        json!({ "key": body.key.trim(), "compose_service": target }),
         None,
     )
     .await;

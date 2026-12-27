@@ -139,9 +139,9 @@ use crate::routes::security::{
     SecurityOverview, SecurityScanView, SslCertificateStat, SslEventView, SslSummary,
 };
 use crate::routes::stacks::{
-    CreateStack, DeployTemplate, GeneratedValue, StackLogsView, StackServiceView,
-    StackVariableView, StackView, TemplateDeployed, TemplateDetail, TemplateVariableView,
-    TemplateView, UpdateStack,
+    AttachStackVariable, CreateStack, DeployTemplate, GeneratedValue, StackLogsView,
+    StackServiceView, StackVariableView, StackView, TemplateDeployed, TemplateDetail,
+    TemplateVariableView, TemplateView, UpdateStack,
 };
 use crate::routes::static_pages::{
     SaveStaticHost, SaveStaticPage, StaticHost, StaticPage, StaticPageSummary,
@@ -378,6 +378,7 @@ use crate::routes::mfa::{
         StackServiceView,
         StackVariableView,
         StackView,
+        AttachStackVariable,
         StackLogsView,
         TemplateVariableView,
         TemplateView,
@@ -2013,10 +2014,19 @@ pub(crate) const ROUTES: &[Route] = &[
         status: 204,
     },
     Route {
+        path: "/api/v1/services/{id}/stack/variables/attach",
+        method: HttpMethod::Post,
+        tag: "stacks",
+        summary: "Reference a saved environment variable in a stack service's environment section",
+        request: Some("AttachStackVariable"),
+        response: Some("StackView"),
+        status: 200,
+    },
+    Route {
         path: "/api/v1/services/{id}/stack/{action}",
         method: HttpMethod::Post,
         tag: "stacks",
-        summary: "Run up, rebuild, update, down, restart, or pull in the background",
+        summary: "Run up, apply-env, rebuild, update, down, restart, or pull in the background",
         request: None,
         response: Some("DeploymentView"),
         status: 202,

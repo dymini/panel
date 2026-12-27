@@ -151,3 +151,11 @@ compose: |
 ```
 
 Every `${VAR}` must be declared. `cargo test -p dymini-panel-server templates` checks each file, and `DYMINI_PANEL_DOCKER_TESTS=1 cargo test -p dymini-panel-server --test stacks` also runs `docker compose config` on each. Generated secrets are returned once by the deploy call and shown on screen; afterwards they are only in the encrypted environment.
+
+## Applying environment changes (`Apply env`)
+
+Saving an environment variable does **not** reload running containers, and `Restart` only restarts processes (including databases) without re-reading `.env`.
+
+- When runtime variables change after the last succeeded deploy (`env_dirty: true`), the **General** and **Environment** tabs show an amber banner with a 1-click **Apply env** button.
+- **Apply env** (`POST /api/v1/services/{id}/stack/apply-env`, alias `recreate`) writes `.env` and runs `docker compose up -d --force-recreate --no-deps <main_service>` so databases and other services keep running untouched.
+- If a saved variable is not referenced as `${NAME}` in `compose_yaml` (and the stack does not load `.env` via `env_file`), `StackView.unused_variables` reports it with an amber warning. For inline stacks, **Add to `<service>`** (`POST /api/v1/services/{id}/stack/variables/attach`) inserts the reference directly into `environment:`.

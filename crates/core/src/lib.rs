@@ -78,7 +78,8 @@ pub use cloudflare::{
     DEFAULT_CLOUDFLARED_IMAGE, MAX_TUNNEL_REPLICAS, TUNNEL_ORIGIN_PORT,
 };
 pub use compose::{
-    compose_args, docker_config_with_logins, ComposeAction, ComposeOptions, LogSink,
+    compose_args, compose_args_with_options, docker_config_with_logins, ComposeAction,
+    ComposeOptions, LogSink,
 };
 pub use crypto::Cipher;
 pub use database::{
@@ -151,9 +152,10 @@ pub use rollout::{
 };
 pub use schedule::{is_due, next_after, parse_timezone, validate_schedule, PRESETS};
 pub use stack::{
-    compose_postgres_defaults, compose_variable_refs, compose_variables, detach_compose_databases,
-    render_env_file, transform_compose, validate_compose_service, ComposePostgresDefaults,
-    DetachedComposeDatabase, StackPlan, StackService, VariableRef, MAX_COMPOSE_BYTES,
+    attach_compose_env_var, compose_postgres_defaults, compose_uses_dot_env_file,
+    compose_variable_refs, compose_variables, detach_compose_databases, render_env_file,
+    transform_compose, validate_compose_service, ComposePostgresDefaults, DetachedComposeDatabase,
+    StackPlan, StackService, VariableRef, MAX_COMPOSE_BYTES,
 };
 pub use template::{ResolvedTemplate, Template, TemplateVariable, VariableKind};
 pub mod plugin;

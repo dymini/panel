@@ -472,6 +472,8 @@ impl NodeDriver for RemoteHandle {
                 file: file.into(),
                 action,
                 logins: Vec::new(),
+                force_recreate: false,
+                services: Vec::new(),
             })
             .await
     }
@@ -493,6 +495,8 @@ impl NodeDriver for RemoteHandle {
                 file: file.into(),
                 action,
                 logins: options.logins.clone(),
+                force_recreate: options.force_recreate,
+                services: options.services.clone(),
             })
             .await?;
         if let Some(sink) = sink {

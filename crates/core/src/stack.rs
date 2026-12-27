@@ -583,6 +583,109 @@ pub fn compose_variables(source: &str) -> Vec<String> {
         .collect()
 }
 
+fn is_dot_env_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    matches!(trimmed, ".env" | "./.env")
+}
+
+/// Returns `true` when any service in the Compose file loads `.env` directly via `env_file`.
+pub fn compose_uses_dot_env_file(source: &str) -> bool {
+    let Ok(doc) = serde_yaml_ng::from_str::<Value>(source) else {
+        return false;
+    };
+    let Some(services) = doc.get("services").and_then(Value::as_mapping) else {
+        return false;
+    };
+    for (_name, service) in services {
+        let Some(env_file) = service.get("env_file") else {
+            continue;
+        };
+        match env_file {
+            Value::String(s) if is_dot_env_path(s) => return true,
+            Value::Sequence(items) => {
+                for item in items {
+                    match item {
+                        Value::String(s) if is_dot_env_path(s) => return true,
+                        Value::Mapping(m) => {
+                            if m.get("path")
+                                .and_then(Value::as_str)
+                                .is_some_and(is_dot_env_path)
+                            {
+                                return true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Value::Mapping(m) => {
+                if m.get("path")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_dot_env_path)
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Insert `KEY: "${KEY}"` (mapping form) or `KEY=${KEY}` (list form) into `services.<service_name>.environment`.
+/// Idempotent: if `KEY` is already declared on that service, returns the YAML unchanged.
+pub fn attach_compose_env_var(
+    source: &str,
+    service_name: &str,
+    key: &str,
+) -> Result<String, Error> {
+    crate::validate_env_key(key)?;
+    let mut doc: Value = serde_yaml_ng::from_str(source)
+        .map_err(|error| Error::Validation(format!("compose file is not valid YAML: {error}")))?;
+    let services = doc
+        .get_mut("services")
+        .and_then(Value::as_mapping_mut)
+        .ok_or_else(|| Error::Validation("compose file has no services section".into()))?;
+    let service = services
+        .get_mut(service_name)
+        .and_then(Value::as_mapping_mut)
+        .ok_or_else(|| {
+            Error::Validation(format!("compose service '{service_name}' was not found"))
+        })?;
+    let placeholder = format!("${{{key}}}");
+    match service.get_mut("environment") {
+        Some(Value::Mapping(map)) => {
+            if map.contains_key(key) {
+                return Ok(source.to_owned());
+            }
+            map.insert(Value::String(key.to_owned()), Value::String(placeholder));
+        }
+        Some(Value::Sequence(list)) => {
+            let prefix = format!("{key}=");
+            let already = list.iter().any(|item| {
+                item.as_str()
+                    .is_some_and(|s| s == key || s.starts_with(&prefix))
+            });
+            if already {
+                return Ok(source.to_owned());
+            }
+            list.push(Value::String(format!("{key}={placeholder}")));
+        }
+        None | Some(Value::Null) => {
+            let mut map = serde_yaml_ng::Mapping::new();
+            map.insert(Value::String(key.to_owned()), Value::String(placeholder));
+            service.insert(Value::String("environment".to_owned()), Value::Mapping(map));
+        }
+        _ => {
+            return Err(Error::Validation(format!(
+                "service '{service_name}' has an unsupported environment format"
+            )));
+        }
+    }
+    serde_yaml_ng::to_string(&doc)
+        .map_err(|error| Error::Validation(format!("could not render compose YAML: {error}")))
+}
+
 #[derive(Default)]
 pub struct ComposePostgresDefaults {
     pub database: Option<String>,
@@ -915,5 +1018,39 @@ services:
         assert_eq!(env, "A='plain $value'\nB=\"it's\"\n");
         assert!(render_env_file(&[("A".into(), "x\ny".into())]).is_err());
         assert!(render_env_file(&[("1A".into(), "x".into())]).is_err());
+    }
+
+    #[test]
+    fn detects_dot_env_file_and_attaches_env_var_idempotently() {
+        let with_env_file = "services:\n  api:\n    image: app\n    env_file:\n      - ./.env\n";
+        assert!(compose_uses_dot_env_file(with_env_file));
+        let with_map = "services:\n  api:\n    image: app\n    env_file:\n      - path: .env\n        required: false\n";
+        assert!(compose_uses_dot_env_file(with_map));
+        let without_env_file =
+            "services:\n  api:\n    image: app\n    environment:\n      PORT: \"8080\"\n";
+        assert!(!compose_uses_dot_env_file(without_env_file));
+
+        let updated = attach_compose_env_var(without_env_file, "api", "DAYTONA_API_KEY").unwrap();
+        assert!(
+            compose_variables(&updated).contains(&"DAYTONA_API_KEY".to_owned()),
+            "{updated}"
+        );
+        // Idempotent when already declared.
+        let again = attach_compose_env_var(&updated, "api", "DAYTONA_API_KEY").unwrap();
+        assert_eq!(again, updated);
+
+        let list_yaml = "services:\n  api:\n    image: app\n    environment:\n      - PORT=8080\n";
+        let list_updated = attach_compose_env_var(list_yaml, "api", "OPENROUTER_API_KEY").unwrap();
+        assert!(
+            list_updated.contains("OPENROUTER_API_KEY=${OPENROUTER_API_KEY}"),
+            "{list_updated}"
+        );
+        assert!(compose_variables(&list_updated).contains(&"OPENROUTER_API_KEY".to_owned()));
+
+        let bare_yaml = "services:\n  api:\n    image: app\n";
+        let bare_updated = attach_compose_env_var(bare_yaml, "api", "FOO").unwrap();
+        assert!(compose_variables(&bare_updated).contains(&"FOO".to_owned()));
+        assert!(attach_compose_env_var(bare_yaml, "missing", "FOO").is_err());
+        assert!(attach_compose_env_var(bare_yaml, "api", "bad-key").is_err());
     }
 }

@@ -63,6 +63,12 @@ pub struct ComposeOptions {
     /// them to a Docker config that exists only for the run.
     #[serde(default)]
     pub logins: Vec<RegistryAuth>,
+    /// Recreate matching containers even when their image/config appears unchanged (used to apply updated `.env`).
+    #[serde(default)]
+    pub force_recreate: bool,
+    /// Optional subset of compose service names to target (e.g. only `main_service` so databases stay running).
+    #[serde(default)]
+    pub services: Vec<String>,
 }
 
 /// Build the argv for `docker compose`, excluding the `docker` binary itself.
@@ -71,10 +77,29 @@ pub fn compose_args(
     file: &str,
     action: ComposeAction,
 ) -> Result<Vec<String>, Error> {
+    compose_args_with_options(project, file, action, &ComposeOptions::default())
+}
+
+/// Build the argv for `docker compose` including optional `force_recreate` and targeted service names.
+pub fn compose_args_with_options(
+    project: &str,
+    file: &str,
+    action: ComposeAction,
+    options: &ComposeOptions,
+) -> Result<Vec<String>, Error> {
     validate_name(project)?;
     if file.is_empty() || file.contains('\0') || file.contains('\n') || file.contains('\r') {
         return Err(Error::Validation("invalid compose file path".into()));
     }
+    let is_up = matches!(
+        action,
+        ComposeAction::Up
+            | ComposeAction::UpBuild
+            | ComposeAction::UpPull
+            | ComposeAction::UpKeepOrphans
+            | ComposeAction::UpBuildKeepOrphans
+            | ComposeAction::UpPullKeepOrphans
+    );
     let mut args = vec![
         "compose".to_owned(),
         "-p".to_owned(),
@@ -108,11 +133,30 @@ pub fn compose_args(
         ComposeAction::Destroy | ComposeAction::DestroyKeepOrphans => args.push("--volumes".into()),
         _ => {}
     }
-    if matches!(
+    if is_up && options.force_recreate {
+        args.push("--force-recreate".into());
+    }
+    if is_up && !options.services.is_empty() {
+        // Avoid restarting databases/dependencies when applying env to a single app service.
+        args.push("--no-deps".into());
+    } else if matches!(
         action,
         ComposeAction::Up | ComposeAction::UpBuild | ComposeAction::UpPull | ComposeAction::Destroy
     ) {
         args.push("--remove-orphans".into());
+    }
+    for svc in &options.services {
+        if svc.is_empty()
+            || svc.starts_with('-')
+            || !svc
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        {
+            return Err(Error::Validation(format!(
+                "invalid compose service name '{svc}'"
+            )));
+        }
+        args.push(svc.clone());
     }
     Ok(args)
 }
@@ -213,6 +257,42 @@ mod tests {
         assert_eq!(pull.last().map(String::as_str), Some("pull"));
         let destroy = compose_args("blog", "compose.yml", ComposeAction::Destroy).unwrap();
         assert_eq!(&destroy[5..], ["down", "--volumes", "--remove-orphans"]);
+        let targeted = compose_args_with_options(
+            "blog",
+            "compose.yml",
+            ComposeAction::Up,
+            &ComposeOptions {
+                logins: Vec::new(),
+                force_recreate: true,
+                services: vec!["api".to_owned()],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            targeted,
+            [
+                "compose",
+                "-p",
+                "blog",
+                "-f",
+                "compose.yml",
+                "up",
+                "-d",
+                "--force-recreate",
+                "--no-deps",
+                "api"
+            ]
+        );
+        assert!(compose_args_with_options(
+            "blog",
+            "compose.yml",
+            ComposeAction::Up,
+            &ComposeOptions {
+                services: vec!["--bad".to_owned()],
+                ..Default::default()
+            }
+        )
+        .is_err());
     }
 
     #[test]

@@ -155,6 +155,12 @@ pub enum Request {
         /// Registry logins for the run. Agents from before this field ignore it.
         #[serde(default)]
         logins: Vec<RegistryAuth>,
+        /// Recreate matching containers even when image/config looks unchanged.
+        #[serde(default)]
+        force_recreate: bool,
+        /// Optional subset of compose service names to target (e.g. only `main_service`).
+        #[serde(default)]
+        services: Vec<String>,
     },
     DockerHealth {
         id: String,
@@ -380,8 +386,14 @@ pub async fn call(driver: &dyn NodeDriver, request: Request) -> Result<Value, Er
             file,
             action,
             logins,
+            force_recreate,
+            services,
         } => {
-            let options = ComposeOptions { logins };
+            let options = ComposeOptions {
+                logins,
+                force_recreate,
+                services,
+            };
             json(
                 driver
                     .compose_run(&project, &file, action, &options, None)

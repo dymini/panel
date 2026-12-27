@@ -18,11 +18,11 @@ use bollard::query_parameters::{
 };
 use bollard::Docker;
 use dymini_panel_core::{
-    compose_args, docker_config_with_logins, validate_env_key, validate_image_ref, validate_name,
-    ArchiveSource, ByteStream, ComposeAction, ComposeDatabaseMount, ComposeDatabaseRuntime,
-    ComposeOptions, ContainerSpec, DetachedComposeDatabase, DockerInfo, Error, ExecOutput,
-    ExecSpec, HealthState, LogSink, NodeDriver, RegistryAuth, VolumeMount, CACHE_TOKEN_FILE,
-    PROXY_NETWORK,
+    compose_args_with_options, docker_config_with_logins, validate_env_key, validate_image_ref,
+    validate_name, ArchiveSource, ByteStream, ComposeAction, ComposeDatabaseMount,
+    ComposeDatabaseRuntime, ComposeOptions, ContainerSpec, DetachedComposeDatabase, DockerInfo,
+    Error, ExecOutput, ExecSpec, HealthState, LogSink, NodeDriver, RegistryAuth, VolumeMount,
+    CACHE_TOKEN_FILE, PROXY_NETWORK,
 };
 use dymini_panel_core::{
     ContainerInfo, LogLine, LogLineStream, LogStreamKind, TerminalInput, TerminalInputStream,
@@ -645,7 +645,7 @@ impl NodeDriver for LocalDriver {
         let path = path
             .to_str()
             .ok_or_else(|| Error::Validation("compose file path is not UTF-8".into()))?;
-        let args = compose_args(project, path, action)?;
+        let args = compose_args_with_options(project, path, action, options)?;
         // Removed when this function returns or its future is dropped.
         let config = TempDockerConfig::create(&self.root, &options.logins)?;
         let mut command = Command::new("docker");
