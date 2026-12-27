@@ -265,7 +265,8 @@ async fn stats(
         last_failure: last_failure.and_then(|f| f.1),
         runs_30d,
         failed_30d,
-        success_ratio_30d: (runs_30d > 0).then(|| (runs_30d - failed_30d) as f64 / runs_30d as f64),
+        success_ratio_30d: (runs_30d > 0)
+            .then_some((runs_30d - failed_30d) as f64 / runs_30d as f64),
         daily: daily
             .into_iter()
             .map(|(day, runs, failed, bytes)| DestinationDay {

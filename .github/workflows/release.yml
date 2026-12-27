@@ -94,7 +94,7 @@ jobs:
       - name: Install cargo-zigbuild
         run: |
           pip install ziglang==0.15.2
-          cargo install cargo-zigbuild --locked --version 0.23.4
+          cargo install cargo-zigbuild --locked --version 0.25.1
 
       - name: Build
         env:

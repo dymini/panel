@@ -793,7 +793,7 @@ async fn cache_history(
             .points
             .push(CachePoint {
                 sampled_at: row.sampled_at,
-                hit_ratio: (served > 0).then(|| hits as f64 / served as f64),
+                hit_ratio: (served > 0).then_some(hits as f64 / served as f64),
                 hits,
                 misses,
                 stored_bytes: row.stored_bytes,
