@@ -8,6 +8,17 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-27
+
+### Added
+
+- **One-click `Apply env` for Compose stacks.** Added `POST /api/v1/services/{id}/stack/apply-env` (and **Apply env** buttons on **General** and **Environment**) to write `.env` and run `docker compose up -d --force-recreate --no-deps <main_service>` so updated variables take effect without restarting databases. Stack views now expose `env_dirty`, `env_updated_at`, and `last_deployed_at`.
+- **Server-side `unused_variables` and 1-click Compose attach.** `StackView` now computes `unused_variables` while respecting `env_file: .env` (`uses_dot_env_file`), and inline Compose stacks can insert missing `${KEY}` entries directly into `main_service` via `POST /api/v1/services/{id}/stack/variables/attach` or the **Add to `<service>`** button.
+
+### Changed
+
+- **Clear `Restart` warning when env is dirty.** The Compose **Restart** button now states that it only restarts processes (including databases) without reloading `.env`, and prompts for confirmation if runtime environment variables changed since the last deploy.
+
 ## [0.33.0] - 2026-12-27
 
 ### Added

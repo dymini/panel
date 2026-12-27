@@ -7,7 +7,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "0.33.0"
+    "version": "0.34.0"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -7611,16 +7611,46 @@
         }
       }
     },
+    "/api/v1/services/{id}/stack/variables/attach": {
+      "post": {
+        "tags": [
+          "stacks"
+        ],
+        "summary": "Reference a saved environment variable in a stack service's environment section",
+        "operationId": "post_v1_services__id__stack_variables_attach",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachStackVariable"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reference a saved environment variable in a stack service's environment section",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StackView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/services/{id}/stack/{action}": {
       "post": {
         "tags": [
           "stacks"
         ],
-        "summary": "Run up, rebuild, update, down, restart, or pull in the background",
+        "summary": "Run up, apply-env, rebuild, update, down, restart, or pull in the background",
         "operationId": "post_v1_services__id__stack__action_",
         "responses": {
           "202": {
-            "description": "Run up, rebuild, update, down, restart, or pull in the background",
+            "description": "Run up, apply-env, rebuild, update, down, restart, or pull in the background",
             "content": {
               "application/json": {
                 "schema": {
@@ -9368,6 +9398,24 @@
               "null"
             ],
             "format": "double"
+          }
+        }
+      },
+      "AttachStackVariable": {
+        "type": "object",
+        "required": [
+          "key"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "service": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional target compose service name (defaults to `main_service`)."
           }
         }
       },
@@ -20941,6 +20989,9 @@
           "warnings",
           "variables",
           "missing_variables",
+          "unused_variables",
+          "uses_dot_env_file",
+          "env_dirty",
           "variable_details",
           "build_on_deploy",
           "deploy_on_push",
@@ -20962,6 +21013,17 @@
             "type": "boolean",
             "description": "A push to the Git branch deploys the stack."
           },
+          "env_dirty": {
+            "type": "boolean",
+            "description": "True when runtime env vars were updated after the last succeeded deployment."
+          },
+          "env_updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
           "generated_yaml": {
             "type": "string",
             "description": "The file Dymini Panel runs: project name, labels, and proxy network applied."
@@ -20975,6 +21037,13 @@
                 "type": "null"
               }
             ]
+          },
+          "last_deployed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
           },
           "main_service": {
             "type": [
@@ -21017,6 +21086,17 @@
               "string",
               "null"
             ]
+          },
+          "unused_variables": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Saved runtime variables that are not referenced as `${NAME}` in `compose_yaml`\n(empty when the compose file loads `.env` via `env_file`)."
+          },
+          "uses_dot_env_file": {
+            "type": "boolean",
+            "description": "True when any service in `compose_yaml` loads `.env` via `env_file`."
           },
           "variable_details": {
             "type": "array",
