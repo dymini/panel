@@ -316,7 +316,7 @@ async fn create_stack(
     Ok((StatusCode::CREATED, Json(stack_view(&state, id).await?)))
 }
 
-async fn stack_view(state: &AppState, id: Uuid) -> Result<StackView, ApiError> {
+pub(super) async fn stack_view(state: &AppState, id: Uuid) -> Result<StackView, ApiError> {
     let stack = stacks::load(state, id).await?;
     let service = load_service_view(state, id).await?;
     let running = stacks::running_states(state, &stack).await;

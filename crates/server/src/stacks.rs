@@ -1482,8 +1482,21 @@ async fn write_files(
     for warning in &stack.spec.warnings {
         logs.push(&format!("warning: {warning}\n"));
     }
+    let mut env_keys: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+    env_keys.sort_unstable();
+    let keys_summary = if env_keys.is_empty() {
+        String::new()
+    } else if env_keys.len() > 20 {
+        format!(
+            ": {}, ... (+{} more)",
+            env_keys[..20].join(", "),
+            env_keys.len() - 20
+        )
+    } else {
+        format!(": {}", env_keys.join(", "))
+    };
     logs.push(&format!(
-        "wrote {} and .env ({} variables)\n",
+        "wrote {} and .env ({} variables{keys_summary})\n",
         stack.spec.compose_path,
         env.len()
     ));

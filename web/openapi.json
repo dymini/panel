@@ -6849,7 +6849,7 @@
         "tags": [
           "catalog"
         ],
-        "summary": "Set an environment variable",
+        "summary": "Set an environment variable (single-key upsert)",
         "operationId": "put_v1_services__id__env",
         "requestBody": {
           "content": {
@@ -6862,7 +6862,7 @@
         },
         "responses": {
           "204": {
-            "description": "Set an environment variable"
+            "description": "Set an environment variable (single-key upsert)"
           }
         }
       }
@@ -6907,6 +6907,27 @@
         "responses": {
           "204": {
             "description": "Delete an environment variable"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Set or update a single environment variable without overwriting other keys",
+        "operationId": "patch_v1_services__id__env__key_",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchEnvVar"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Set or update a single environment variable without overwriting other keys"
           }
         }
       }
@@ -7100,6 +7121,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DeploymentView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/inspect": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Inspect a service with image, domains, containers, redacted env keys, and recent deployments",
+        "operationId": "get_v1_services__id__inspect",
+        "responses": {
+          "200": {
+            "description": "Inspect a service with image, domains, containers, redacted env keys, and recent deployments",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceInspectView"
                 }
               }
             }
@@ -15883,6 +15925,135 @@
           }
         }
       },
+      "InspectContainerView": {
+        "type": "object",
+        "required": [
+          "name",
+          "container",
+          "routed"
+        ],
+        "properties": {
+          "container": {
+            "type": "string"
+          },
+          "image": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "routed": {
+            "type": "boolean"
+          },
+          "running": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "InspectDeploymentView": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "trigger",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "image_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          }
+        }
+      },
+      "InspectDomainView": {
+        "type": "object",
+        "required": [
+          "id",
+          "host",
+          "path_prefix",
+          "target_port",
+          "ssl_mode",
+          "routing_mode",
+          "cache_enabled",
+          "health_url"
+        ],
+        "properties": {
+          "cache_enabled": {
+            "type": "boolean"
+          },
+          "compose_service": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "health_url": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "path_prefix": {
+            "type": "string"
+          },
+          "routing_mode": {
+            "type": "string"
+          },
+          "ssl_mode": {
+            "type": "string"
+          },
+          "target_port": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
       "InstallLink": {
         "type": "object",
         "required": [
@@ -17393,6 +17564,20 @@
             "type": "string"
           },
           "new_password": {
+            "type": "string"
+          }
+        }
+      },
+      "PatchEnvVar": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "is_build_secret": {
+            "type": "boolean"
+          },
+          "value": {
             "type": "string"
           }
         }
@@ -19919,6 +20104,163 @@
           "service_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "ServiceInspectView": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "path",
+          "kind",
+          "status",
+          "project_id",
+          "project_name",
+          "environment_id",
+          "environment_name",
+          "server_id",
+          "server_name",
+          "server_status",
+          "domains",
+          "containers",
+          "env_count",
+          "env_keys",
+          "empty_env_keys",
+          "missing_compose_variables",
+          "warnings",
+          "recent_deployments",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "containers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InspectContainerView"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "current_container_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "current_digest": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "current_image": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "current_image_tag": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "domains": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InspectDomainView"
+            }
+          },
+          "empty_env_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "env_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "env_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "environment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environment_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "last_deployment": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InspectDeploymentView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "missing_compose_variables": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_name": {
+            "type": "string"
+          },
+          "recent_deployments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InspectDeploymentView"
+            }
+          },
+          "server_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "server_name": {
+            "type": "string"
+          },
+          "server_status": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },

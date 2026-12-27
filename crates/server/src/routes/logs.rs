@@ -47,6 +47,12 @@ pub struct LogQuery {
     pub q: Option<String>,
     /// `2xx`, `3xx`, `4xx`, or `5xx`.
     pub status: Option<String>,
+    /// Compose service name, container name, or container ID prefix.
+    pub container: Option<String>,
+    /// Hide noisy 2xx proxy access logs for `/health`, `/healthz`, `/ready`, `/live`.
+    pub exclude_health: Option<bool>,
+    /// Limit results to logs since the service's latest deployment started.
+    pub since_deploy: Option<bool>,
     pub since: Option<DateTime<Utc>>,
     pub until: Option<DateTime<Utc>>,
     pub before_time: Option<DateTime<Utc>>,
@@ -162,6 +168,11 @@ fn parse_filter(query: &LogQuery) -> Result<LogFilter, ApiError> {
     if search.as_ref().is_some_and(|q| q.len() > 500) {
         return Err(bad("invalid_query", "search text is limited to 500 bytes"));
     }
+    let container = query
+        .container
+        .as_ref()
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.is_empty());
     Ok(LogFilter {
         source: query.source.clone(),
         service_id: query.service_id,
@@ -171,6 +182,8 @@ fn parse_filter(query: &LogQuery) -> Result<LogFilter, ApiError> {
         search,
         status_min,
         status_max,
+        container,
+        exclude_health: query.exclude_health.unwrap_or(false),
     })
 }
 
@@ -203,8 +216,31 @@ fn parse_page(query: &LogQuery, default_limit: i64) -> Result<Page, ApiError> {
 async fn list_logs(
     State(state): State<AppState>,
     _auth: AuthUser,
-    Query(query): Query<LogQuery>,
+    Query(mut query): Query<LogQuery>,
 ) -> Result<Json<LogPage>, ApiError> {
+    if query.since_deploy == Some(true) {
+        if let Some(service_id) = query.service_id {
+            let started: Option<DateTime<Utc>> = sqlx::query_scalar(
+                r#"
+                SELECT COALESCE(started_at, created_at)
+                FROM deployments
+                WHERE service_id = $1
+                ORDER BY created_at DESC
+                LIMIT 1
+                "#,
+            )
+            .bind(service_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::database)?;
+            if let Some(ts) = started {
+                query.since = Some(match query.since {
+                    Some(existing) if existing > ts => existing,
+                    _ => ts,
+                });
+            }
+        }
+    }
     let filter = parse_filter(&query)?;
     let page = parse_page(&query, 200)?;
     let entries = search(&state.pool, &filter, &page)

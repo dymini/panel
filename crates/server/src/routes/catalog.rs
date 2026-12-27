@@ -209,6 +209,78 @@ pub struct PutEnvVar {
     pub is_build_secret: bool,
 }
 
+#[derive(Deserialize, ToSchema)]
+pub struct PatchEnvVar {
+    pub value: String,
+    #[serde(default)]
+    pub is_build_secret: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct InspectDomainView {
+    pub id: Uuid,
+    pub host: String,
+    pub path_prefix: String,
+    pub target_port: i32,
+    pub ssl_mode: String,
+    pub routing_mode: String,
+    pub cache_enabled: bool,
+    pub compose_service: Option<String>,
+    pub health_url: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct InspectContainerView {
+    pub name: String,
+    pub container: String,
+    pub image: Option<String>,
+    pub routed: bool,
+    pub running: Option<bool>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct InspectDeploymentView {
+    pub id: Uuid,
+    pub status: String,
+    pub trigger: String,
+    pub image_ref: Option<String>,
+    pub error: Option<String>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ServiceInspectView {
+    pub id: Uuid,
+    pub name: String,
+    pub path: String,
+    pub kind: String,
+    pub status: String,
+    pub project_id: Uuid,
+    pub project_name: String,
+    pub environment_id: Uuid,
+    pub environment_name: String,
+    pub server_id: Uuid,
+    pub server_name: String,
+    pub server_status: String,
+    pub current_image: Option<String>,
+    pub current_image_tag: Option<String>,
+    pub current_digest: Option<String>,
+    pub current_container_id: Option<String>,
+    pub domains: Vec<InspectDomainView>,
+    pub containers: Vec<InspectContainerView>,
+    pub env_count: usize,
+    pub env_keys: Vec<String>,
+    pub empty_env_keys: Vec<String>,
+    pub missing_compose_variables: Vec<String>,
+    pub warnings: Vec<String>,
+    pub last_deployment: Option<InspectDeploymentView>,
+    pub recent_deployments: Vec<InspectDeploymentView>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
 pub fn router() -> axum::Router<AppState> {
     axum::Router::new()
         .route("/api/v1/servers", get(list_servers).post(create_server))
@@ -246,6 +318,7 @@ pub fn router() -> axum::Router<AppState> {
                 .patch(update_service)
                 .delete(delete_service),
         )
+        .route("/api/v1/services/{id}/inspect", get(inspect_service))
         .route(
             "/api/v1/services/{id}/network",
             axum::routing::patch(update_network),
@@ -255,7 +328,7 @@ pub fn router() -> axum::Router<AppState> {
         .route("/api/v1/services/{id}/env/{key}/verify", post(verify_env))
         .route(
             "/api/v1/services/{id}/env/{key}",
-            axum::routing::delete(delete_env),
+            axum::routing::patch(patch_env).delete(delete_env),
         )
 }
 
@@ -898,6 +971,256 @@ async fn get_service(
     Ok(Json(service_from_row(row)))
 }
 
+#[derive(sqlx::FromRow)]
+struct InspectServiceRow {
+    id: Uuid,
+    name: String,
+    kind: String,
+    status: String,
+    spec: Value,
+    current_image: Option<String>,
+    current_digest: Option<String>,
+    current_container_id: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    environment_id: Uuid,
+    environment_name: String,
+    project_id: Uuid,
+    project_name: String,
+    server_id: Uuid,
+    server_name: String,
+    server_status: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct InspectDomainRow {
+    id: Uuid,
+    host: String,
+    path_prefix: String,
+    target_port: i32,
+    ssl_mode: String,
+    routing_mode: String,
+    cache_enabled: bool,
+    compose_service: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct InspectEnvRow {
+    key: String,
+    value_enc: Vec<u8>,
+}
+
+#[derive(sqlx::FromRow)]
+struct InspectDeploymentRow {
+    id: Uuid,
+    status: String,
+    trigger: String,
+    image_ref: Option<String>,
+    error: Option<String>,
+    started_at: Option<DateTime<Utc>>,
+    finished_at: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
+}
+
+async fn inspect_service(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ServiceInspectView>, ApiError> {
+    let row: Option<InspectServiceRow> = sqlx::query_as(
+        r#"
+        SELECT s.id, s.name, s.kind, s.status, s.spec,
+               s.current_image, s.current_digest, s.current_container_id,
+               s.created_at, s.updated_at,
+               e.id AS environment_id, e.name AS environment_name,
+               p.id AS project_id, p.name AS project_name,
+               srv.id AS server_id, srv.name AS server_name, srv.status AS server_status
+        FROM services s
+        JOIN environments e ON e.id = s.environment_id
+        JOIN projects p ON p.id = e.project_id
+        JOIN servers srv ON srv.id = s.server_id
+        WHERE s.id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    let Some(row) = row else {
+        return Err(not_found("service not found"));
+    };
+
+    let domain_rows: Vec<InspectDomainRow> = sqlx::query_as(
+        r#"
+        SELECT id, host, path_prefix, target_port, ssl_mode, routing_mode,
+               cache_enabled, compose_service
+        FROM domains
+        WHERE service_id = $1
+        ORDER BY is_preview, host, path_prefix
+        "#,
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    let domains: Vec<InspectDomainView> = domain_rows
+        .into_iter()
+        .map(|d| {
+            let scheme = if d.ssl_mode == "none" && d.routing_mode != "cloudflare" {
+                "http"
+            } else {
+                "https"
+            };
+            let prefix = d.path_prefix.trim_end_matches('/');
+            let health_url = format!("{scheme}://{}{prefix}/health", d.host);
+            InspectDomainView {
+                id: d.id,
+                host: d.host,
+                path_prefix: d.path_prefix,
+                target_port: d.target_port,
+                ssl_mode: d.ssl_mode,
+                routing_mode: d.routing_mode,
+                cache_enabled: d.cache_enabled,
+                compose_service: d.compose_service,
+                health_url,
+            }
+        })
+        .collect();
+
+    let env_rows: Vec<InspectEnvRow> = sqlx::query_as(
+        r#"
+        SELECT key, value_enc
+        FROM env_vars
+        WHERE service_id = $1 AND is_build_secret = FALSE
+        ORDER BY key
+        "#,
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    let mut env_keys = Vec::with_capacity(env_rows.len());
+    let mut empty_env_keys = Vec::new();
+    for ev in &env_rows {
+        let len = saved_length(&state, &ev.value_enc);
+        env_keys.push(ev.key.clone());
+        if len == 0 {
+            empty_env_keys.push(ev.key.clone());
+        }
+    }
+
+    let dep_rows: Vec<InspectDeploymentRow> = sqlx::query_as(
+        r#"
+        SELECT id, status, trigger, image_ref, error, started_at, finished_at, created_at
+        FROM deployments
+        WHERE service_id = $1
+        ORDER BY created_at DESC
+        LIMIT 5
+        "#,
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::database)?;
+    let recent_deployments: Vec<InspectDeploymentView> = dep_rows
+        .into_iter()
+        .map(|d| InspectDeploymentView {
+            id: d.id,
+            status: d.status,
+            trigger: d.trigger,
+            image_ref: d.image_ref,
+            error: d.error,
+            started_at: d.started_at,
+            finished_at: d.finished_at,
+            created_at: d.created_at,
+        })
+        .collect();
+    let last_deployment = recent_deployments.first().map(|d| InspectDeploymentView {
+        id: d.id,
+        status: d.status.clone(),
+        trigger: d.trigger.clone(),
+        image_ref: d.image_ref.clone(),
+        error: d.error.clone(),
+        started_at: d.started_at,
+        finished_at: d.finished_at,
+        created_at: d.created_at,
+    });
+
+    let mut containers = Vec::new();
+    let mut missing_compose_variables = Vec::new();
+    let mut warnings = Vec::new();
+    if row.kind == "compose" {
+        if let Ok(stack) = crate::routes::stacks::stack_view(&state, id).await {
+            missing_compose_variables = stack.missing_variables;
+            warnings = stack.warnings;
+            containers = stack
+                .services
+                .into_iter()
+                .map(|c| InspectContainerView {
+                    name: c.name,
+                    container: c.container,
+                    image: c.image,
+                    routed: c.routed,
+                    running: c.running,
+                })
+                .collect();
+        }
+    } else if let Some(cid) = &row.current_container_id {
+        containers.push(InspectContainerView {
+            name: row.name.clone(),
+            container: cid.clone(),
+            image: row.current_image.clone(),
+            routed: !domains.is_empty(),
+            running: Some(row.status == "running"),
+        });
+    }
+
+    let current_image = row.current_image.clone().or_else(|| {
+        row.spec
+            .get("image")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    });
+    let current_image_tag = current_image.as_deref().map(|img| {
+        let without_digest = img.split('@').next().unwrap_or(img);
+        match without_digest.rsplit_once(':') {
+            Some((prefix, tag)) if !tag.contains('/') && !prefix.is_empty() => tag.to_owned(),
+            _ => without_digest.to_owned(),
+        }
+    });
+    let path = format!("{}/{}/{}", row.project_name, row.environment_name, row.name);
+
+    Ok(Json(ServiceInspectView {
+        id: row.id,
+        name: row.name,
+        path,
+        kind: row.kind,
+        status: row.status,
+        project_id: row.project_id,
+        project_name: row.project_name,
+        environment_id: row.environment_id,
+        environment_name: row.environment_name,
+        server_id: row.server_id,
+        server_name: row.server_name,
+        server_status: row.server_status,
+        current_image,
+        current_image_tag,
+        current_digest: row.current_digest,
+        current_container_id: row.current_container_id,
+        domains,
+        containers,
+        env_count: env_keys.len(),
+        env_keys,
+        empty_env_keys,
+        missing_compose_variables,
+        warnings,
+        last_deployment,
+        recent_deployments,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    }))
+}
+
 async fn update_network(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1348,6 +1671,25 @@ async fn put_env(
     )
     .await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn patch_env(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((id, key)): Path<(Uuid, String)>,
+    Json(body): Json<PatchEnvVar>,
+) -> Result<StatusCode, ApiError> {
+    put_env(
+        State(state),
+        auth,
+        Path(id),
+        Json(PutEnvVar {
+            key,
+            value: body.value,
+            is_build_secret: body.is_build_secret,
+        }),
+    )
+    .await
 }
 
 async fn delete_env(

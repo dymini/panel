@@ -28,7 +28,7 @@ pub struct NewLog {
     pub fields: serde_json::Value,
 }
 
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
 pub struct LogView {
     pub id: i64,
     pub logged_at: DateTime<Utc>,
@@ -174,6 +174,35 @@ pub struct LogFilter {
     pub search: Option<String>,
     pub status_min: Option<i32>,
     pub status_max: Option<i32>,
+    /// Match `fields->>'compose_service'`, `fields->>'container'`, or `fields->>'container_id'` prefix.
+    pub container: Option<String>,
+    /// Hide noisy 2xx proxy access logs for health endpoints (`/health`, `/healthz`, `/ready`, `/live`).
+    pub exclude_health: bool,
+}
+
+pub fn is_healthcheck_log(source: &str, http_status: Option<i32>, message: &str) -> bool {
+    if source != "proxy" {
+        return false;
+    }
+    if let Some(status) = http_status {
+        if !(200..300).contains(&status) {
+            return false;
+        }
+    } else if !message.contains("→ 200") && !message.contains("-> 200") {
+        return false;
+    }
+    let lower = message.to_ascii_lowercase();
+    [
+        "/health", "/healthz", "/ready", "/readyz", "/live", "/livez",
+    ]
+    .iter()
+    .any(|p| {
+        lower.contains(&format!("{p} "))
+            || lower.contains(&format!("{p}?"))
+            || lower.contains(&format!("{p} →"))
+            || lower.contains(&format!("{p} ->"))
+            || lower.ends_with(p)
+    })
 }
 
 impl LogFilter {
@@ -193,6 +222,24 @@ impl LogFilter {
             && self
                 .status_max
                 .is_none_or(|max| row.http_status.is_some_and(|s| s <= max))
+            && self.container.as_deref().is_none_or(|target| {
+                row.fields
+                    .get("compose_service")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|v| v == target)
+                    || row
+                        .fields
+                        .get("container")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|v| v == target)
+                    || row
+                        .fields
+                        .get("container_id")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|v| v.starts_with(target))
+            })
+            && (!self.exclude_health
+                || !is_healthcheck_log(&row.source, row.http_status, &row.message))
     }
 }
 
@@ -212,8 +259,7 @@ pub async fn search(
         .search
         .as_ref()
         .map(|needle| format!("%{}%", dymini_panel_core::escape_like(needle)));
-    sqlx::query_as!(
-        LogView,
+    sqlx::query_as::<_, LogView>(
         r#"
         SELECT id, logged_at, server_id, project_id, service_id, source, level, message,
                http_status, fields
@@ -228,23 +274,69 @@ pub async fn search(
           AND ($9::int IS NULL OR http_status >= $9)
           AND ($10::int IS NULL OR http_status <= $10)
           AND ($11::timestamptz IS NULL OR (logged_at, id) < ($11, $12::bigint))
+          AND (
+              $13::text IS NULL
+              OR fields->>'compose_service' = $13
+              OR fields->>'container' = $13
+              OR fields->>'container_id' LIKE ($13 || '%')
+          )
+          AND (
+              NOT $14::bool
+              OR source <> 'proxy'
+              OR http_status IS NULL
+              OR http_status < 200
+              OR http_status >= 300
+              OR message !~* '/(health|healthz|ready|readyz|live|livez)(\?|\s|→|->|$)'
+          )
         ORDER BY logged_at DESC, id DESC
-        LIMIT $13
+        LIMIT $15
         "#,
-        page.since,
-        page.until,
-        filter.source,
-        filter.service_id,
-        filter.server_id,
-        filter.project_id,
-        &filter.levels,
-        pattern,
-        filter.status_min,
-        filter.status_max,
-        page.before.map(|(time, _)| time),
-        page.before.map_or(0, |(_, id)| id),
-        page.limit,
     )
+    .bind(page.since)
+    .bind(page.until)
+    .bind(&filter.source)
+    .bind(filter.service_id)
+    .bind(filter.server_id)
+    .bind(filter.project_id)
+    .bind(&filter.levels)
+    .bind(pattern)
+    .bind(filter.status_min)
+    .bind(filter.status_max)
+    .bind(page.before.map(|(time, _)| time))
+    .bind(page.before.map_or(0_i64, |(_, id)| id))
+    .bind(&filter.container)
+    .bind(filter.exclude_health)
+    .bind(page.limit)
     .fetch_all(pool)
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn healthcheck_filter_only_hides_2xx_proxy_health_paths() {
+        assert!(is_healthcheck_log(
+            "proxy",
+            Some(200),
+            "GET api.example.com/health → 200 (2 ms)"
+        ));
+        assert!(is_healthcheck_log(
+            "proxy",
+            Some(200),
+            "GET api.example.com/healthz?deep=0 → 200 (1 ms)"
+        ));
+        assert!(!is_healthcheck_log(
+            "proxy",
+            Some(500),
+            "GET api.example.com/health → 500 (12 ms)"
+        ));
+        assert!(!is_healthcheck_log(
+            "proxy",
+            Some(200),
+            "GET api.example.com/api/health-report → 200 (8 ms)"
+        ));
+        assert!(!is_healthcheck_log("app", None, "GET /health → 200"));
+    }
 }
