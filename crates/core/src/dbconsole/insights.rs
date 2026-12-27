@@ -82,7 +82,7 @@ fn num(value: Option<&str>) -> Option<f64> {
 }
 
 fn ratio(part: f64, total: f64) -> Option<f64> {
-    (total > 0.0).then(|| part / total)
+    (total > 0.0).then_some(part / total)
 }
 
 fn pg_name(schema: &str, name: &str) -> String {
