@@ -117,6 +117,7 @@ async fn logins_exist_only_for_the_run() {
             username: "octo".into(),
             password: "s3cret".into(),
         }],
+        ..ComposeOptions::default()
     };
     let output = driver
         .compose_run(

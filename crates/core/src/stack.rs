@@ -606,25 +606,23 @@ pub fn compose_uses_dot_env_file(source: &str) -> bool {
                 for item in items {
                     match item {
                         Value::String(s) if is_dot_env_path(s) => return true,
-                        Value::Mapping(m) => {
+                        Value::Mapping(m)
                             if m.get("path")
                                 .and_then(Value::as_str)
-                                .is_some_and(is_dot_env_path)
-                            {
-                                return true;
-                            }
+                                .is_some_and(is_dot_env_path) =>
+                        {
+                            return true;
                         }
                         _ => {}
                     }
                 }
             }
-            Value::Mapping(m) => {
+            Value::Mapping(m)
                 if m.get("path")
                     .and_then(Value::as_str)
-                    .is_some_and(is_dot_env_path)
-                {
-                    return true;
-                }
+                    .is_some_and(is_dot_env_path) =>
+            {
+                return true;
             }
             _ => {}
         }
