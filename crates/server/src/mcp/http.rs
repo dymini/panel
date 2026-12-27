@@ -655,12 +655,31 @@ async fn mcp_end() -> Response {
     no_store(StatusCode::NO_CONTENT.into_response())
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ToolMode {
+    #[default]
+    Auto,
+    Semantic,
+    Full,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RpcQuery {
+    mode: Option<String>,
+}
+
 async fn rpc(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<RpcQuery>,
     auth::OptionalPeer(peer): auth::OptionalPeer,
     body: axum::body::Bytes,
 ) -> Response {
+    let mode = match query.mode.as_deref() {
+        Some("semantic") => ToolMode::Semantic,
+        Some("full") | Some("raw") => ToolMode::Full,
+        _ => ToolMode::Auto,
+    };
     let origin = origin(&state, &headers).await.unwrap_or_default();
     if !origin_ok(&headers, &origin) {
         return no_store(
@@ -755,17 +774,17 @@ async fn rpc(
     let result = match method {
         "initialize" => initialize(&params),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(tools_list(&user)),
+        "tools/list" => Ok(tools_list(&user, mode)),
         "tools/call" => match tools_call(&state, &token, &user, &params, call_started).await {
             Ok(result) => Ok(result),
             Err(message) => Err(rpc_error(
                 id.clone(),
-                if tool_error_status(message).is_server_error() {
+                if tool_error_status(&message).is_server_error() {
                     -32603
                 } else {
                     -32602
                 },
-                message,
+                &message,
             )),
         },
         "resources/list" => Ok(json!({"resources": []})),
@@ -793,16 +812,27 @@ fn initialize(params: &Value) -> Result<Value, Value> {
         "protocolVersion": version,
         "capabilities": {"tools": {"listChanged": false}},
         "serverInfo": {"name": "dymini-panel", "version": dymini_panel_core::VERSION},
-        "instructions": "Call dymini_panel_whoami to see this approval. Other tools are the panel API. Full control can read and change every setting and all data. Pass path parameters, query parameters, and a JSON body. Databases: start with get_v1_services__id__db_overview and get_v1_services__id__db_insights; read with post_v1_services__id__db_query (one read-only statement) or post_v1_services__id__db_redis_query; change with post_v1_services__id__db_execute or post_v1_services__id__db_redis_execute, which need the database's agent_access to be read_write; destructive statements return 409 confirmation_required until you resend with confirm_destructive=true.",
+        "instructions": "Call dymini_panel_whoami to see this approval. Semantic tools (service_list, service_inspect, service_deploy, service_logs, service_env, cache_purge, db_query, docs_search, ...) accept UUID or project/env/name directly and are returned by default for agent-deploy grants or /mcp?mode=semantic. Raw API route tools are also available. Databases: start with db_overview; read with db_query (read-only); writes require agent_access=read_write and confirm_destructive=true for destructive statements.",
     }))
 }
 
-fn tools_list(user: &AuthUser) -> Value {
-    let mut tools: Vec<Value> = super::tools()
-        .into_iter()
-        .filter(|tool| super::permissions::allows(user, &tool.name, &tool.scope))
-        .map(tool_json)
-        .collect();
+fn tools_list(user: &AuthUser, mode: ToolMode) -> Value {
+    let use_semantic = match mode {
+        ToolMode::Semantic => true,
+        ToolMode::Full => false,
+        ToolMode::Auto => {
+            user.mcp.as_ref().and_then(|m| m.template.as_deref()) == Some("agent-deploy")
+        }
+    };
+    let mut tools: Vec<Value> = if use_semantic {
+        super::semantic::list_json(user)
+    } else {
+        super::tools()
+            .into_iter()
+            .filter(|tool| super::permissions::allows(user, &tool.name, &tool.scope))
+            .map(tool_json)
+            .collect()
+    };
     tools.insert(
         0,
         json!({
@@ -884,14 +914,14 @@ async fn tools_call(
     user: &AuthUser,
     params: &Value,
     started: std::time::Instant,
-) -> Result<Value, &'static str> {
+) -> Result<Value, String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or_default();
     let id = super::usage::begin(state, Some(user), name)
         .await
-        .map_err(|_| "could not record the tool call; no action was performed")?;
+        .map_err(|_| "could not record the tool call; no action was performed".to_owned())?;
     let result = execute_tool(state, token, user, params).await;
     let (status, failed) = match &result {
         Ok((status, body)) => (*status, body["isError"].as_bool().unwrap_or(false)),
@@ -912,6 +942,14 @@ async fn tools_call(
 }
 
 fn tool_error_status(message: &str) -> StatusCode {
+    if message.starts_with("missing required")
+        || message.starts_with("unknown ")
+        || message.starts_with("no service matches")
+        || message.contains("matches ")
+        || message == "service must not be empty"
+    {
+        return StatusCode::BAD_REQUEST;
+    }
     match message {
         "unknown tool"
         | "unknown path parameter"
@@ -950,12 +988,46 @@ async fn record_unauthorized(
     }
 }
 
+pub(crate) async fn internal_json(
+    state: &AppState,
+    token: &str,
+    method: &'static str,
+    path: &str,
+    body: Option<Value>,
+) -> Result<(StatusCode, Value), String> {
+    let mut builder = axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    let body = body.filter(|b| !b.is_null());
+    if body.is_some() {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    }
+    let request = builder
+        .body(match body {
+            Some(body) => Body::from(body.to_string()),
+            None => Body::empty(),
+        })
+        .map_err(|_| "could not build the request".to_owned())?;
+    let response = crate::router(state.clone())
+        .oneshot(request)
+        .await
+        .map_err(|_| "the panel did not answer".to_owned())?;
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), MAX_TOOL_RESPONSE)
+        .await
+        .map_err(|_| "response truncated; narrow the query".to_owned())?;
+    let value = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+    Ok((status, value))
+}
+
 async fn execute_tool(
     state: &AppState,
     token: &str,
     user: &AuthUser,
     params: &Value,
-) -> Result<(StatusCode, Value), &'static str> {
+) -> Result<(StatusCode, Value), String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -963,14 +1035,28 @@ async fn execute_tool(
     if name == "dymini_panel_whoami" {
         let described = tokens::describe(state, token)
             .await
-            .map_err(|_| "could not read this approval")?;
+            .map_err(|_| "could not read this approval".to_owned())?;
         return Ok((
             StatusCode::OK,
             tool_text(StatusCode::OK, &described.to_string(), false),
         ));
     }
+    let arguments = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if let Some(_sem) = super::semantic::find(name) {
+        return match super::semantic::plan(state, user, token, name, &arguments).await? {
+            super::semantic::Dispatch::Direct(status, val) => {
+                Ok((status, tool_text(status, &val.to_string(), false)))
+            }
+            super::semantic::Dispatch::Http { method, path, body } => {
+                dispatch_http(state, token, method, &path, body, MAX_TOOL_RESPONSE).await
+            }
+        };
+    }
     let Some(tool) = super::tools().into_iter().find(|tool| tool.name == name) else {
-        return Err("unknown tool");
+        return Err("unknown tool".to_owned());
     };
     if !super::permissions::allows(user, &tool.name, &tool.scope) {
         return Ok((
@@ -982,30 +1068,7 @@ async fn execute_tool(
             ),
         ));
     }
-    let arguments = params
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let path = fill_path(tool.path, &arguments)?;
-    let mut builder = axum::http::Request::builder()
-        .method(tool.method)
-        .uri(path)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"));
-    let body = arguments.get("body").filter(|body| !body.is_null());
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    let request = builder
-        .body(match body {
-            Some(body) => Body::from(body.to_string()),
-            None => Body::empty(),
-        })
-        .map_err(|_| "could not build the request")?;
-    let response = crate::router(state.clone())
-        .oneshot(request)
-        .await
-        .map_err(|_| "the panel did not answer")?;
-    let status = response.status();
+    let path = fill_path(tool.path, &arguments).map_err(str::to_owned)?;
     let response_limit = if matches!(
         (tool.path, tool.method),
         ("/api/v1/static-pages", "POST") | ("/api/v1/static-pages/{id}", "GET" | "PUT")
@@ -1014,6 +1077,44 @@ async fn execute_tool(
     } else {
         MAX_TOOL_RESPONSE
     };
+    dispatch_http(
+        state,
+        token,
+        tool.method,
+        &path,
+        arguments.get("body").cloned(),
+        response_limit,
+    )
+    .await
+}
+
+async fn dispatch_http(
+    state: &AppState,
+    token: &str,
+    method: &'static str,
+    path: &str,
+    body: Option<Value>,
+    response_limit: usize,
+) -> Result<(StatusCode, Value), String> {
+    let mut builder = axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    let body = body.filter(|body| !body.is_null());
+    if body.is_some() {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    }
+    let request = builder
+        .body(match body {
+            Some(body) => Body::from(body.to_string()),
+            None => Body::empty(),
+        })
+        .map_err(|_| "could not build the request".to_owned())?;
+    let response = crate::router(state.clone())
+        .oneshot(request)
+        .await
+        .map_err(|_| "the panel did not answer".to_owned())?;
+    let status = response.status();
     let bytes = match axum::body::to_bytes(response.into_body(), response_limit).await {
         Ok(bytes) => (bytes.to_vec(), false),
         Err(_) => (b"response truncated; narrow the query".to_vec(), true),

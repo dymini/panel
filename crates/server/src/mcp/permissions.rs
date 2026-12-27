@@ -187,6 +187,7 @@ pub async fn restrict_key(
     user.mcp = Some(McpAuthority {
         grant_id: row.created_by_mcp_grant,
         client_id: row.created_by_mcp_client,
+        template: None,
         allowed_tools,
     });
     Ok(())

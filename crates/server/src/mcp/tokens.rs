@@ -31,19 +31,38 @@ struct GrantRow {
     revoked_at: Option<DateTime<Utc>>,
 }
 
+#[derive(sqlx::FromRow)]
+struct AccessTokenRow {
+    expires_at: DateTime<Utc>,
+    revoked_at: Option<DateTime<Utc>>,
+    grant_id: Uuid,
+    client_id: String,
+    template: String,
+    scopes: Vec<String>,
+    allowed_tools: Option<Vec<String>>,
+    grant_revoked: Option<DateTime<Utc>>,
+    user_id: Uuid,
+    email: String,
+    display_name: String,
+    role: String,
+    totp_enabled: bool,
+    is_owner: bool,
+}
+
 pub async fn load_access(state: &AppState, token: &str) -> Result<AuthUser, ApiError> {
     let hash = auth::sha256_hex(token);
-    let row = sqlx::query!(
+    let row: Option<AccessTokenRow> = sqlx::query_as(
         r#"
-        SELECT a.expires_at, a.revoked_at, g.id AS grant_id, g.client_id, g.scopes, g.allowed_tools, g.revoked_at AS grant_revoked,
+        SELECT a.expires_at, a.revoked_at, g.id AS grant_id, g.client_id, g.template,
+               g.scopes, g.allowed_tools, g.revoked_at AS grant_revoked,
                u.id AS user_id, u.email, u.display_name, u.role, u.totp_enabled, u.is_owner
         FROM mcp_access_tokens a
         JOIN mcp_grants g ON g.id = a.grant_id
         JOIN users u ON u.id = g.user_id
         WHERE a.token_hash = $1
         "#,
-        hash,
     )
+    .bind(&hash)
     .fetch_optional(&state.pool)
     .await
     .map_err(ApiError::database)?;
@@ -64,6 +83,7 @@ pub async fn load_access(state: &AppState, token: &str) -> Result<AuthUser, ApiE
         mcp: Some(crate::auth::McpAuthority {
             grant_id: Some(row.grant_id),
             client_id: Some(row.client_id),
+            template: Some(row.template),
             allowed_tools: row.allowed_tools.unwrap_or_default(),
         }),
         id: row.user_id,

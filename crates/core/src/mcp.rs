@@ -146,6 +146,11 @@ pub const MCP_TEMPLATES: &[McpTemplate] = &[
         name: "Watch",
         summary: "Read health, logs, metrics, cache stats, and security checks.",
     },
+    McpTemplate {
+        id: "agent-deploy",
+        name: "Agent deploy",
+        summary: "Safe coding-agent profile: inspect services, read logs, deploy images, purge cache, view env key names (redacted), and search docs. Cannot delete projects/services, change users/tokens/MFA, or update the panel.",
+    },
 ];
 
 const OPERATOR_WRITE: &[&str] = &[
@@ -170,6 +175,16 @@ const OBSERVER: &[&str] = &[
     "system",
     "security",
 ];
+const AGENT_DEPLOY_WRITE: &[&str] = &["source", "cache"];
+const AGENT_DEPLOY_READ_ONLY: &[&str] = &[
+    "catalog",
+    "edge",
+    "logs",
+    "monitoring",
+    "system",
+    "stacks",
+    "databases",
+];
 
 /// Scopes for a ready-made template. `None` when `id` is not a template
 /// (`custom` is resolved separately).
@@ -192,6 +207,14 @@ pub fn scopes_for_template(id: &str) -> Option<Vec<&'static str>> {
         "observer" => MCP_SCOPES
             .iter()
             .filter(|scope| !scope.write && OBSERVER.contains(&scope.group))
+            .map(|scope| scope.id)
+            .collect(),
+        "agent-deploy" => MCP_SCOPES
+            .iter()
+            .filter(|scope| {
+                AGENT_DEPLOY_WRITE.contains(&scope.group)
+                    || (!scope.write && AGENT_DEPLOY_READ_ONLY.contains(&scope.group))
+            })
             .map(|scope| scope.id)
             .collect(),
         _ => return None,
@@ -299,6 +322,33 @@ mod tests {
         assert!(watch.contains(&"security:read"));
         assert!(!watch.contains(&"access:read"));
         assert!(!watch.contains(&"auth:read"));
+    }
+
+    #[test]
+    fn agent_deploy_is_scoped_safely_for_coding_agents() {
+        let scopes = scopes_for_template("agent-deploy").unwrap();
+        assert!(scopes.contains(&"catalog:read"));
+        assert!(scopes.contains(&"source:read"));
+        assert!(scopes.contains(&"source:write"));
+        assert!(scopes.contains(&"cache:read"));
+        assert!(scopes.contains(&"cache:write"));
+        assert!(scopes.contains(&"logs:read"));
+        assert!(scopes.contains(&"edge:read"));
+        assert!(scopes.contains(&"monitoring:read"));
+        assert!(scopes.contains(&"system:read"));
+        assert!(scopes.contains(&"stacks:read"));
+        assert!(scopes.contains(&"databases:read"));
+        // Dangerous groups must stay excluded.
+        assert!(!scopes.contains(&"auth:read"));
+        assert!(!scopes.contains(&"auth:write"));
+        assert!(!scopes.contains(&"catalog:write"));
+        assert!(!scopes.contains(&"edge:write"));
+        assert!(!scopes.contains(&"databases:write"));
+        assert!(!scopes.contains(&"backups:read"));
+        assert!(!scopes.contains(&"backups:write"));
+        assert!(!scopes.contains(&"system:write"));
+        assert!(!scopes.contains(&"cloudflare:write"));
+        assert!(!scopes.contains(&"access:write"));
     }
 
     #[test]

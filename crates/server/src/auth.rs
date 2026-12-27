@@ -31,6 +31,7 @@ const SESSION_DAYS: i64 = 7;
 pub struct McpAuthority {
     pub grant_id: Option<Uuid>,
     pub client_id: Option<String>,
+    pub template: Option<String>,
     pub allowed_tools: Vec<String>,
 }
 

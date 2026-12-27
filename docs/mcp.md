@@ -46,8 +46,13 @@ permissions by calling the HTTP API directly or by creating another key.
 | **Full control** | Read and change every setting and all data, including users, tokens, and updates. |
 | **Read everything** | Read every setting and all data. Cannot change anything. |
 | **Operate** | Deploy and manage apps, domains, databases, stacks, caches, logs, monitors, Dymini Panel Access, and security checks. Can read the Cloudflare Zero Trust settings but not change them. Cannot change users, tokens, backups, or panel updates. |
+| **Agent deploy** | Safe coding-agent profile exposing compact semantic tools by default: inspect services, read filtered logs, deploy R2 images, purge cache, view redacted env keys/diffs, and search docs. Cannot delete projects/services, edit env values, change users/tokens/MFA/passkeys, or update the panel. |
 | **Watch** | Read health, logs, metrics, cache stats, and security checks. |
 | **Custom** | Only the boxes you tick. A write permission includes the matching read permission. |
+
+### Semantic tools mode
+
+Connect to `/mcp?mode=semantic` (or approve a grant with the **Agent deploy** template) to receive a compact set of 18 task-oriented tools instead of 200+ raw HTTP route tools: `service_list`, `service_inspect`, `service_deploy`, `service_rollback`, `service_restart`, `service_logs`, `service_env`, `service_images`, `service_deployments`, `cache_purge`, `db_overview`, `db_query`, `db_execute`, `stack_status`, `image_store_status`, `server_list`, `docs_search`, and `docs_read`. All `service_*`, `cache_purge`, `db_*`, and `stack_status` tools accept a service UUID, name, `project/name`, or `project/environment/name` directly. Every semantic call dispatches through the same permission gate as the raw API tools.
 
 Only an administrator can approve an agent, and only from a signed-in browser. An agent cannot approve a wider grant for itself.
 

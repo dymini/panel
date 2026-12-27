@@ -7,6 +7,7 @@
 mod gate;
 pub(crate) mod http;
 pub(crate) mod permissions;
+pub(crate) mod semantic;
 pub(crate) mod tokens;
 pub(crate) mod usage;
 
