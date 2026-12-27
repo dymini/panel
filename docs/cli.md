@@ -289,4 +289,59 @@ dymini-panel docs read cli                        # a whole guide
 dymini-panel docs list
 ```
 
-Agents connected over MCP use the same content through `get_v1_docs_search` and `get_v1_docs__name_` (see [Search the documentation](mcp.md#search-the-documentation)).
+Agents connected over MCP use the same content through `docs_search` / `docs_read` (semantic mode) or `get_v1_docs_search` / `get_v1_docs__name_` (see [Search the documentation](mcp.md#search-the-documentation)).
+
+### Legacy `rudder` skill and config compatibility
+
+- `dymini-panel` automatically reads `dymini-panel.toml` first and falls back to legacy `rudder.toml` when `-f` is omitted (printing a short notice on stderr outside `--json` mode).
+- `dymini-panel skills list` reports version skew between the installed skill and the CLI, and detects outdated pre-rebrand `rudder` skills. Run `dymini-panel skills install --remove-legacy` to remove them.
+
+---
+
+## 8. AI-agent and operations commands
+
+All read and write commands accept `--json` (and `logs` accepts `--format jsonl` for streaming one JSON entry per line).
+
+### Safe environment variable management (`dymini-panel env`)
+
+```sh
+dymini-panel env list shop/prod/api --json            # key names, set/empty status, length (never values)
+dymini-panel env list shop/prod/api --keys-only
+dymini-panel env diff shop/prod/api --example .env.example --fail-on-missing
+printf '%s' "$SECRET" | dymini-panel env set shop/prod/api API_KEY --stdin
+dymini-panel env unset shop/prod/api OLD_KEY
+dymini-panel env verify shop/prod/api API_KEY --stdin
+```
+
+`env set` upserts a single key and never overwrites other variables.
+
+### Unified service inspection (`dymini-panel inspect`)
+
+```sh
+dymini-panel inspect shop/prod/api [--json]
+```
+
+Returns running image tag and digest, latest deployment status, domains/TLS/health URL, compose containers, redacted env keys, missing compose variables, and warnings in one call.
+
+### Filtered logs (`dymini-panel logs`)
+
+```sh
+dymini-panel logs shop/prod/api --since-deploy --container api
+dymini-panel logs shop/prod/api -n 50 --level error,warn --source app
+dymini-panel logs shop/prod/api --all --format jsonl
+```
+
+Valid `--source` values: `app`, `panel`, `proxy`, `cache`, `agent`, `system`. Valid `--level` values: `trace`, `debug`, `info`, `warn`, `error` (comma-separated). Noisy 2xx proxy access logs for `/health`, `/healthz`, `/ready`, and `/live` are hidden by default unless `--all` or `--source proxy` is specified. Compose log lines include the component label (e.g. `[app:api]`, `[app:db]`).
+
+### Checks working directory and compact build output (`dymini-panel build`)
+
+`checks` commands run in `checks_cwd` when set in `dymini-panel.toml` (or `--checks-cwd DIR`), and otherwise in the directory containing `dymini-panel.toml` (not `context`). Use `--progress summary` or `--progress quiet` to suppress BuildKit chatter; the last 80 lines are printed automatically if the build fails.
+
+### Health verification, auto-rollback, dry-run, and top-level `rollback` / `restart`
+
+```sh
+dymini-panel deploy shop/prod/api --dry-run --example .env.example
+dymini-panel push --deploy --wait-health --health-timeout 60 --rollback-on-fail
+dymini-panel rollback shop/prod/api [TAG] --wait-health
+dymini-panel restart shop/prod/api --wait-health
+```

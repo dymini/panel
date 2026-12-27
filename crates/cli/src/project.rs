@@ -8,13 +8,18 @@ use anyhow::{bail, Context as _};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_FILE: &str = "dymini-panel.toml";
+pub const LEGACY_FILE: &str = "rudder.toml";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectConfig {
     pub service: String,
     pub dockerfile: String,
     pub context: String,
+    #[serde(default)]
     pub checks: Vec<String>,
+    /// Directory where `checks` commands run. Defaults to the directory containing `dymini-panel.toml`.
+    #[serde(default)]
+    pub checks_cwd: Option<String>,
     pub r2_keep_count: Option<u32>,
     pub local_keep_count: Option<u32>,
     pub deploy_build: bool,
@@ -31,6 +36,7 @@ impl Default for ProjectConfig {
             dockerfile: "Dockerfile".into(),
             context: ".".into(),
             checks: Vec::new(),
+            checks_cwd: None,
             r2_keep_count: None,
             local_keep_count: None,
             deploy_build: false,
@@ -56,6 +62,13 @@ impl ProjectConfig {
         }
         let checks_rendered: Vec<String> = self.checks.iter().map(|c| quote_str(c)).collect();
         out.push_str(&format!("checks = [{}]\n", checks_rendered.join(", ")));
+        if let Some(cwd) = &self.checks_cwd {
+            out.push_str(&format!("checks_cwd = {}\n", quote_str(cwd)));
+        } else {
+            out.push_str(
+                "# checks_cwd = \".\" # Optional: working directory for checks (defaults to the directory containing this file)\n",
+            );
+        }
         out.push_str(&format!(
             "deploy_build = {}\n",
             if self.deploy_build { "true" } else { "false" }
@@ -84,6 +97,10 @@ impl ProjectConfig {
     }
 
     pub fn parse_toml(input: &str) -> anyhow::Result<Self> {
+        Self::parse_toml_named(input, DEFAULT_FILE)
+    }
+
+    pub fn parse_toml_named(input: &str, file_label: &str) -> anyhow::Result<Self> {
         let mut cfg = Self::default();
         let mut section = String::new();
         for (idx, raw_line) in input.lines().enumerate() {
@@ -97,7 +114,7 @@ impl ProjectConfig {
                 continue;
             }
             let Some((key, val)) = line.split_once('=') else {
-                bail!("dymini-panel.toml line {line_no}: expected key = value");
+                bail!("{file_label} line {line_no}: expected key = value");
             };
             let key = key.trim();
             let val = val.trim();
@@ -115,6 +132,10 @@ impl ProjectConfig {
                     cfg.platform = (!p.trim().is_empty()).then(|| p.trim().to_owned());
                 }
                 "checks" => cfg.checks = parse_str_array(val, line_no)?,
+                "checks_cwd" => {
+                    let p = parse_str(val, line_no)?;
+                    cfg.checks_cwd = (!p.trim().is_empty()).then(|| p.trim().to_owned());
+                }
                 "build_args" => {
                     for (k, v) in parse_inline_map(val, line_no)? {
                         cfg.build_args.insert(k, v);
@@ -122,13 +143,13 @@ impl ProjectConfig {
                 }
                 "r2_keep_count" => {
                     let n: u32 = val.parse().with_context(|| {
-                        format!("dymini-panel.toml line {line_no}: invalid r2_keep_count")
+                        format!("{file_label} line {line_no}: invalid r2_keep_count")
                     })?;
                     cfg.r2_keep_count = (n >= 1).then_some(n);
                 }
                 "local_keep_count" => {
                     let n: u32 = val.parse().with_context(|| {
-                        format!("dymini-panel.toml line {line_no}: invalid local_keep_count")
+                        format!("{file_label} line {line_no}: invalid local_keep_count")
                     })?;
                     cfg.local_keep_count = (n >= 1).then_some(n);
                 }
@@ -137,7 +158,7 @@ impl ProjectConfig {
                         "true" => true,
                         "false" => false,
                         _ => {
-                            bail!("dymini-panel.toml line {line_no}: deploy_build must be true or false")
+                            bail!("{file_label} line {line_no}: deploy_build must be true or false")
                         }
                     };
                 }
@@ -148,24 +169,37 @@ impl ProjectConfig {
     }
 }
 
+pub fn is_legacy_file(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()) == Some(LEGACY_FILE)
+}
+
+pub fn config_base_dir(config_path: Option<&Path>) -> PathBuf {
+    match config_path.and_then(Path::parent) {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
 pub fn load_optional(path: Option<&Path>) -> anyhow::Result<Option<(PathBuf, ProjectConfig)>> {
     let target = path
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from(DEFAULT_FILE));
     match std::fs::read_to_string(&target) {
         Ok(text) => {
-            let parsed = ProjectConfig::parse_toml(&text)
-                .with_context(|| format!("parse {}", target.display()))?;
+            let label = target.display().to_string();
+            let parsed = ProjectConfig::parse_toml_named(&text, &label)
+                .with_context(|| format!("parse {label}"))?;
             Ok(Some((target, parsed)))
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound && path.is_none() => {
             // Pre-rebrand projects use `rudder.toml`; keep reading it so existing
             // repositories keep building until the file is renamed.
-            let legacy = target.with_file_name("rudder.toml");
+            let legacy = target.with_file_name(LEGACY_FILE);
             match std::fs::read_to_string(&legacy) {
                 Ok(text) => {
-                    let parsed = ProjectConfig::parse_toml(&text)
-                        .with_context(|| format!("parse {}", legacy.display()))?;
+                    let label = legacy.display().to_string();
+                    let parsed = ProjectConfig::parse_toml_named(&text, &label)
+                        .with_context(|| format!("parse {label}"))?;
                     Ok(Some((legacy, parsed)))
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -345,6 +379,7 @@ mod tests {
             dockerfile: "Dockerfile".into(),
             context: ".".into(),
             checks: vec!["cargo test".into(), "pnpm build".into()],
+            checks_cwd: Some("apps/web".into()),
             r2_keep_count: Some(10),
             local_keep_count: Some(25),
             deploy_build: true,

@@ -121,6 +121,22 @@ pub fn detect_git_sha(context_dir: &Path) -> Option<String> {
     (!sha.is_empty()).then_some(sha)
 }
 
+/// Detect Git SHA checking `context_dir` first, then falling back to `fallback_dir` (e.g. repo root containing `dymini-panel.toml`).
+pub fn detect_git_sha_with_fallback(
+    context_dir: &Path,
+    fallback_dir: &Path,
+) -> (Option<String>, Option<PathBuf>) {
+    if let Some(sha) = detect_git_sha(context_dir) {
+        return (Some(sha), Some(context_dir.to_path_buf()));
+    }
+    if fallback_dir != context_dir {
+        if let Some(sha) = detect_git_sha(fallback_dir) {
+            return (Some(sha), Some(fallback_dir.to_path_buf()));
+        }
+    }
+    (None, None)
+}
+
 pub fn run_local_checks(
     checks: &[String],
     workdir: &Path,
@@ -163,6 +179,10 @@ pub struct BuildParams<'a> {
     pub tag: &'a str,
     pub dockerfile: &'a str,
     pub context_dir: &'a Path,
+    /// Directory containing `dymini-panel.toml` / `rudder.toml` (used as fallback Git root and default `checks_cwd`).
+    pub config_dir: &'a Path,
+    /// Working directory where `checks` commands run.
+    pub checks_cwd: &'a Path,
     pub checks: &'a [String],
     pub skip_checks: bool,
     pub local_keep_count: Option<u32>,
@@ -171,6 +191,13 @@ pub struct BuildParams<'a> {
     pub progress: Option<&'a str>,
     pub build_args: &'a BTreeMap<String, String>,
     pub protected_tag: Option<&'a str>,
+}
+
+/// Format the trailing lines of a build log when `summary`/`quiet` mode fails.
+pub fn tail_lines(text: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].join("\n")
 }
 
 #[derive(Debug, Clone)]
@@ -397,17 +424,45 @@ pub fn build_and_store_local(
 ) -> anyhow::Result<(LocalImageRecord, Vec<String>)> {
     let started = Instant::now();
     let tag = validate_image_tag(params.tag)?;
+    let progress_mode = params.progress.map(|p| p.trim()).unwrap_or("auto");
+    let quiet = progress_mode == "quiet";
+    let summary = progress_mode == "summary";
     if !params.skip_checks && !params.checks.is_empty() {
-        run_local_checks(params.checks, params.context_dir, out)?;
+        if !quiet {
+            writeln!(
+                out,
+                "==> Running checks in '{}'",
+                params.checks_cwd.display()
+            )?;
+        }
+        run_local_checks(params.checks, params.checks_cwd, out)?;
     }
 
-    let git_sha = detect_git_sha(params.context_dir);
-    if git_sha.is_none() {
-        writeln!(
-            out,
-            "==> Note: '{}' is not a Git repository (or has no commits); falling back to GIT_SHA=nogit and tag {tag}",
-            params.context_dir.display()
-        )?;
+    let (git_sha, git_root) = detect_git_sha_with_fallback(params.context_dir, params.config_dir);
+    if git_sha.is_none() && !quiet {
+        if params.context_dir != params.config_dir {
+            writeln!(
+                out,
+                "==> Note: neither context '{}' nor config dir '{}' is a Git repository (or has no commits); falling back to GIT_SHA=nogit and tag {tag}",
+                params.context_dir.display(),
+                params.config_dir.display()
+            )?;
+        } else {
+            writeln!(
+                out,
+                "==> Note: '{}' is not a Git repository (or has no commits); falling back to GIT_SHA=nogit and tag {tag}",
+                params.context_dir.display()
+            )?;
+        }
+    } else if let (Some(sha), Some(root)) = (&git_sha, &git_root) {
+        if root != params.context_dir && !quiet {
+            writeln!(
+                out,
+                "==> Using Git commit {} from config dir '{}'",
+                sha.get(..7).unwrap_or(sha),
+                root.display()
+            )?;
+        }
     }
 
     let created_at = Utc::now();
@@ -423,7 +478,7 @@ pub fn build_and_store_local(
     let dest_path = dir.join(&archive_file);
 
     let resolved_dockerfile = resolve_dockerfile_path(params.context_dir, params.dockerfile);
-    if params.context_dir.is_dir() {
+    if params.context_dir.is_dir() && !quiet {
         let ctx_summary = measure_build_context(params.context_dir, &resolved_dockerfile);
         let ignore_note = ctx_summary
             .ignore_file
@@ -446,16 +501,18 @@ pub fn build_and_store_local(
         }
     }
 
-    if let Some(platform) = params.platform {
-        writeln!(
-            out,
-            "==> Building Docker image {image_ref} (platform: {platform}, BuildKit enabled)"
-        )?;
-    } else {
-        writeln!(
-            out,
-            "==> Building Docker image {image_ref} (BuildKit enabled)"
-        )?;
+    if !quiet {
+        if let Some(platform) = params.platform {
+            writeln!(
+                out,
+                "==> Building Docker image {image_ref} (platform: {platform}, BuildKit enabled)"
+            )?;
+        } else {
+            writeln!(
+                out,
+                "==> Building Docker image {image_ref} (BuildKit enabled)"
+            )?;
+        }
     }
 
     let (size_bytes, sha256, image_id, detected_platform, uncompressed_bytes) = if let Ok(
@@ -494,28 +551,66 @@ pub fn build_and_store_local(
         if params.no_cache {
             cmd.arg("--no-cache");
         }
-        if let Some(progress) = params.progress.filter(|p| !p.trim().is_empty()) {
-            cmd.args(["--progress", progress.trim()]);
+        let docker_progress = if quiet || summary {
+            "plain"
+        } else {
+            progress_mode
+        };
+        if !docker_progress.is_empty() {
+            cmd.args(["--progress", docker_progress]);
         }
         for (k, v) in &build_args {
             cmd.arg("--build-arg").arg(format!("{k}={v}"));
         }
         cmd.arg(params.context_dir);
 
-        let build_status = cmd.status().map_err(|err| {
-            anyhow::anyhow!(
-                "could not start `docker build`: {err}. Is Docker installed and on your PATH?"
-            )
-        })?;
-        if !build_status.success() {
-            bail!(
+        if quiet || summary {
+            let output = cmd.output().map_err(|err| {
+                anyhow::anyhow!(
+                    "could not start `docker build`: {err}. Is Docker installed and on your PATH?"
+                )
+            })?;
+            if !output.status.success() {
+                let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
+                if !output.stderr.is_empty() {
+                    if !combined.is_empty() && !combined.ends_with('\n') {
+                        combined.push('\n');
+                    }
+                    combined.push_str(&String::from_utf8_lossy(&output.stderr));
+                }
+                let tail = tail_lines(&combined, 80);
+                writeln!(out, "{tail}")?;
+                bail!(
+                    "`docker build` failed with status {} (last 80 lines shown above).",
+                    output.status
+                );
+            }
+            if summary {
+                let lines = String::from_utf8_lossy(&output.stderr).lines().count()
+                    + String::from_utf8_lossy(&output.stdout).lines().count();
+                writeln!(
+                    out,
+                    "==> Docker build succeeded ({lines} log lines suppressed)"
+                )?;
+            }
+        } else {
+            let build_status = cmd.status().map_err(|err| {
+                anyhow::anyhow!(
+                    "could not start `docker build`: {err}. Is Docker installed and on your PATH?"
+                )
+            })?;
+            if !build_status.success() {
+                bail!(
                     "`docker build` failed with status {build_status}. Check the build output above, and confirm the Docker daemon (e.g. Docker Desktop) is running."
                 );
+            }
         }
 
         let (image_id, detected_platform, uncompressed_bytes) = inspect_built_image(&image_ref);
 
-        writeln!(out, "==> Exporting and compressing {image_ref}")?;
+        if !quiet {
+            writeln!(out, "==> Exporting and compressing {image_ref}")?;
+        }
         let mut save_child = Command::new("docker")
             .args(["save", &image_ref])
             .stdout(Stdio::piped())
@@ -776,5 +871,15 @@ mod tests {
             .unwrap()
             .ends_with("Dockerfile.dockerignore"));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn tail_lines_keeps_last_n_lines() {
+        let text = (1..=10)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(tail_lines(&text, 3), "line 8\nline 9\nline 10");
+        assert_eq!(tail_lines(&text, 80), text);
     }
 }

@@ -12,11 +12,13 @@ use anyhow::{bail, Context as _};
 
 const SKILL: &str = include_str!("../../../skills/dymini-panel/SKILL.md");
 const MARKER: &str = "dymini-panel-skill:";
+const LEGACY_MARKER: &str = "rudder-skill:";
 const NAME: &str = "dymini-panel";
+const LEGACY_NAME: &str = "rudder";
 
 pub const HELP: &str = "\
 Usage:
-  dymini-panel skills install [--agent claude|codex|cursor|agents|all]... [--project] [--dir DIR] [--force] [--dry-run]
+  dymini-panel skills install [--agent claude|codex|cursor|agents|all]... [--project] [--dir DIR] [--force] [--remove-legacy] [--dry-run]
   dymini-panel skills list    [--project]
   dymini-panel skills remove  [--agent ...]... [--project] [--force]
   dymini-panel skills print                                     print the skill text
@@ -24,15 +26,16 @@ Usage:
 Installs a skill that teaches AI coding agents what Dymini Panel is and how to use it (the dymini-panel CLI,
 the MCP server, and how to search the docs of your panel).
 
-  --agent      claude  ~/.claude/skills/dymini-panel/SKILL.md          (project: .claude/skills)
-               codex   ~/.codex/skills/dymini-panel/SKILL.md           (project: .agents/skills)
-               agents  ~/.agents/skills/dymini-panel/SKILL.md          (project: .agents/skills)
-               cursor  .cursor/rules/dymini-panel.mdc                  (project only)
-               Without --agent, every agent found on this machine is used.
-  --project    install into the current directory instead of your home directory
-  --dir DIR    install into DIR/dymini-panel/SKILL.md for any other agent that reads SKILL.md folders
-  --force      replace or remove a file that dymini-panel did not write
-  --dry-run    show what would change";
+  --agent          claude  ~/.claude/skills/dymini-panel/SKILL.md          (project: .claude/skills)
+                   codex   ~/.codex/skills/dymini-panel/SKILL.md           (project: .agents/skills)
+                   agents  ~/.agents/skills/dymini-panel/SKILL.md          (project: .agents/skills)
+                   cursor  .cursor/rules/dymini-panel.mdc                  (project only)
+                   Without --agent, every agent found on this machine is used.
+  --project        install into the current directory instead of your home directory
+  --dir DIR        install into DIR/dymini-panel/SKILL.md for any other agent that reads SKILL.md folders
+  --force          replace or remove a file that dymini-panel did not write
+  --remove-legacy  remove outdated pre-rebrand `rudder` skill files managed by older CLIs
+  --dry-run        show what would change";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Agent {
@@ -98,6 +101,7 @@ struct Options {
     project: bool,
     dir: Option<PathBuf>,
     force: bool,
+    remove_legacy: bool,
     dry_run: bool,
     /// `--agent all` was used: agents without a folder in this scope are skipped, not an error.
     all: bool,
@@ -109,6 +113,7 @@ fn parse(args: Vec<String>) -> anyhow::Result<Options> {
         project: false,
         dir: None,
         force: false,
+        remove_legacy: false,
         dry_run: false,
         all: false,
     };
@@ -129,6 +134,7 @@ fn parse(args: Vec<String>) -> anyhow::Result<Options> {
                 options.dir = Some(PathBuf::from(iter.next().context("--dir needs a value")?))
             }
             "--force" => options.force = true,
+            "--remove-legacy" => options.remove_legacy = true,
             "--dry-run" => options.dry_run = true,
             other => {
                 if let Some(value) = other.strip_prefix("--agent=") {
@@ -281,26 +287,108 @@ enum State {
     Foreign,
 }
 
-fn state_of(target: &Target) -> anyhow::Result<State> {
+fn legacy_path_for(agent: Agent, project: bool, env: &Env) -> Option<PathBuf> {
+    if project {
+        return Some(match agent {
+            Agent::Claude => env
+                .cwd
+                .join(".claude/skills")
+                .join(LEGACY_NAME)
+                .join("SKILL.md"),
+            Agent::Codex | Agent::Agents => env
+                .cwd
+                .join(".agents/skills")
+                .join(LEGACY_NAME)
+                .join("SKILL.md"),
+            Agent::Cursor => env.cwd.join(".cursor/rules/rudder.mdc"),
+        });
+    }
+    match agent {
+        Agent::Claude => Some(
+            env.home
+                .as_ref()?
+                .join(".claude/skills")
+                .join(LEGACY_NAME)
+                .join("SKILL.md"),
+        ),
+        Agent::Codex => {
+            let base = env
+                .codex_home
+                .clone()
+                .or_else(|| env.home.as_ref().map(|home| home.join(".codex")))?;
+            Some(base.join("skills").join(LEGACY_NAME).join("SKILL.md"))
+        }
+        Agent::Agents => Some(
+            env.home
+                .as_ref()?
+                .join(".agents/skills")
+                .join(LEGACY_NAME)
+                .join("SKILL.md"),
+        ),
+        Agent::Cursor => None,
+    }
+}
+
+fn extract_installed_version(text: &str) -> Option<String> {
+    for needle in ["(dymini-panel ", "(rudder "] {
+        if let Some(pos) = text.find(needle) {
+            let rest = &text[pos + needle.len()..];
+            if let Some(end) = rest.find(')') {
+                let ver = rest[..end].trim();
+                if !ver.is_empty()
+                    && ver
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+                {
+                    return Some(ver.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn legacy_files(project: bool, env: &Env) -> Vec<(PathBuf, Option<String>)> {
+    let mut found = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for agent in [Agent::Claude, Agent::Codex, Agent::Agents, Agent::Cursor] {
+        let Some(path) = legacy_path_for(agent, project, env) else {
+            continue;
+        };
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if text.contains(LEGACY_MARKER) {
+                found.push((path, extract_installed_version(&text)));
+            }
+        }
+    }
+    found
+}
+
+fn state_of(target: &Target) -> anyhow::Result<(State, Option<String>)> {
     let existing = match std::fs::read_to_string(&target.path) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(State::Missing),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((State::Missing, None))
+        }
         Err(error) => {
             return Err(error).with_context(|| format!("could not read {}", target.path.display()))
         }
     };
     if !existing.contains(MARKER) {
-        return Ok(State::Foreign);
+        return Ok((State::Foreign, None));
     }
+    let version = extract_installed_version(&existing);
     // Compare ignoring line-ending differences that an editor or git may have introduced.
     let normalize = |text: &str| text.replace("\r\n", "\n");
-    Ok(
-        if normalize(&existing) == normalize(&render(target.cursor_rule)) {
-            State::Current
-        } else {
-            State::Outdated
-        },
-    )
+    let state = if normalize(&existing) == normalize(&render(target.cursor_rule)) {
+        State::Current
+    } else {
+        State::Outdated
+    };
+    Ok((state, version))
 }
 
 pub fn run(args: Vec<String>, env: &Env, out: &mut (dyn Write + Send)) -> anyhow::Result<()> {
@@ -331,14 +419,15 @@ fn install(options: &Options, env: &Env, out: &mut (dyn Write + Send)) -> anyhow
     let list = targets(options, env)?;
     let mut changed = 0;
     for target in &list {
-        let state = state_of(target)?;
+        let (state, installed_ver) = state_of(target)?;
         let verb = match state {
             State::Current => {
                 writeln!(
                     out,
-                    "= {:<7} up to date   {}",
+                    "= {:<7} up to date   {} ({})",
                     target.label,
-                    target.path.display()
+                    target.path.display(),
+                    dymini_panel_core::VERSION
                 )?;
                 continue;
             }
@@ -352,7 +441,21 @@ fn install(options: &Options, env: &Env, out: &mut (dyn Write + Send)) -> anyhow
                 continue;
             }
             State::Missing => "installed",
-            State::Outdated | State::Foreign => "updated",
+            State::Outdated => {
+                if let Some(old) = &installed_ver {
+                    if old != dymini_panel_core::VERSION {
+                        writeln!(
+                            out,
+                            "! {:<7} version skew {} -> {}",
+                            target.label,
+                            old,
+                            dymini_panel_core::VERSION
+                        )?;
+                    }
+                }
+                "updated"
+            }
+            State::Foreign => "updated",
         };
         if !options.dry_run {
             if let Some(parent) = target.path.parent() {
@@ -371,6 +474,38 @@ fn install(options: &Options, env: &Env, out: &mut (dyn Write + Send)) -> anyhow
             target.path.display()
         )?;
     }
+    let legacy = legacy_files(options.project, env);
+    for (path, ver) in &legacy {
+        let ver_note = ver
+            .as_deref()
+            .map(|v| format!(" (rudder {v})"))
+            .unwrap_or_default();
+        if options.remove_legacy {
+            if !options.dry_run {
+                let _ = std::fs::remove_file(path);
+                if path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md") {
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::remove_dir(parent);
+                    }
+                }
+            }
+            let dry = if options.dry_run { " (dry run)" } else { "" };
+            writeln!(
+                out,
+                "- legacy  removed      {}{ver_note}{dry}",
+                path.display()
+            )?;
+            changed += 1;
+        } else {
+            writeln!(
+                out,
+                "! WARNING: outdated legacy skill found at {}{ver_note} (CLI is dymini-panel {}).\n\
+                   Re-run with --remove-legacy to delete it so agents stop using old `rudder` commands.",
+                path.display(),
+                dymini_panel_core::VERSION
+            )?;
+        }
+    }
     if changed > 0 && !options.dry_run {
         writeln!(
             out,
@@ -387,6 +522,7 @@ fn list(options: &Options, env: &Env, out: &mut (dyn Write + Send)) -> anyhow::R
         project: options.project,
         dir: options.dir.clone(),
         force: false,
+        remove_legacy: false,
         dry_run: false,
         all: true,
     };
@@ -394,17 +530,34 @@ fn list(options: &Options, env: &Env, out: &mut (dyn Write + Send)) -> anyhow::R
         options.agents = Agent::parse("all")?;
     }
     for target in targets(&options, env)? {
-        let state = match state_of(&target)? {
-            State::Missing => "not installed",
-            State::Current => "installed, up to date",
-            State::Outdated => "installed, outdated (run dymini-panel skills install)",
-            State::Foreign => "present, not written by dymini-panel",
+        let (state_kind, ver) = state_of(&target)?;
+        let state = match state_kind {
+            State::Missing => "not installed".to_owned(),
+            State::Current => format!("installed, up to date ({})", dymini_panel_core::VERSION),
+            State::Outdated => match ver {
+                Some(old) if old != dymini_panel_core::VERSION => format!(
+                    "installed, outdated ({old} -> {}; run dymini-panel skills install)",
+                    dymini_panel_core::VERSION
+                ),
+                _ => "installed, outdated (run dymini-panel skills install)".to_owned(),
+            },
+            State::Foreign => "present, not written by dymini-panel".to_owned(),
         };
         writeln!(
             out,
-            "{:<7} {state:<48} {}",
+            "{:<7} {state:<58} {}",
             target.label,
             target.path.display()
+        )?;
+    }
+    for (path, ver) in legacy_files(options.project, env) {
+        let ver_note = ver.as_deref().unwrap_or("unknown");
+        writeln!(
+            out,
+            "{:<7} {:<58} {}",
+            "legacy",
+            format!("outdated rudder skill ({ver_note}; run with --remove-legacy)"),
+            path.display()
         )?;
     }
     Ok(())
@@ -416,6 +569,7 @@ fn remove(options: &Options, env: &Env, out: &mut (dyn Write + Send)) -> anyhow:
         project: options.project,
         dir: options.dir.clone(),
         force: options.force,
+        remove_legacy: options.remove_legacy,
         dry_run: options.dry_run,
         all: true,
     };
@@ -423,7 +577,7 @@ fn remove(options: &Options, env: &Env, out: &mut (dyn Write + Send)) -> anyhow:
         options.agents = Agent::parse("all")?;
     }
     for target in targets(&options, env)? {
-        match state_of(&target)? {
+        match state_of(&target)?.0 {
             State::Missing => continue,
             State::Foreign if !options.force => {
                 writeln!(
@@ -621,6 +775,39 @@ mod tests {
         let dir = root.join("elsewhere");
         run_to_string(&["install", "--dir", dir.to_str().unwrap()], &env).unwrap();
         assert!(dir.join("dymini-panel/SKILL.md").is_file());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn detects_version_skew_and_warns_about_legacy_rudder_skill() {
+        let (env, root) = sandbox();
+        let legacy_file = env
+            .home
+            .as_ref()
+            .unwrap()
+            .join(".agents/skills/rudder/SKILL.md");
+        std::fs::create_dir_all(legacy_file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &legacy_file,
+            "<!-- rudder-skill: managed by `rudder skills install` (rudder 0.15.0). -->\nold\n",
+        )
+        .unwrap();
+
+        let listed = run_to_string(&["list"], &env).unwrap();
+        assert!(listed.contains("0.15.0"), "{listed}");
+        assert!(listed.contains("legacy"), "{listed}");
+
+        let installed = run_to_string(&["install", "--agent", "agents"], &env).unwrap();
+        assert!(
+            installed.contains("WARNING: outdated legacy skill"),
+            "{installed}"
+        );
+        assert!(legacy_file.exists());
+
+        let cleaned =
+            run_to_string(&["install", "--agent", "agents", "--remove-legacy"], &env).unwrap();
+        assert!(cleaned.contains("removed"), "{cleaned}");
+        assert!(!legacy_file.exists());
         let _ = std::fs::remove_dir_all(root);
     }
 }
