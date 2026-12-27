@@ -68,7 +68,7 @@ export function StackOverview({ serviceId }: { serviceId: string }) {
   const stack = useStack(serviceId);
   const components = useComposeComponents(serviceId);
   const action = useMutation({
-    mutationFn: (name: "up" | "rebuild" | "update" | "down" | "restart" | "pull") =>
+    mutationFn: (name: "up" | "apply-env" | "rebuild" | "update" | "down" | "restart" | "pull") =>
       api<Schemas["DeploymentView"]>(`/api/v1/services/${serviceId}/stack/${name}`, {
         method: "POST",
       }),
@@ -115,7 +115,10 @@ export function StackOverview({ serviceId }: { serviceId: string }) {
     },
     onError: (error) => toast.error(errorMessage(error, t("Could not delete the stack"))),
   });
-  const view = stack.data;
+  const view = stack.data as (StackView & {
+    env_dirty?: boolean;
+    unused_variables?: string[];
+  }) | undefined;
   if (stack.error) {
     return <Empty>{errorMessage(stack.error, t("Could not load the stack"))}</Empty>;
   }
@@ -127,6 +130,13 @@ export function StackOverview({ serviceId }: { serviceId: string }) {
   const builds = view.services.some((service) => service.build);
   const pulls = view.services.some((service) => service.image);
   const unread = view.source === "git" && !view.compose_yaml;
+  const targetService =
+    view.main_service ||
+    view.services.find((s) => s.routed)?.name ||
+    view.services[0]?.name ||
+    null;
+  const envDirty = Boolean(view.env_dirty);
+  const unusedVariables = view.unused_variables ?? [];
   return (
     <>
       {unread ? (
@@ -149,9 +159,42 @@ export function StackOverview({ serviceId }: { serviceId: string }) {
           )}
         </Alert>
       ) : null}
+      {envDirty ? (
+        <Alert
+          tone="warning"
+          title={t("Environment changed since last deploy")}
+          action={
+            <Button
+              size="sm"
+              icon="play"
+              disabled={busy}
+              onClick={() => action.mutate("apply-env")}
+            >
+              {t("Apply env")}
+            </Button>
+          }
+        >
+          {targetService
+            ? t(
+                "Click Apply env to write .env and recreate only {service} with the new values (databases stay running). Restart alone will not reload .env.",
+                { service: targetService },
+              )
+            : t(
+                "Click Apply env to write .env and recreate containers with the new values. Restart alone will not reload .env.",
+              )}
+        </Alert>
+      ) : null}
       {view.missing_variables.length > 0 ? (
         <Alert tone="warning">
           {t("Not set under Environment: {names}", { names: view.missing_variables.join(", ") })}
+        </Alert>
+      ) : null}
+      {unusedVariables.length > 0 ? (
+        <Alert tone="warning" title={t("Not referenced in compose_yaml")}>
+          {t(
+            "Saved, but not declared in Compose YAML — containers will not receive them until referenced as ${NAME}: {names}",
+            { names: unusedVariables.join(", ") },
+          )}
         </Alert>
       ) : null}
       {view.warnings.length > 0 ? (
@@ -214,10 +257,42 @@ export function StackOverview({ serviceId }: { serviceId: string }) {
             </Button>
           ) : null}
           <Button
+            variant={envDirty ? "primary" : "secondary"}
+            icon="sliders"
+            disabled={busy}
+            title={
+              targetService
+                ? t("Write .env and force-recreate only {service} without restarting databases", {
+                    service: targetService,
+                  })
+                : t("Write .env and force-recreate stack containers to load updated variables")
+            }
+            onClick={() => action.mutate("apply-env")}
+          >
+            {t("Apply env")}
+          </Button>
+          <Button
             variant="secondary"
             icon="refresh"
             disabled={busy}
-            onClick={() => action.mutate("restart")}
+            title={t(
+              "Restarts processes only (including databases) — does not reload .env changes. Use Apply env to apply updated variables.",
+            )}
+            onClick={() => {
+              if (envDirty) {
+                if (
+                  window.confirm(
+                    t(
+                      "Environment variables changed since the last deploy. Restart only restarts processes (including databases) without loading new env values. Continue with Restart anyway?",
+                    ),
+                  )
+                ) {
+                  action.mutate("restart");
+                }
+              } else {
+                action.mutate("restart");
+              }
+            }}
           >
             {t("Restart")}
           </Button>

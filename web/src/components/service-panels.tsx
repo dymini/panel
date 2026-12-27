@@ -1119,7 +1119,11 @@ export function EnvironmentPanel({
         body: JSON.stringify({ key, value, is_build_secret: buildSecret }),
       }),
     onSuccess: async () => {
-      toast.success(t("{key} saved", { key }));
+      toast.success(
+        isStack
+          ? t("{key} saved — click Apply env to recreate container with the new value", { key })
+          : t("{key} saved", { key }),
+      );
       setKey("");
       setValue("");
       await queryClient.invalidateQueries({ queryKey: ["env", serviceId] });
@@ -1138,14 +1142,28 @@ export function EnvironmentPanel({
   });
   const list = vars.data ?? [];
   const stack = useStack(serviceId, isStack);
-  const composeLoaded = Boolean(isStack && stack.data?.compose_yaml);
-  const referencedVars = new Set(stack.data?.variables ?? []);
+  const stackData = stack.data as (Schemas["StackView"] & {
+    unused_variables?: string[];
+    uses_dot_env_file?: boolean;
+    env_dirty?: boolean;
+  }) | undefined;
+  const targetService =
+    stackData?.main_service ||
+    stackData?.services.find((s) => s.routed)?.name ||
+    stackData?.services[0]?.name ||
+    null;
+  const canAttach = stackData?.source === "inline" && Boolean(targetService);
+  const composeLoaded = Boolean(isStack && stackData?.compose_yaml);
+  const usesDotEnvFile = Boolean(stackData?.uses_dot_env_file);
+  const envDirty = Boolean(isStack && stackData?.env_dirty);
+  const referencedVars = new Set(stackData?.variables ?? []);
   const isPanelManagedVar = (name: string) =>
     name.startsWith("DYMINI_PANEL_") || name.startsWith("RUDDER_");
   const isUnreferenced = (name: string, isBuildSecret: boolean) => {
     const trimmed = name.trim();
     return (
       composeLoaded &&
+      !usesDotEnvFile &&
       !isBuildSecret &&
       trimmed.length > 0 &&
       !isPanelManagedVar(trimmed) &&
@@ -1153,17 +1171,81 @@ export function EnvironmentPanel({
     );
   };
   const draftUnreferenced = isUnreferenced(key, buildSecret);
-  const unreferencedSaved = composeLoaded
-    ? list
+  const unreferencedSaved = composeLoaded && !usesDotEnvFile
+    ? stackData?.unused_variables ??
+      list
         .filter((item) => isUnreferenced(item.key, item.is_build_secret))
         .map((item) => item.key)
     : [];
-  const needed = stack.data?.variable_details.filter((variable) => !variable.set) ?? [];
+  const applyEnv = useMutation({
+    mutationFn: () =>
+      api<Schemas["DeploymentView"]>(`/api/v1/services/${serviceId}/stack/apply-env`, {
+        method: "POST",
+      }),
+    onSuccess: async () => {
+      toast.success(
+        targetService
+          ? t("Applying env: recreating {service} (databases untouched)", {
+              service: targetService,
+            })
+          : t("Applying env: recreating stack containers"),
+      );
+      await queryClient.invalidateQueries({ queryKey: ["stack", serviceId] });
+      await queryClient.invalidateQueries({ queryKey: ["deployments", serviceId] });
+    },
+    onError: (error) => toast.error(errorMessage(error, t("Could not apply environment variables"))),
+  });
+  const attachVar = useMutation({
+    mutationFn: (varKey: string) =>
+      api<Schemas["StackView"]>(`/api/v1/services/${serviceId}/stack/variables/attach`, {
+        method: "POST",
+        body: JSON.stringify({ key: varKey, service: targetService }),
+      }),
+    onSuccess: async (next, varKey) => {
+      queryClient.setQueryData(["stack", serviceId], next);
+      toast.success(
+        t("Added {key} to {service} in compose_yaml. Click Apply env to recreate.", {
+          key: varKey,
+          service: targetService ?? "main_service",
+        }),
+      );
+      await queryClient.invalidateQueries({ queryKey: ["stack", serviceId] });
+    },
+    onError: (error) =>
+      toast.error(errorMessage(error, t("Could not add the variable to compose_yaml"))),
+  });
+  const needed = stackData?.variable_details.filter((variable) => !variable.set) ?? [];
   const [checking, setChecking] = useState<EnvVar | null>(null);
+  const stackDeploying = stackData?.service.status === "deploying";
   return (
     <div className="grid gap-6">
-      {isStack && stack.data ? (
-        <StackVariables stack={stack.data} needed={needed} onPick={setKey} />
+      {isStack && stackData ? (
+        <StackVariables stack={stackData} needed={needed} onPick={setKey} />
+      ) : null}
+      {envDirty ? (
+        <Alert
+          tone="warning"
+          title={t("Environment changed since last deploy")}
+          action={
+            <Button
+              size="sm"
+              icon="play"
+              disabled={stackDeploying || applyEnv.isPending}
+              onClick={() => applyEnv.mutate()}
+            >
+              {t("Apply env")}
+            </Button>
+          }
+        >
+          {targetService
+            ? t(
+                "Click Apply env to write .env and recreate only {service} with the new values (databases stay running). Restart alone will not reload .env.",
+                { service: targetService },
+              )
+            : t(
+                "Click Apply env to write .env and recreate containers with the new values. Restart alone will not reload .env.",
+              )}
+        </Alert>
       ) : null}
       {unreferencedSaved.length > 0 ? (
         <Alert
@@ -1171,7 +1253,7 @@ export function EnvironmentPanel({
           title={t("Not referenced in compose_yaml")}
         >
           {t(
-            "These saved variables are not referenced as ${NAME} in compose_yaml, so containers will not receive them until you add them to the compose file: {names}",
+            "Saved, but not declared in Compose YAML — containers will not receive them until referenced as ${NAME}: {names}",
             { names: unreferencedSaved.join(", ") },
           )}
         </Alert>
@@ -1312,6 +1394,17 @@ export function EnvironmentPanel({
                   />
                 </Td>
                 <Td className="text-right whitespace-nowrap">
+                  {canAttach && isUnreferenced(item.key, item.is_build_secret) ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon="plus"
+                      disabled={stackDeploying || attachVar.isPending}
+                      onClick={() => attachVar.mutate(item.key)}
+                    >
+                      {t("Add to {service}", { service: targetService ?? "main_service" })}
+                    </Button>
+                  ) : null}
                   <Button
                     variant="ghost"
                     size="sm"
