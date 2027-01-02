@@ -13,6 +13,11 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 - **Scoped API keys and agents can no longer approve a wider CLI sign-in.** A key or agent that was limited to some tools could approve a CLI login and receive a key with full access. The new key now gets at most the approver's permissions and stops working when the agent's approval is revoked. **After updating, open API tokens and delete any CLI key you do not recognize**: keys issued this way before the update stay valid.
 - **Blocking a person in Access takes effect at once.** A blocked person's open sessions now end immediately. Before, a blocked Access administrator could keep managing people, and apps that check sessions through `introspect` still accepted them, for up to 12 hours.
 
+### Added
+
+- **Security updates and feature updates are now separate.** **System → Updates** offers security updates (such as 0.35.1) in their own box, apart from feature updates (such as 0.36.0). You can install fixes right away and move to new features when it suits you.
+- **Install only security updates automatically.** **Install automatically** now has three choices: **Off**, **Security updates only**, and **Security and features**. Panels that already installed updates automatically keep installing both. Agents and scripts can use `track: "security"` when applying an update and `auto_security_update` in the update settings.
+
 ### Fixed
 
 - **Security checks finish on every page.** A page with accented or other non-English text could stop a check and leave it "running" for 30 minutes. Checks now also read only the start of each page.
