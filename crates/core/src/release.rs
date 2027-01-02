@@ -466,7 +466,9 @@ mod tests {
 
     impl Signer {
         fn new() -> Self {
-            let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+            let pair =
+                minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+                    .unwrap();
             Self {
                 public: pair.pk.to_base64(),
                 secret: pair.sk,

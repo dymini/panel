@@ -161,7 +161,7 @@ When `main` holds only fixes since the last release, cut the security release fr
 
 A security release for an older version is published without becoming "latest": the installers, the `latest` image tags and the online docs stay on the newest version (`deploy/release/is-newest.sh`).
 
-To create the signing key once:
+To create the signing key once (an Ed25519 key, the only kind panels accept):
 
 ```sh
 minisign -G -W -p dymini-panel.pub -s dymini-panel.key   # -W: no password, for CI
