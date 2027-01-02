@@ -153,6 +153,8 @@ A successful response:
 }
 ```
 
+Blocking a person ends all their open sessions immediately, in the portal, in protected apps, and for `introspect`.
+
 Dymini Panel accepts the session only when it was issued for a domain of that same service and the person is still allowed. Map `rank` and `slug` onto the app's own roles.
 
 ## Panel API

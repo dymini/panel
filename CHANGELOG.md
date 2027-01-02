@@ -11,6 +11,7 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 ### Security
 
 - **Scoped API keys and agents can no longer approve a wider CLI sign-in.** A key or agent that was limited to some tools could approve a CLI login and receive a key with full access. The new key now gets at most the approver's permissions and stops working when the agent's approval is revoked. **After updating, open API tokens and delete any CLI key you do not recognize**: keys issued this way before the update stay valid.
+- **Blocking a person in Access takes effect at once.** A blocked person's open sessions now end immediately. Before, a blocked Access administrator could keep managing people, and apps that check sessions through `introspect` still accepted them, for up to 12 hours.
 
 ## [0.34.0] - 2026-12-27
 

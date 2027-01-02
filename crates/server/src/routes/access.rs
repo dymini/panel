@@ -927,6 +927,13 @@ async fn update_identity(
         }
         Err(error) => return Err(ApiError::database(error)),
     };
+    if status == "blocked" {
+        sqlx::query("DELETE FROM access_sessions WHERE identity_id = $1")
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .map_err(ApiError::database)?;
+    }
     let owner = if let Some(admin) = body.admin {
         set_admin(&state, id, admin, manager.panel_owner).await?
     } else {
@@ -1913,6 +1920,9 @@ async fn load_session(state: &AppState, token: &str) -> Result<LoadedSession, Ap
             "unauthorized",
             "session expired",
         ));
+    }
+    if row.status != "active" {
+        return Err(blocked());
     }
     Ok(LoadedSession {
         identity_id: row.identity_id,
