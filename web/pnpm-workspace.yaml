@@ -1,0 +1,8 @@
+# These settings are here because pnpm 11 and later ignore the "pnpm" field of
+# package.json. A lock file written without the override brings back a js-yaml
+# with a known vulnerability.
+onlyBuiltDependencies:
+  - esbuild
+
+overrides:
+  js-yaml@<4.3.3: ^4.3.3
