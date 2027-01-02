@@ -20,9 +20,10 @@ use std::time::Duration;
 
 use chrono::{DateTime, Timelike, Utc};
 use dymini_panel_core::{
-    in_maintenance_window, newer_releases, parse_version, verify_release, ByteStream, Error,
-    GithubRelease, NodeDriver, ReadyProbe, ReleaseManifest, ReplaceContainer, UpdateChannel,
-    CACHE_CONTAINER, RELEASE_MANIFEST, RELEASE_SIGNATURE, RELEASE_SUMS,
+    in_maintenance_window, is_security_update, newer_releases, notes_mention_security,
+    parse_version, verify_release, ByteStream, Error, GithubRelease, NodeDriver, ReadyProbe,
+    ReleaseManifest, ReplaceContainer, UpdateChannel, CACHE_CONTAINER, RELEASE_MANIFEST,
+    RELEASE_SIGNATURE, RELEASE_SUMS,
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -76,6 +77,45 @@ pub struct ReleaseInfo {
     pub notes: Option<String>,
     pub published_at: Option<String>,
     pub html_url: Option<String>,
+    /// `security` for a patch release of the installed version (only security and
+    /// bug fixes), `feature` for anything newer.
+    #[serde(default = "feature_kind")]
+    pub kind: String,
+    /// The notes have a Security section.
+    #[serde(default)]
+    pub security_fixes: bool,
+}
+
+fn feature_kind() -> String {
+    "feature".into()
+}
+
+/// Which update to install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateTrack {
+    /// The newest release, features included.
+    #[default]
+    Latest,
+    /// The newest patch release of the installed version: no new features.
+    Security,
+}
+
+/// A security update that installs without moving to a new feature release.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SecurityUpdate {
+    pub release: ReleaseInfo,
+    /// Every patch release up to `release`, oldest first, `release` included.
+    pub pending: Vec<ReleaseInfo>,
+    /// The signature and checksums of `release` were verified.
+    pub verified: bool,
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(ignore)]
+    pub manifest: Option<ReleaseManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(ignore)]
+    pub raw_manifest: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -91,6 +131,10 @@ pub struct UpdateCheck {
     pub pending: Vec<ReleaseInfo>,
     /// The latest release's signature and checksums were verified.
     pub verified: bool,
+    /// Newest patch release of the installed version, if any. The same release as
+    /// `latest` when nothing newer adds features.
+    #[serde(default)]
+    pub security: Option<SecurityUpdate>,
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(ignore)]
@@ -102,6 +146,10 @@ pub struct UpdateCheck {
 
 impl UpdateCheck {
     pub fn public(mut self) -> Self {
+        if let Some(security) = &mut self.security {
+            security.manifest = None;
+            security.raw_manifest = None;
+        }
         self.manifest = None;
         self.raw_manifest = None;
         self
@@ -174,6 +222,7 @@ pub async fn check(state: &AppState) -> Result<UpdateCheck, Error> {
             latest: None,
             pending: Vec::new(),
             verified: false,
+            security: None,
             error: Some(error.to_string()),
             manifest: None,
             raw_manifest: None,
@@ -207,7 +256,7 @@ async fn discover(
     }
     let client = http_client()?;
     let url = format!(
-        "{}/repos/{repo}/releases?per_page=50",
+        "{}/repos/{repo}/releases?per_page=100",
         config.update_api_url
     );
     let releases: Vec<GithubRelease> = serde_json::from_slice(&fetch(&client, &url).await?)
@@ -220,6 +269,7 @@ async fn discover(
         latest: None,
         pending: Vec::new(),
         verified: false,
+        security: None,
         error: None,
         manifest: None,
         raw_manifest: None,
@@ -237,20 +287,44 @@ async fn discover(
             .map(|body| body.chars().take(MAX_NOTES_CHARS).collect()),
         published_at: release.published_at.clone(),
         html_url: release.html_url.clone(),
+        kind: if is_security_update(&current, version) {
+            "security".into()
+        } else {
+            feature_kind()
+        },
+        security_fixes: release.body.as_deref().is_some_and(notes_mention_security),
     };
     check.latest = Some(info(release, version));
-    check.pending = newer
+    check.pending = newest_infos(
+        newer
+            .iter()
+            .map(|(release, version)| info(release, version)),
+    );
+    let patches: Vec<_> = newer
         .iter()
-        .rev()
-        .take(MAX_PENDING_RELEASES)
-        .rev()
-        .map(|(release, version)| info(release, version))
+        .filter(|(_, version)| is_security_update(&current, version))
         .collect();
+    let mut security = patches.last().map(|(release, version)| SecurityUpdate {
+        release: info(release, version),
+        pending: newest_infos(
+            patches
+                .iter()
+                .map(|(release, version)| info(release, version)),
+        ),
+        verified: false,
+        error: None,
+        manifest: None,
+        raw_manifest: None,
+    });
     let Some(key) = config.update_public_key.as_deref() else {
         check.error = Some(
             "this build has no release signing key (DYMINI_PANEL_UPDATE_PUBKEY), so releases cannot be verified or applied"
                 .into(),
         );
+        if let Some(security) = &mut security {
+            security.error.clone_from(&check.error);
+        }
+        check.security = security;
         return Ok(check);
     };
     match verify_assets(&client, release, key, version).await {
@@ -261,7 +335,32 @@ async fn discover(
         }
         Err(error) => check.error = Some(error.to_string()),
     }
+    if let (Some(security), Some((patch, patch_version))) = (&mut security, patches.last()) {
+        if patch_version == version {
+            security.verified = check.verified;
+            security.error.clone_from(&check.error);
+            security.manifest.clone_from(&check.manifest);
+            security.raw_manifest.clone_from(&check.raw_manifest);
+        } else {
+            match verify_assets(&client, patch, key, patch_version).await {
+                Ok((manifest, raw)) => {
+                    security.verified = true;
+                    security.manifest = Some(manifest);
+                    security.raw_manifest = Some(raw);
+                }
+                Err(error) => security.error = Some(error.to_string()),
+            }
+        }
+    }
+    check.security = security;
     Ok(check)
+}
+
+/// The newest entries of a list that is oldest first, in the same order.
+fn newest_infos(releases: impl DoubleEndedIterator<Item = ReleaseInfo>) -> Vec<ReleaseInfo> {
+    let mut kept: Vec<_> = releases.rev().take(MAX_PENDING_RELEASES).collect();
+    kept.reverse();
+    kept
 }
 
 async fn verify_assets(
@@ -326,8 +425,12 @@ pub enum ApplyError {
     Failed(#[from] Error),
 }
 
-/// Start a panel update to the latest verified release. Returns its history id.
-pub async fn apply_panel(state: &AppState, actor: Option<Uuid>) -> Result<Uuid, ApplyError> {
+/// Start a panel update to the newest verified release of `track`. Returns its history id.
+pub async fn apply_panel(
+    state: &AppState,
+    actor: Option<Uuid>,
+    track: UpdateTrack,
+) -> Result<Uuid, ApplyError> {
     let guard = state.updates.try_start()?;
     if let Some(reason) = apply_blocker(state).await {
         return Err(ApplyError::Conflict(reason));
@@ -336,16 +439,34 @@ pub async fn apply_panel(state: &AppState, actor: Option<Uuid>) -> Result<Uuid, 
         return Err(ApplyError::Conflict("an update is already running".into()));
     }
     let check = check(state).await?;
-    let (Some(latest), Some(manifest)) = (check.latest.clone(), check.manifest.clone()) else {
-        return Err(ApplyError::Conflict(match check.error {
-            Some(error) => format!("no verified release to apply: {error}"),
-            None => "the panel is already on the newest release".into(),
+    let (release, manifest, raw_manifest, error) = match track {
+        UpdateTrack::Latest => (
+            check.latest,
+            check.manifest,
+            check.raw_manifest,
+            check.error,
+        ),
+        UpdateTrack::Security => match check.security {
+            Some(s) => (Some(s.release), s.manifest, s.raw_manifest, s.error),
+            None => (
+                None,
+                None,
+                None,
+                check.error.filter(|_| check.latest.is_none()),
+            ),
+        },
+    };
+    let (Some(release), Some(manifest)) = (release, manifest) else {
+        return Err(ApplyError::Conflict(match (error, track) {
+            (Some(error), _) => format!("no verified release to apply: {error}"),
+            (None, UpdateTrack::Latest) => "the panel is already on the newest release".into(),
+            (None, UpdateTrack::Security) => {
+                "there is no security update for the installed version".into()
+            }
         }));
     };
-    let manifest_json = check
-        .raw_manifest
-        .clone()
-        .unwrap_or_else(|| serde_json::to_value(&manifest).unwrap_or_default());
+    let manifest_json =
+        raw_manifest.unwrap_or_else(|| serde_json::to_value(&manifest).unwrap_or_default());
     let mut tx = primary::reserve(&state.pool).await?;
     let id = sqlx::query_scalar!(
         r#"
@@ -354,7 +475,7 @@ pub async fn apply_panel(state: &AppState, actor: Option<Uuid>) -> Result<Uuid, 
         RETURNING id
         "#,
         dymini_panel_core::VERSION,
-        latest.version,
+        release.version,
         manifest_json,
         actor,
     )
@@ -795,7 +916,7 @@ async fn fetch_release_for_version(
         }
     }
     let list_url = format!(
-        "{}/repos/{repo}/releases?per_page=50",
+        "{}/repos/{repo}/releases?per_page=100",
         config.update_api_url
     );
     let releases: Vec<GithubRelease> = serde_json::from_slice(&fetch(client, &list_url).await?)
@@ -1360,7 +1481,18 @@ async fn auto_update_tick(state: &AppState) {
     else {
         return;
     };
-    if !settings.auto_update {
+    let auto_security =
+        match sqlx::query_scalar("SELECT auto_security_update FROM panel_settings WHERE id = TRUE")
+            .fetch_one(&state.pool)
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::warn!(%error, "read the automatic security update setting");
+                false
+            }
+        };
+    if !settings.auto_update && !auto_security {
         return;
     }
     let now = Utc::now();
@@ -1368,9 +1500,9 @@ async fn auto_update_tick(state: &AppState) {
     if !in_maintenance_window(settings.maintenance_window.as_deref(), minute).unwrap_or(false) {
         return;
     }
-    if check.verified && check.latest.is_some() {
-        match apply_panel(state, None).await {
-            Ok(id) => tracing::info!(%id, "automatic panel update started"),
+    if let Some(track) = automatic_track(&check, settings.auto_update) {
+        match apply_panel(state, None, track).await {
+            Ok(id) => tracing::info!(%id, ?track, "automatic panel update started"),
             Err(error) => tracing::warn!(%error, "automatic panel update did not start"),
         }
         return;
@@ -1378,6 +1510,19 @@ async fn auto_update_tick(state: &AppState) {
     if let Err(error) = update_components(state, None).await {
         tracing::warn!(%error, "automatic component update did not start");
     }
+}
+
+/// What an automatic update installs now. Security updates are always included;
+/// feature releases only when `features` is on.
+fn automatic_track(check: &UpdateCheck, features: bool) -> Option<UpdateTrack> {
+    if features && check.verified && check.latest.is_some() {
+        return Some(UpdateTrack::Latest);
+    }
+    check
+        .security
+        .as_ref()
+        .is_some_and(|security| security.verified)
+        .then_some(UpdateTrack::Security)
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -1428,6 +1573,48 @@ pub async fn history(pool: &PgPool, limit: i64) -> Result<Vec<UpdateHistoryEntry
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_updates_install_features_only_when_asked() {
+        let info = |version: &str| ReleaseInfo {
+            version: version.into(),
+            name: None,
+            notes: None,
+            published_at: None,
+            html_url: None,
+            kind: feature_kind(),
+            security_fixes: false,
+        };
+        let mut check = UpdateCheck {
+            checked_at: Utc::now(),
+            current: "0.35.0".into(),
+            channel: "stable".into(),
+            latest: Some(info("0.36.0")),
+            pending: Vec::new(),
+            verified: true,
+            security: None,
+            error: None,
+            manifest: None,
+            raw_manifest: None,
+        };
+        assert_eq!(automatic_track(&check, false), None);
+        assert_eq!(automatic_track(&check, true), Some(UpdateTrack::Latest));
+        check.security = Some(SecurityUpdate {
+            release: info("0.35.1"),
+            pending: Vec::new(),
+            verified: true,
+            error: None,
+            manifest: None,
+            raw_manifest: None,
+        });
+        assert_eq!(automatic_track(&check, false), Some(UpdateTrack::Security));
+        assert_eq!(automatic_track(&check, true), Some(UpdateTrack::Latest));
+        // A feature release that does not verify must not hold back the security update.
+        check.verified = false;
+        assert_eq!(automatic_track(&check, true), Some(UpdateTrack::Security));
+        check.security.as_mut().unwrap().verified = false;
+        assert_eq!(automatic_track(&check, true), None);
+    }
 
     #[test]
     fn repositories_must_be_owner_and_name() {

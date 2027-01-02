@@ -1149,3 +1149,86 @@ async fn bootstrap_prepares_backup_and_hands_off_the_old_peer_version(pool: PgPo
     assert_eq!(flag("--history"), id.to_string());
     assert!(Path::new(flag("--backup")).is_file());
 }
+
+/// Patch releases of the installed version are offered on their own, next to a
+/// newer feature release, and can be automated separately.
+#[sqlx::test(migrations = "./migrations")]
+async fn security_updates_are_separate_from_feature_updates(pool: PgPool) {
+    let current = dymini_panel_core::parse_version(dymini_panel_core::VERSION).unwrap();
+    let patch = |n: u64| format!("{}.{}.{}", current.major, current.minor, current.patch + n);
+    let feature = format!("{}.{}.0", current.major, current.minor + 1);
+    let feature_patch = format!("{}.{}.1", current.major, current.minor + 1);
+    let (github, fake) = start_github().await;
+    let signer = Signer::new();
+    let publish = |version: &str, signer: &Signer| {
+        fake.lock().unwrap().publish(
+            &github,
+            &format!("v{version}"),
+            false,
+            signed_assets(signer, version),
+        );
+    };
+    let panel = Panel::start(pool.clone(), &github, &signer.public, &[]).await;
+    let check = || async {
+        let reply = panel
+            .call("POST", "/api/v1/system/updates/check", None)
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        reply.body
+    };
+
+    // Only features: nothing to offer on the security track.
+    publish(&feature, &signer);
+    let found = check().await;
+    assert_eq!(found["latest"]["version"], feature);
+    assert_eq!(found["latest"]["kind"], "feature");
+    assert_eq!(found["security"], Value::Null);
+
+    publish(&patch(1), &signer);
+    publish(&patch(2), &signer);
+    publish(&feature_patch, &signer);
+    let found = check().await;
+    assert_eq!(found["latest"]["version"], feature_patch);
+    assert_eq!(found["latest"]["kind"], "feature");
+    assert_eq!(found["pending"].as_array().unwrap().len(), 4);
+    let security = &found["security"];
+    assert_eq!(security["release"]["version"], patch(2));
+    assert_eq!(security["release"]["kind"], "security");
+    assert_eq!(security["pending"].as_array().unwrap().len(), 2);
+    assert_eq!(security["verified"], true, "{security}");
+    assert!(security.get("manifest").is_none());
+
+    // Each track is verified on its own.
+    publish(&patch(3), &Signer::new());
+    let found = check().await;
+    assert_eq!(found["verified"], true);
+    assert_eq!(found["security"]["release"]["version"], patch(3));
+    assert_eq!(found["security"]["verified"], false);
+
+    // Leaving the new field out keeps the saved choice.
+    let settings = "/api/v1/system/updates/settings";
+    for (body, expected) in [
+        (json!({ "channel": "stable", "auto_update": false }), false),
+        (
+            json!({ "channel": "stable", "auto_update": false, "auto_security_update": true }),
+            true,
+        ),
+        (json!({ "channel": "stable", "auto_update": false }), true),
+    ] {
+        let saved = panel.call("PUT", settings, Some(body)).await;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+        assert_eq!(saved.body["auto_update"], false);
+        assert_eq!(saved.body["auto_security_update"], expected);
+    }
+
+    let apply = "/api/v1/system/updates/apply";
+    let started = panel
+        .call("POST", apply, Some(json!({ "track": "security" })))
+        .await;
+    assert_eq!(started.status, StatusCode::CONFLICT, "{}", started.body);
+    let unknown = panel
+        .call("POST", apply, Some(json!({ "track": "nightly" })))
+        .await;
+    assert!(unknown.status.is_client_error());
+    assert_ne!(unknown.status, StatusCode::CONFLICT);
+}
