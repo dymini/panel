@@ -74,6 +74,12 @@ webauthn-rs = { version = "=0.5.5", default-features = false, features = ["condi
 # Keep the panel's musl release binaries independent of system OpenSSL.
 openssl = { version = "0.10", features = ["vendored"] }
 
+# Never compiled: only keeps the OpenSSL that `openssl` vendors on 4.0. The zig
+# compiler of the release workflow cannot build the AVX-512 code of 4.1 for
+# x86_64, which no other CI job notices. Remove once a zigbuild of 4.1 works.
+[target.'cfg(any())'.dependencies]
+openssl-src = "~400.0.3"
+
 [dev-dependencies]
 http-body-util = "0.1.5"
 rcgen = { version = "0.14.10", default-features = false, features = ["pem", "aws_lc_rs"] }
