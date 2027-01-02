@@ -8,6 +8,12 @@ updates:
     groups:
       rust-minor-patch:
         update-types: ["minor", "patch"]
+    # The release build cannot compile OpenSSL 4.1 yet; see the note at
+    # openssl-src in crates/server/Cargo.toml. 4.0 fixes and security updates
+    # still get pull requests.
+    ignore:
+      - dependency-name: openssl-src
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
   - package-ecosystem: npm
     directory: /web
     schedule:

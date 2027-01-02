@@ -8,6 +8,10 @@ Sections: **Added** (new things), **Changed** (existing behavior), **Fixed**, **
 
 ## [Unreleased]
 
+### Changed
+
+- **Newer libraries in the panel and the dashboard build.** Nothing to change on your side.
+
 ## [0.35.0] - 2027-01-02
 
 ### Security
