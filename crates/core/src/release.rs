@@ -122,6 +122,23 @@ pub fn newer_releases<'a>(
     found
 }
 
+/// Whether `version` is a security update for `current`: a later patch of the same
+/// `major.minor`. Patch releases carry only security and bug fixes, and the version
+/// is part of the signed manifest, so a feature release cannot pass as one.
+pub fn is_security_update(current: &semver::Version, version: &semver::Version) -> bool {
+    version.major == current.major
+        && version.minor == current.minor
+        && version.patch > current.patch
+}
+
+/// Whether release notes have a **Security** section. Notes are not signed: use
+/// this to inform people, never to decide what installs.
+pub fn notes_mention_security(notes: &str) -> bool {
+    notes
+        .lines()
+        .any(|line| line.starts_with('#') && line.trim_matches(['#', ' ', '\r']) == "Security")
+}
+
 /// Parse `sha256sum` output: `<64 hex>  <name>` or `<64 hex> *<name>` per line.
 pub fn parse_sha256sums(text: &str) -> Result<BTreeMap<String, String>, Error> {
     let mut sums = BTreeMap::new();
@@ -380,6 +397,27 @@ mod tests {
     }
 
     #[test]
+    fn only_later_patches_of_the_same_line_are_security_updates() {
+        let current = parse_version("0.35.1").unwrap();
+        let security = |tag| is_security_update(&current, &parse_version(tag).unwrap());
+        assert!(security("0.35.2"));
+        assert!(security("0.35.10"));
+        for other in ["0.35.1", "0.35.0", "0.36.0", "0.36.2", "1.35.2"] {
+            assert!(!security(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn security_notes_are_found_by_heading() {
+        assert!(notes_mention_security(
+            "### Added\n- x\n\n### Security\r\n- y"
+        ));
+        assert!(!notes_mention_security(
+            "### Fixed\n- Security checks finish"
+        ));
+    }
+
+    #[test]
     fn sha256sums_parse_both_styles_and_reject_paths() {
         let hash = "a".repeat(64);
         let sums = parse_sha256sums(&format!(
@@ -428,7 +466,9 @@ mod tests {
 
     impl Signer {
         fn new() -> Self {
-            let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+            let pair =
+                minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+                    .unwrap();
             Self {
                 public: pair.pk.to_base64(),
                 secret: pair.sk,

@@ -151,7 +151,9 @@ use crate::routes::stats::{
     TopService, TrafficStats,
 };
 use crate::routes::system::{PanelBackupRequest, SystemInfo};
-use crate::routes::updates::{ComponentsStarted, UpdateOverview, UpdateSettings, UpdateStarted};
+use crate::routes::updates::{
+    ApplyUpdate, ComponentsStarted, UpdateOverview, UpdateSettings, UpdateStarted,
+};
 use crate::stacks::StackGit;
 use crate::tunnel::{
     CloudflaredRelease, NodeTunnelReplicas, TunnelConnection, TunnelReplica, TunnelStatus,
@@ -159,7 +161,9 @@ use crate::tunnel::{
 };
 use crate::tunnel_update::UpdateTunnel;
 use crate::update::primary::PrimaryUpdateStarted;
-use crate::update::{ComponentStatus, ReleaseInfo, UpdateCheck, UpdateHistoryEntry};
+use crate::update::{
+    ComponentStatus, ReleaseInfo, SecurityUpdate, UpdateCheck, UpdateHistoryEntry, UpdateTrack,
+};
 use dymini_panel_core::{
     CacheHostStats, CachePurgeResult, CacheRule, CacheStats, GuardLevel, GuardReason, HostPressure,
     RuleAction, RuleMatch, RuleMode,
@@ -519,6 +523,9 @@ use crate::routes::mfa::{
         StorageBackupVerification,
         UpdateOverview,
         UpdateSettings,
+        ApplyUpdate,
+        UpdateTrack,
+        SecurityUpdate,
         UpdateStarted,
         PrimaryUpdateStarted,
         ComponentsStarted,
@@ -694,7 +701,7 @@ pub(crate) const ROUTES: &[Route] = &[
         path: "/api/v1/system/updates/settings",
         method: HttpMethod::Put,
         tag: "system",
-        summary: "Set the update channel, auto-update, and maintenance window (admin, write)",
+        summary: "Set the update channel, automatic security and feature updates, and the maintenance window (admin, write)",
         request: Some("UpdateSettings"),
         response: Some("UpdateOverview"),
         status: 200,
@@ -703,8 +710,8 @@ pub(crate) const ROUTES: &[Route] = &[
         path: "/api/v1/system/updates/apply",
         method: HttpMethod::Post,
         tag: "system",
-        summary: "Back up, then update the panel to the latest verified release with rollback (admin, write)",
-        request: None,
+        summary: "Back up, then update the panel with rollback (admin, write). track=latest (default) installs the newest verified release; track=security installs the newest patch release of the installed version, without new features",
+        request: Some("ApplyUpdate"),
         response: Some("UpdateStarted"),
         status: 202,
     },

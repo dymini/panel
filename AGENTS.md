@@ -184,6 +184,11 @@ feature, not as paperwork.
   (`deploy/release/changelog.sh`) and **fails when it is empty**; CI fails a
   pull request that changes `crates/`, `web/src/`, `deploy/` or `templates/`
   without touching `CHANGELOG.md`.
+- Choose the version by what the release brings (`docs/updates.md`). A patch
+  release `x.y.Z` is a **security update**: only security and bug fixes, because
+  panels may install it on their own. New or removed features need `x.Y.0`.
+  Release security fixes as soon as they are ready. When `main` already has
+  unreleased features, cut the patch from a `release/x.y` branch.
 - Also record user-visible behavior in the matching guide under `docs/`.
 
 ## MCP parity (mandatory)

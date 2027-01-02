@@ -3945,7 +3945,7 @@ export interface paths {
         };
         /** List environment variables; secret values are masked */
         get: operations["get_v1_services__id__env"];
-        /** Set an environment variable */
+        /** Set an environment variable (single-key upsert) */
         put: operations["put_v1_services__id__env"];
         post?: never;
         delete?: never;
@@ -3985,7 +3985,8 @@ export interface paths {
         delete: operations["delete_v1_services__id__env__key_"];
         options?: never;
         head?: never;
-        patch?: never;
+        /** Set or update a single environment variable without overwriting other keys */
+        patch: operations["patch_v1_services__id__env__key_"];
         trace?: never;
     };
     "/api/v1/services/{id}/env/{key}/verify": {
@@ -4086,6 +4087,23 @@ export interface paths {
         put?: never;
         /** Deploy a specific Dymini Panel Image version from Cloudflare R2 */
         post: operations["post_v1_services__id__images__image_id__deploy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect a service with image, domains, containers, redacted env keys, and recent deployments */
+        get: operations["get_v1_services__id__inspect"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4336,6 +4354,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/services/{id}/stack/variables/attach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reference a saved environment variable in a stack service's environment section */
+        post: operations["post_v1_services__id__stack_variables_attach"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/services/{id}/stack/{action}": {
         parameters: {
             query?: never;
@@ -4345,7 +4380,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Run up, rebuild, update, down, restart, or pull in the background */
+        /** Run up, apply-env, rebuild, update, down, restart, or pull in the background */
         post: operations["post_v1_services__id__stack__action_"];
         delete?: never;
         options?: never;
@@ -4742,7 +4777,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Back up, then update the panel to the latest verified release with rollback (admin, write) */
+        /** Back up, then update the panel with rollback (admin, write). track=latest (default) installs the newest verified release; track=security installs the newest patch release of the installed version, without new features */
         post: operations["post_v1_system_updates_apply"];
         delete?: never;
         options?: never;
@@ -4809,7 +4844,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Set the update channel, auto-update, and maintenance window (admin, write) */
+        /** Set the update channel, automatic security and feature updates, and the maintenance window (admin, write) */
         put: operations["put_v1_system_updates_settings"];
         post?: never;
         delete?: never;
@@ -5262,6 +5297,18 @@ export interface components {
             target_spec: Record<string, never>;
             /** Format: double */
             threshold?: number | null;
+        };
+        ApplyUpdate: {
+            /**
+             * @description `latest` (default) installs the newest release; `security` installs the newest
+             *     patch release of the installed version, without new features.
+             */
+            track?: components["schemas"]["UpdateTrack"];
+        };
+        AttachStackVariable: {
+            key: string;
+            /** @description Optional target compose service name (defaults to `main_service`). */
+            service?: string | null;
         };
         AuditView: {
             action: string;
@@ -7279,6 +7326,40 @@ export interface components {
         IngestResult: {
             accepted: number;
         };
+        InspectContainerView: {
+            container: string;
+            image?: string | null;
+            name: string;
+            routed: boolean;
+            running?: boolean | null;
+        };
+        InspectDeploymentView: {
+            /** Format: date-time */
+            created_at: string;
+            error?: string | null;
+            /** Format: date-time */
+            finished_at?: string | null;
+            /** Format: uuid */
+            id: string;
+            image_ref?: string | null;
+            /** Format: date-time */
+            started_at?: string | null;
+            status: string;
+            trigger: string;
+        };
+        InspectDomainView: {
+            cache_enabled: boolean;
+            compose_service?: string | null;
+            health_url: string;
+            host: string;
+            /** Format: uuid */
+            id: string;
+            path_prefix: string;
+            routing_mode: string;
+            ssl_mode: string;
+            /** Format: int32 */
+            target_port: number;
+        };
         InstallLink: {
             install_url: string;
         };
@@ -7693,6 +7774,10 @@ export interface components {
             current_password: string;
             new_password: string;
         };
+        PatchEnvVar: {
+            is_build_secret?: boolean;
+            value: string;
+        };
         PauseBuilds: {
             paused: boolean;
         };
@@ -7953,9 +8038,16 @@ export interface components {
         };
         ReleaseInfo: {
             html_url?: string | null;
+            /**
+             * @description `security` for a patch release of the installed version (only security and
+             *     bug fixes), `feature` for anything newer.
+             */
+            kind?: string;
             name?: string | null;
             notes?: string | null;
             published_at?: string | null;
+            /** @description The notes have a Security section. */
+            security_fixes?: boolean;
             version: string;
         };
         ReplicatedServiceSummary: {
@@ -8303,6 +8395,15 @@ export interface components {
             started_at: string;
             status: string;
         };
+        /** @description A security update that installs without moving to a new feature release. */
+        SecurityUpdate: {
+            error?: string | null;
+            /** @description Every patch release up to `release`, oldest first, `release` included. */
+            pending: components["schemas"]["ReleaseInfo"][];
+            release: components["schemas"]["ReleaseInfo"];
+            /** @description The signature and checksums of `release` were verified. */
+            verified: boolean;
+        };
         ServerDisk: {
             /** Format: double */
             disk_percent?: number | null;
@@ -8445,6 +8546,41 @@ export interface components {
             image_r2_keep_days?: number | null;
             /** Format: uuid */
             service_id: string;
+        };
+        ServiceInspectView: {
+            containers: components["schemas"]["InspectContainerView"][];
+            /** Format: date-time */
+            created_at: string;
+            current_container_id?: string | null;
+            current_digest?: string | null;
+            current_image?: string | null;
+            current_image_tag?: string | null;
+            domains: components["schemas"]["InspectDomainView"][];
+            empty_env_keys: string[];
+            env_count: number;
+            env_keys: string[];
+            /** Format: uuid */
+            environment_id: string;
+            environment_name: string;
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            last_deployment?: components["schemas"]["InspectDeploymentView"] | null;
+            missing_compose_variables: string[];
+            name: string;
+            path: string;
+            /** Format: uuid */
+            project_id: string;
+            project_name: string;
+            recent_deployments: components["schemas"]["InspectDeploymentView"][];
+            /** Format: uuid */
+            server_id: string;
+            server_name: string;
+            server_status: string;
+            status: string;
+            /** Format: date-time */
+            updated_at: string;
+            warnings: string[];
         };
         ServiceNodeStatus: {
             container_name?: string | null;
@@ -8653,9 +8789,15 @@ export interface components {
             compose_yaml: string;
             /** @description A push to the Git branch deploys the stack. */
             deploy_on_push: boolean;
+            /** @description True when runtime env vars were updated after the last succeeded deployment. */
+            env_dirty: boolean;
+            /** Format: date-time */
+            env_updated_at?: string | null;
             /** @description The file Dymini Panel runs: project name, labels, and proxy network applied. */
             generated_yaml: string;
             git?: components["schemas"]["StackGit"] | null;
+            /** Format: date-time */
+            last_deployed_at?: string | null;
             main_service?: string | null;
             /** @description Referenced variables with no value under Environment and no fallback in the file. */
             missing_variables: string[];
@@ -8668,6 +8810,13 @@ export interface components {
             services: components["schemas"]["StackServiceView"][];
             source: string;
             template?: string | null;
+            /**
+             * @description Saved runtime variables that are not referenced as `${NAME}` in `compose_yaml`
+             *     (empty when the compose file loads `.env` via `env_file`).
+             */
+            unused_variables: string[];
+            /** @description True when any service in `compose_yaml` loads `.env` via `env_file`. */
+            uses_dot_env_file: boolean;
             /** @description Every variable the file reads, and whether it is set or has a fallback. */
             variable_details: components["schemas"]["StackVariableView"][];
             /** @description `${NAME}` references in the compose file. */
@@ -9092,6 +9241,7 @@ export interface components {
              *     `latest` included: what an update installs, with each release's notes.
              */
             pending?: components["schemas"]["ReleaseInfo"][];
+            security?: components["schemas"]["SecurityUpdate"] | null;
             /** @description The latest release's signature and checksums were verified. */
             verified: boolean;
         };
@@ -9186,6 +9336,12 @@ export interface components {
         UpdateOverview: {
             /** @description Why "Update now" is unavailable, if it is. */
             apply_blocker?: string | null;
+            /**
+             * @description Verified security updates (patch releases of the installed version) install
+             *     automatically. Always the case while `auto_update` is on.
+             */
+            auto_security_update: boolean;
+            /** @description Every verified release installs automatically, new features included. */
             auto_update: boolean;
             /** @description `stable` or `prerelease`. */
             channel: string;
@@ -9250,6 +9406,9 @@ export interface components {
             cluster_replicated: boolean;
         };
         UpdateSettings: {
+            /** @description Install verified security updates automatically. Omit to keep the saved value. */
+            auto_security_update?: boolean | null;
+            /** @description Install every verified release automatically, new features included. */
             auto_update: boolean;
             /** @description `stable` or `prerelease`. */
             channel: string;
@@ -9286,6 +9445,11 @@ export interface components {
             /** Format: uuid */
             history_id: string;
         };
+        /**
+         * @description Which update to install.
+         * @enum {string}
+         */
+        UpdateTrack: "latest" | "security";
         UpdateTunnel: {
             version?: string | null;
         };
@@ -15443,7 +15607,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Set an environment variable */
+            /** @description Set an environment variable (single-key upsert) */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -15486,6 +15650,28 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Delete an environment variable */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    patch_v1_services__id__env__key_: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PatchEnvVar"];
+            };
+        };
+        responses: {
+            /** @description Set or update a single environment variable without overwriting other keys */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -15664,6 +15850,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeploymentView"];
+                };
+            };
+        };
+    };
+    get_v1_services__id__inspect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Inspect a service with image, domains, containers, redacted env keys, and recent deployments */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceInspectView"];
                 };
             };
         };
@@ -16094,6 +16300,30 @@ export interface operations {
             };
         };
     };
+    post_v1_services__id__stack_variables_attach: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AttachStackVariable"];
+            };
+        };
+        responses: {
+            /** @description Reference a saved environment variable in a stack service's environment section */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StackView"];
+                };
+            };
+        };
+    };
     post_v1_services__id__stack__action_: {
         parameters: {
             query?: never;
@@ -16103,7 +16333,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Run up, rebuild, update, down, restart, or pull in the background */
+            /** @description Run up, apply-env, rebuild, update, down, restart, or pull in the background */
             202: {
                 headers: {
                     [name: string]: unknown;
@@ -16697,9 +16927,13 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ApplyUpdate"];
+            };
+        };
         responses: {
-            /** @description Back up, then update the panel to the latest verified release with rollback (admin, write) */
+            /** @description Back up, then update the panel with rollback (admin, write). track=latest (default) installs the newest verified release; track=security installs the newest patch release of the installed version, without new features */
             202: {
                 headers: {
                     [name: string]: unknown;
@@ -16783,7 +17017,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Set the update channel, auto-update, and maintenance window (admin, write) */
+            /** @description Set the update channel, automatic security and feature updates, and the maintenance window (admin, write) */
             200: {
                 headers: {
                     [name: string]: unknown;

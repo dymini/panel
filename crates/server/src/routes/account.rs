@@ -1236,6 +1236,13 @@ async fn cli_auth_approve(
     if row.scopes.iter().any(|s| s == "write") {
         auth.require_write()?;
     }
+    // A scoped key or agent hands over at most its own permissions.
+    let permissions = crate::mcp::permissions::key_permissions(&auth, &row.scopes, None, None)?;
+    let agent_scopes = permissions.as_ref().map(|p| p.scopes.clone());
+    let allowed_tools = permissions.as_ref().map(|p| p.allowed_tools.clone());
+    let creator = auth.mcp.as_ref();
+    let client = creator.and_then(|a| a.client_id.clone());
+    let grant = creator.and_then(|a| a.grant_id);
 
     let token_name = body
         .name
@@ -1249,8 +1256,9 @@ async fn cli_auth_approve(
 
     let token_id: Uuid = sqlx::query_scalar(
         r#"
-        INSERT INTO api_tokens (user_id, name, token_hash, scopes, auth_method)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO api_tokens (user_id, name, token_hash, scopes, auth_method,
+                                mcp_scopes, mcp_allowed_tools, created_by_mcp_grant, created_by_mcp_client)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         RETURNING id
         "#,
     )
@@ -1259,6 +1267,10 @@ async fn cli_auth_approve(
     .bind(&token_hash)
     .bind(&row.scopes)
     .bind(&row.method)
+    .bind(&agent_scopes)
+    .bind(&allowed_tools)
+    .bind(grant)
+    .bind(&client)
     .fetch_one(&state.pool)
     .await
     .map_err(ApiError::database)?;
@@ -1295,7 +1307,7 @@ async fn cli_auth_approve(
         "cli.auth.approve",
         "api_token",
         Some(&token_id.to_string()),
-        json!({ "method": row.method, "client_name": token_name }),
+        json!({ "method": row.method, "client_name": token_name, "created_by_mcp_client": client, "created_by_mcp_grant": grant }),
         None,
     )
     .await;

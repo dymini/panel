@@ -13,7 +13,9 @@ use crate::audit;
 use crate::auth::AuthUser;
 use crate::error::ApiError;
 use crate::state::AppState;
-use crate::update::{self, ApplyError, ComponentStatus, UpdateCheck, UpdateHistoryEntry};
+use crate::update::{
+    self, ApplyError, ComponentStatus, UpdateCheck, UpdateHistoryEntry, UpdateTrack,
+};
 
 use super::catalog::{bad, conflict, core_error};
 
@@ -22,7 +24,11 @@ pub struct UpdateOverview {
     pub current_version: String,
     /// `stable` or `prerelease`.
     pub channel: String,
+    /// Every verified release installs automatically, new features included.
     pub auto_update: bool,
+    /// Verified security updates (patch releases of the installed version) install
+    /// automatically. Always the case while `auto_update` is on.
+    pub auto_security_update: bool,
     /// `HH:MM-HH:MM` in UTC; automatic updates wait for it. Empty means any time.
     pub maintenance_window: Option<String>,
     pub repository: String,
@@ -41,8 +47,20 @@ pub struct UpdateOverview {
 pub struct UpdateSettings {
     /// `stable` or `prerelease`.
     pub channel: String,
+    /// Install every verified release automatically, new features included.
     pub auto_update: bool,
+    /// Install verified security updates automatically. Omit to keep the saved value.
+    #[serde(default)]
+    pub auto_security_update: Option<bool>,
     pub maintenance_window: Option<String>,
+}
+
+#[derive(Default, Deserialize, ToSchema)]
+pub struct ApplyUpdate {
+    /// `latest` (default) installs the newest release; `security` installs the newest
+    /// patch release of the installed version, without new features.
+    #[serde(default)]
+    pub track: UpdateTrack,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -90,6 +108,11 @@ async fn overview(
     .fetch_one(&state.pool)
     .await
     .map_err(ApiError::database)?;
+    let auto_security_update =
+        sqlx::query_scalar("SELECT auto_security_update FROM panel_settings WHERE id = TRUE")
+            .fetch_one(&state.pool)
+            .await
+            .map_err(ApiError::database)?;
     let last_check = update::last_public_check(&state.pool)
         .await
         .map_err(ApiError::database)?;
@@ -101,6 +124,7 @@ async fn overview(
         current_version: dymini_panel_core::VERSION.into(),
         channel: settings.update_channel,
         auto_update: settings.auto_update,
+        auto_security_update,
         maintenance_window: settings.maintenance_window,
         repository: settings.github_repo,
         signing_key: state.config.update_public_key.is_some(),
@@ -140,17 +164,20 @@ async fn settings(
         dymini_panel_core::parse_maintenance_window(window)
             .map_err(|error| bad("invalid_window", error.to_string()))?;
     }
-    sqlx::query!(
+    let auto_security_update: bool = sqlx::query_scalar(
         r#"
         UPDATE panel_settings
-        SET update_channel = $1, auto_update = $2, maintenance_window = $3, updated_at = now()
+        SET update_channel = $1, auto_update = $2, maintenance_window = $3,
+            auto_security_update = COALESCE($4, auto_security_update), updated_at = now()
         WHERE id = TRUE
+        RETURNING auto_security_update
         "#,
-        channel.as_str(),
-        body.auto_update,
-        window,
     )
-    .execute(&state.pool)
+    .bind(channel.as_str())
+    .bind(body.auto_update)
+    .bind(&window)
+    .bind(body.auto_security_update)
+    .fetch_one(&state.pool)
     .await
     .map_err(ApiError::database)?;
     audit::record(
@@ -159,7 +186,7 @@ async fn settings(
         "panel.update_settings",
         "panel",
         None,
-        json!({ "channel": channel.as_str(), "auto_update": body.auto_update, "maintenance_window": window }),
+        json!({ "channel": channel.as_str(), "auto_update": body.auto_update, "auto_security_update": auto_security_update, "maintenance_window": window }),
         None,
     )
     .await;
@@ -169,10 +196,12 @@ async fn settings(
 async fn apply(
     State(state): State<AppState>,
     auth: AuthUser,
+    body: Option<Json<ApplyUpdate>>,
 ) -> Result<(StatusCode, Json<UpdateStarted>), ApiError> {
     auth.require_admin()?;
     auth.require_write()?;
-    let id = update::apply_panel(&state, Some(auth.id))
+    let track = body.map(|Json(body)| body.track).unwrap_or_default();
+    let id = update::apply_panel(&state, Some(auth.id), track)
         .await
         .map_err(apply_error)?;
     audit::record(
@@ -181,7 +210,7 @@ async fn apply(
         "panel.update",
         "update",
         Some(&id.to_string()),
-        json!({ "from_version": dymini_panel_core::VERSION }),
+        json!({ "from_version": dymini_panel_core::VERSION, "track": track }),
         None,
     )
     .await;

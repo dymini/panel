@@ -608,6 +608,127 @@ async fn portal_lists_all_authorized_services_and_domains(pool: PgPool) {
     );
 }
 
+/// A blocked administrator loses an open session at once: no admin routes, no
+/// unblocking themselves, and apps that introspect the session refuse it.
+#[sqlx::test(migrations = "./migrations")]
+async fn blocking_a_person_ends_their_open_sessions(pool: PgPool) {
+    let url = std::env::var("DATABASE_URL").unwrap();
+    let app = dymini_panel_server::router(AppState::new(
+        pool.clone(),
+        config(&url, "http://127.0.0.1:9/siteverify"),
+    ));
+    let setup = call(
+        &app,
+        "POST",
+        "/api/v1/setup",
+        None,
+        None,
+        Some(json!({
+            "setup_token": "test-setup-token",
+            "email": "owner@example.com",
+            "password": "correct-horse-battery"
+        })),
+    )
+    .await;
+    let panel_cookie = setup.cookie.unwrap();
+    let csrf = setup.body["csrf_token"].as_str().unwrap();
+    let created = call(
+        &app,
+        "POST",
+        "/api/v1/access/identities",
+        Some(&panel_cookie),
+        Some(csrf),
+        Some(json!({ "email": "ada@example.com", "admin": true })),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let id = created.body["id"].as_str().unwrap().to_owned();
+    let path = format!("/api/v1/access/identities/{id}");
+    let person: uuid::Uuid = id.parse().unwrap();
+    let service: uuid::Uuid = sqlx::query_scalar(
+        "WITH p AS (INSERT INTO projects(name) VALUES('p') RETURNING id),
+              e AS (INSERT INTO environments(project_id,name) SELECT id,'prod' FROM p RETURNING id),
+              s AS (INSERT INTO servers(name,kind) VALUES('s','local') RETURNING id),
+              v AS (INSERT INTO services(environment_id,server_id,name,kind,spec) SELECT e.id,s.id,'app','application','{}' FROM e,s RETURNING id),
+              d AS (INSERT INTO domains(service_id,host,target_port,ssl_mode) SELECT id,'app.example.com',80,'none' FROM v),
+              a AS (INSERT INTO access_policies(service_id,enabled) SELECT id,TRUE FROM v),
+              r AS (INSERT INTO access_rules(service_id,kind,email) SELECT id,'email','ada@example.com' FROM v),
+              t AS (INSERT INTO access_service_tokens(service_id,token_hash,token_enc) SELECT id,encode(digest('rdr_acc_test','sha256'),'hex'),'x' FROM v)
+         SELECT id FROM v",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!service.is_nil());
+    let open_sessions = || async {
+        sqlx::query(
+            "INSERT INTO access_sessions(identity_id,token_hash,csrf_token,host,expires_at)
+             VALUES($1,encode(digest('portal','sha256'),'hex'),'c','',now()+interval '1 hour'),
+                   ($1,encode(digest('app','sha256'),'hex'),'c','app.example.com',now()+interval '1 hour')",
+        )
+        .bind(person)
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    let introspect = || async {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/access/introspect")
+            .header("authorization", "Bearer rdr_acc_test")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "session": "app" }).to_string()))
+            .unwrap();
+        app.clone().oneshot(request).await.unwrap().status()
+    };
+    let portal = Some("dymini_panel_access=portal");
+    let list = "/api/v1/access/identities";
+    open_sessions().await;
+    assert_eq!(introspect().await, StatusCode::OK);
+    assert_eq!(
+        call(&app, "GET", list, portal, None, None).await.status,
+        StatusCode::OK
+    );
+
+    // Blocked while the session row is still there.
+    sqlx::query("UPDATE access_identities SET status='blocked' WHERE id=$1")
+        .bind(person)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(introspect().await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        call(&app, "GET", list, portal, None, None).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let active = json!({ "email": "ada@example.com", "status": "active" });
+    let own = call(
+        &app,
+        "PATCH",
+        &path,
+        portal,
+        Some("c"),
+        Some(active.clone()),
+    )
+    .await;
+    assert_eq!(own.status, StatusCode::FORBIDDEN, "{}", own.body);
+
+    // Blocking through the API drops the sessions, so unblocking does not revive them.
+    for status in ["blocked", "active"] {
+        let saved = call(
+            &app,
+            "PATCH",
+            &path,
+            Some(&panel_cookie),
+            Some(csrf),
+            Some(json!({ "email": "ada@example.com", "status": status })),
+        )
+        .await;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    }
+    assert_eq!(introspect().await, StatusCode::UNAUTHORIZED);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn shared_cloudflare_portal_warns_without_opening_admin_routes(pool: PgPool) {
     let siteverify = turnstile().await;

@@ -7,7 +7,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "0.34.0"
+    "version": "0.35.0"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -8265,11 +8265,20 @@
         "tags": [
           "system"
         ],
-        "summary": "Back up, then update the panel to the latest verified release with rollback (admin, write)",
+        "summary": "Back up, then update the panel with rollback (admin, write). track=latest (default) installs the newest verified release; track=security installs the newest patch release of the installed version, without new features",
         "operationId": "post_v1_system_updates_apply",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyUpdate"
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
-            "description": "Back up, then update the panel to the latest verified release with rollback (admin, write)",
+            "description": "Back up, then update the panel with rollback (admin, write). track=latest (default) installs the newest verified release; track=security installs the newest patch release of the installed version, without new features",
             "content": {
               "application/json": {
                 "schema": {
@@ -8349,7 +8358,7 @@
         "tags": [
           "system"
         ],
-        "summary": "Set the update channel, auto-update, and maintenance window (admin, write)",
+        "summary": "Set the update channel, automatic security and feature updates, and the maintenance window (admin, write)",
         "operationId": "put_v1_system_updates_settings",
         "requestBody": {
           "content": {
@@ -8362,7 +8371,7 @@
         },
         "responses": {
           "200": {
-            "description": "Set the update channel, auto-update, and maintenance window (admin, write)",
+            "description": "Set the update channel, automatic security and feature updates, and the maintenance window (admin, write)",
             "content": {
               "application/json": {
                 "schema": {
@@ -9398,6 +9407,15 @@
               "null"
             ],
             "format": "double"
+          }
+        }
+      },
+      "ApplyUpdate": {
+        "type": "object",
+        "properties": {
+          "track": {
+            "$ref": "#/components/schemas/UpdateTrack",
+            "description": "`latest` (default) installs the newest release; `security` installs the newest\npatch release of the installed version, without new features."
           }
         }
       },
@@ -18620,6 +18638,10 @@
               "null"
             ]
           },
+          "kind": {
+            "type": "string",
+            "description": "`security` for a patch release of the installed version (only security and\nbug fixes), `feature` for anything newer."
+          },
           "name": {
             "type": [
               "string",
@@ -18637,6 +18659,10 @@
               "string",
               "null"
             ]
+          },
+          "security_fixes": {
+            "type": "boolean",
+            "description": "The notes have a Security section."
           },
           "version": {
             "type": "string"
@@ -19713,6 +19739,37 @@
           },
           "status": {
             "type": "string"
+          }
+        }
+      },
+      "SecurityUpdate": {
+        "type": "object",
+        "description": "A security update that installs without moving to a new feature release.",
+        "required": [
+          "release",
+          "pending",
+          "verified"
+        ],
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pending": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReleaseInfo"
+            },
+            "description": "Every patch release up to `release`, oldest first, `release` included."
+          },
+          "release": {
+            "$ref": "#/components/schemas/ReleaseInfo"
+          },
+          "verified": {
+            "type": "boolean",
+            "description": "The signature and checksums of `release` were verified."
           }
         }
       },
@@ -22709,6 +22766,17 @@
             },
             "description": "Every release between the installed version and `latest`, oldest first,\n`latest` included: what an update installs, with each release's notes."
           },
+          "security": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SecurityUpdate",
+                "description": "Newest patch release of the installed version, if any. The same release as\n`latest` when nothing newer adds features."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "verified": {
             "type": "boolean",
             "description": "The latest release's signature and checksums were verified."
@@ -23017,6 +23085,7 @@
           "current_version",
           "channel",
           "auto_update",
+          "auto_security_update",
           "repository",
           "signing_key",
           "components",
@@ -23030,8 +23099,13 @@
             ],
             "description": "Why \"Update now\" is unavailable, if it is."
           },
+          "auto_security_update": {
+            "type": "boolean",
+            "description": "Verified security updates (patch releases of the installed version) install\nautomatically. Always the case while `auto_update` is on."
+          },
           "auto_update": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Every verified release installs automatically, new features included."
           },
           "channel": {
             "type": "string",
@@ -23282,8 +23356,16 @@
           "auto_update"
         ],
         "properties": {
+          "auto_security_update": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Install verified security updates automatically. Omit to keep the saved value."
+          },
           "auto_update": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Install every verified release automatically, new features included."
           },
           "channel": {
             "type": "string",
@@ -23429,6 +23511,14 @@
             "format": "uuid"
           }
         }
+      },
+      "UpdateTrack": {
+        "type": "string",
+        "description": "Which update to install.",
+        "enum": [
+          "latest",
+          "security"
+        ]
       },
       "UpdateTunnel": {
         "type": "object",

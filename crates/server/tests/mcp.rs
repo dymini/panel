@@ -1018,3 +1018,95 @@ async fn rpc(app: &axum::Router, bearer: &str, body: Value) -> Reply {
     )
     .await
 }
+
+/// Approving a CLI sign-in hands over the approver's own permissions, not more.
+#[sqlx::test(migrations = "./migrations")]
+async fn cli_approval_by_a_scoped_key_stays_within_its_permissions(pool: PgPool) {
+    let app = app(pool);
+    let (cookie, csrf) = owner(&app).await;
+    let json_type = Some("application/json");
+    let body = |value: Value| Some(value.to_string().into_bytes());
+    let key = call(
+        &app,
+        "POST",
+        "/api/v1/tokens",
+        Some(&cookie),
+        Some(&csrf),
+        None,
+        json_type,
+        body(json!({
+            "name": "narrow",
+            "scopes": ["read", "write"],
+            "allowed_tools": ["post_v1_cli_auth_approve", "get_v1_projects"]
+        })),
+    )
+    .await;
+    assert_eq!(key.status, StatusCode::CREATED, "{}", key.body);
+    let narrow = key.body["token"].as_str().unwrap().to_owned();
+
+    // (approver is the scoped key, creating a project is allowed)
+    for (scoped, expected) in [(true, StatusCode::FORBIDDEN), (false, StatusCode::CREATED)] {
+        let start = call(
+            &app,
+            "POST",
+            "/api/v1/cli/auth/start",
+            None,
+            None,
+            None,
+            json_type,
+            body(json!({ "method": "device_code" })),
+        )
+        .await;
+        let approved = call(
+            &app,
+            "POST",
+            "/api/v1/cli/auth/approve",
+            (!scoped).then_some(cookie.as_str()),
+            (!scoped).then_some(csrf.as_str()),
+            scoped.then_some(narrow.as_str()),
+            json_type,
+            body(json!({ "request_id": start.body["request_id"] })),
+        )
+        .await;
+        assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+        let poll = call(
+            &app,
+            "POST",
+            "/api/v1/cli/auth/poll",
+            None,
+            None,
+            None,
+            json_type,
+            body(json!({
+                "request_id": start.body["request_id"],
+                "poll_secret": start.body["poll_secret"]
+            })),
+        )
+        .await;
+        let issued = poll.body["token"].as_str().unwrap();
+        let read = call(
+            &app,
+            "GET",
+            "/api/v1/projects",
+            None,
+            None,
+            Some(issued),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+        let created = call(
+            &app,
+            "POST",
+            "/api/v1/projects",
+            None,
+            None,
+            Some(issued),
+            json_type,
+            body(json!({ "name": "from-cli" })),
+        )
+        .await;
+        assert_eq!(created.status, expected, "{}", created.body);
+    }
+}

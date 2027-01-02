@@ -1061,7 +1061,22 @@ export const vi: Record<string, string> = {
   "Could not save update settings": "Không thể lưu cài đặt cập nhật",
   Channel: "Kênh",
   "Maintenance window (UTC)": "Khung giờ bảo trì (UTC)",
-  "Install verified releases automatically": "Tự động cài các bản phát hành đã xác minh",
+  "Install automatically": "Tự động cài đặt",
+  "Only releases with a valid signature are installed, inside the maintenance window, after a backup.":
+    "Chỉ cài bản phát hành có chữ ký hợp lệ, trong khung giờ bảo trì và sau khi đã sao lưu.",
+  "Security updates only": "Chỉ cập nhật bảo mật",
+  "Security and features": "Bảo mật và tính năng",
+  "security update available": "có bản cập nhật bảo mật",
+  "feature update available": "có bản cập nhật tính năng",
+  "Security update {version}": "Cập nhật bảo mật {version}",
+  "Feature update {version}": "Cập nhật tính năng {version}",
+  "Install security update": "Cài bản cập nhật bảo mật",
+  "Security and bug fixes for the version you run. No new features, so it is safe to install right away.":
+    "Bản vá bảo mật và sửa lỗi cho phiên bản bạn đang dùng. Không có tính năng mới nên bạn có thể cài ngay.",
+  "New features and changes, together with every fix released so far. Install it when it suits you.":
+    "Tính năng mới và thay đổi, kèm mọi bản sửa lỗi đã phát hành. Cài khi nào thuận tiện cho bạn.",
+  "New features and changes. It also has security fixes that are not available as a separate security update for your version, so install it soon.":
+    "Tính năng mới và thay đổi. Bản này còn có bản vá bảo mật chưa phát hành riêng cho phiên bản của bạn, nên hãy cài sớm.",
   "Bot token": "Token bot",
   "Chat ID": "ID cuộc trò chuyện",
   "Webhook URL": "URL webhook",
