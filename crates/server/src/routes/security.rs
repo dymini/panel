@@ -635,6 +635,8 @@ impl TransposeOk for Option<String> {
     }
 }
 
+const PROBE_SAMPLE_BYTES: usize = 8192;
+
 async fn run_scan(state: &AppState, id: Uuid) -> Result<(), ApiError> {
     let hosts = sqlx::query!(
         r#"
@@ -710,9 +712,8 @@ async fn check_host(
             .and_then(|value| value.to_str().ok())
             .unwrap_or("")
             .to_owned();
-        let body = response.text().await.unwrap_or_default();
-        let body = &body[..body.len().min(8192)];
-        if let Some(finding) = classify_probe(probe, status, &content_type, body) {
+        let body = probe_sample(response).await;
+        if let Some(finding) = classify_probe(probe, status, &content_type, &body) {
             insert_finding(
                 state,
                 scan,
@@ -725,6 +726,21 @@ async fn check_host(
             .await;
         }
     }
+}
+
+/// The start of a response. A page of any size or encoding is safe to probe.
+async fn probe_sample(mut response: reqwest::Response) -> String {
+    let mut sample = Vec::new();
+    while sample.len() < PROBE_SAMPLE_BYTES {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let room = PROBE_SAMPLE_BYTES - sample.len();
+                sample.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            }
+            _ => break,
+        }
+    }
+    String::from_utf8_lossy(&sample).into_owned()
 }
 
 async fn check_ip(client: &reqwest::Client, state: &AppState, scan: Uuid, host: &str, ip: &str) {

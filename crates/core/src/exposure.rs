@@ -151,7 +151,7 @@ pub fn classify_probe(
     if !matches!(status, 200 | 206) {
         return None;
     }
-    let sample = &body[..body.len().min(8192)];
+    let sample = &body[..body.floor_char_boundary(8192)];
     if looks_like_secret(sample) {
         return Some(Exposure {
             severity: "critical",
@@ -221,6 +221,13 @@ pub fn host_is_ip(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_multibyte_character_on_the_sample_edge_is_not_split() {
+        let body = format!("a{}", "é".repeat(5000));
+        let found = classify_probe(&PROBES[0], 200, "text/plain", &body);
+        assert_eq!(found.unwrap().severity, "high");
+    }
 
     #[test]
     fn html_fallback_is_not_an_exposed_env_file() {
