@@ -4,7 +4,7 @@
 #   dist/agents/dymini-panel-agent-<triple>[.sha256]    agent binaries served at /downloads
 #
 # docker buildx build -f deploy/docker/panel.Dockerfile --platform linux/amd64,linux/arm64 .
-FROM alpine:3.22
+FROM alpine:3.25
 
 RUN apk add --no-cache \
         ca-certificates tzdata \
