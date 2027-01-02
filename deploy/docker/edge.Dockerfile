@@ -1,5 +1,5 @@
 # Dymini Edge from the static, release-built Linux binaries.
-FROM alpine:3.22
+FROM alpine:3.25
 
 RUN apk add --no-cache ca-certificates
 ARG TARGETARCH
