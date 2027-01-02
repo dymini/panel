@@ -37,7 +37,9 @@ When either is supplied, omitted permission fields mean no permissions. Without
 either, the key inherits the grant's permissions, limited by the requested
 `read`/`write` API-key scopes. Requests exceeding the grant are rejected with
 `permission_escalation`, never silently expanded. Scoped keys cannot bypass MCP
-permissions by calling the HTTP API directly or by creating another key.
+permissions by calling the HTTP API directly, by creating another key, or by
+approving a CLI sign-in: a CLI key approved by an agent or scoped key has at
+most that approver's permissions.
 
 ## Permission templates
 
