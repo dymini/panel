@@ -395,6 +395,12 @@ export const UPDATE_CHANNELS: PickOption[] = [
   { label: msg("Include pre-releases"), value: "prerelease" },
 ];
 
+export const AUTO_UPDATES: PickOption[] = [
+  { label: msg("Off"), value: "off" },
+  { label: msg("Security updates only"), value: "security" },
+  { label: msg("Security and features"), value: "all" },
+];
+
 export const SEVERITIES: PickOption[] = [
   { label: msg("info"), value: "info" },
   { label: msg("warning"), value: "warning" },

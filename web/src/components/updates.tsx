@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { api } from "../api";
 import { errorMessage, formatTime } from "../format";
 import { useT } from "../i18n";
-import { MAINTENANCE_WINDOWS, UPDATE_CHANNELS } from "../presets";
+import { AUTO_UPDATES, MAINTENANCE_WINDOWS, UPDATE_CHANNELS } from "../presets";
 import type { Schemas } from "../types";
 import { ReleaseNotes } from "./release-notes";
 import { AnsiText } from "./AnsiText";
@@ -21,6 +21,8 @@ import {
 } from "./ui";
 
 type Overview = Schemas["UpdateOverview"];
+type Release = Schemas["ReleaseInfo"];
+type Track = Schemas["UpdateTrack"];
 
 /** Polls /api/health until the panel answers with a version other than `from`. */
 function useRestartWatch(from: string | null, onBack: (version: string) => void) {
@@ -90,8 +92,11 @@ export function UpdatesCard() {
     onError: (error) => toast.error(errorMessage(error, t("Could not check for updates"))),
   });
   const apply = useMutation({
-    mutationFn: () =>
-      api<Schemas["UpdateStarted"]>("/api/v1/system/updates/apply", { method: "POST" }),
+    mutationFn: (track: Track) =>
+      api<Schemas["UpdateStarted"]>("/api/v1/system/updates/apply", {
+        method: "POST",
+        body: JSON.stringify({ track }),
+      }),
     onSuccess: () => {
       toast.success(t("Update started: backing up, then the panel restarts"));
       setRestartingFrom(overview.data?.current_version ?? null);
@@ -135,6 +140,10 @@ export function UpdatesCard() {
     );
   }
   const latest = data.last_check?.latest;
+  const security = data.last_check?.security;
+  // A newer release that adds features; without one the security update is the newest release.
+  const feature = latest && latest.version !== security?.release.version ? latest : null;
+  const pending = data.last_check?.pending ?? [];
   const primaries = data.components.filter((node) => node.kind !== "remote");
   const hosts = data.components.filter((node) => node.is_self || node.kind === "remote");
   const busy =
@@ -143,7 +152,19 @@ export function UpdatesCard() {
     apply.isPending ||
     Boolean(restartingFrom) ||
     data.history.some((entry) => entry.status === "running");
-  const canApply = !busy && !data.apply_blocker && latest && data.last_check?.verified;
+  const canApply = !busy && !data.apply_blocker;
+  const confirmApply = (track: Track, version: string) => {
+    if (
+      window.confirm(
+        t(
+          "Update the panel to {version}? A backup is taken first, and the panel is unavailable for about a minute.",
+          { version },
+        ),
+      )
+    ) {
+      apply.mutate(track);
+    }
+  };
   const outdated = data.components.filter(
     (component) => component.agent_outdated || component.cache_outdated,
   );
@@ -175,51 +196,59 @@ export function UpdatesCard() {
           </dd>
           <dt className="text-muted">{t("Last checked")}</dt>
           <dd>{data.last_check ? formatTime(data.last_check.checked_at) : t("never")}</dd>
-          <dt className="text-muted">{t("Latest release")}</dt>
+          <dt className="text-muted">{t("Status")}</dt>
           <dd className="flex flex-wrap items-center gap-2">
-            {latest ? (
-              <>
-                <span className="font-medium">{latest.version}</span>
-                <Badge
-                  value={data.last_check?.verified ? "signature verified" : "not verified"}
-                  tone={data.last_check?.verified ? "ok" : "failed"}
-                />
-              </>
-            ) : data.last_check ? (
-              data.last_check.error ? (
-                t("unknown")
-              ) : (
-                t("you are on the newest release")
-              )
-            ) : (
-              t("not checked yet")
-            )}
+            {security ? <Badge value="security update available" tone="warning" /> : null}
+            {feature ? <Badge value="feature update available" tone="neutral" /> : null}
+            {latest
+              ? null
+              : data.last_check
+                ? data.last_check.error
+                  ? t("unknown")
+                  : t("you are on the newest release")
+                : t("not checked yet")}
           </dd>
         </dl>
         {data.last_check?.error ? (
           <p className="mt-3 text-sm text-danger">{data.last_check.error}</p>
         ) : null}
-        {latest ? <PendingReleases data={data} /> : null}
+        {security ? (
+          <UpdateOffer
+            title={t("Security update {version}", { version: security.release.version })}
+            description={t(
+              "Security and bug fixes for the version you run. No new features, so it is safe to install right away.",
+            )}
+            releases={security.pending}
+            verified={security.verified}
+            error={security.error}
+            action={t("Install security update")}
+            disabled={!canApply}
+            onApply={() => confirmApply("security", security.release.version)}
+          />
+        ) : null}
+        {feature ? (
+          <UpdateOffer
+            title={t("Feature update {version}", { version: feature.version })}
+            description={
+              !security && pending.some((release) => release.security_fixes)
+                ? t(
+                    "New features and changes. It also has security fixes that are not available as a separate security update for your version, so install it soon.",
+                  )
+                : t(
+                    "New features and changes, together with every fix released so far. Install it when it suits you.",
+                  )
+            }
+            releases={pending.length ? pending : [feature]}
+            verified={Boolean(data.last_check?.verified)}
+            action={t("Update to {version}", { version: feature.version })}
+            quiet={Boolean(security)}
+            disabled={!canApply}
+            onApply={() => confirmApply("latest", feature.version)}
+          />
+        ) : null}
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <Button quiet onClick={() => check.mutate()} disabled={check.isPending}>
             {check.isPending ? t("Checking…") : t("Check now")}
-          </Button>
-          <Button
-            onClick={() => {
-              if (
-                window.confirm(
-                  t(
-                    "Update the panel to {version}? A backup is taken first, and the panel is unavailable for about a minute.",
-                    { version: latest?.version ?? "" },
-                  ),
-                )
-              ) {
-                apply.mutate();
-              }
-            }}
-            disabled={!canApply}
-          >
-            {latest ? t("Update to {version}", { version: latest.version }) : t("Update now")}
           </Button>
           {data.apply_blocker ? (
             <span className="text-sm text-muted">{data.apply_blocker}</span>
@@ -414,30 +443,55 @@ export function UpdatesCard() {
   );
 }
 
-/** What pressing Update installs: the notes of every release between here and the newest. */
-function PendingReleases({ data }: { data: Overview }) {
+/** One update the panel can install, with the notes of every release it brings in. */
+function UpdateOffer({
+  title,
+  description,
+  releases,
+  verified,
+  error,
+  action,
+  quiet,
+  disabled,
+  onApply,
+}: {
+  title: string;
+  description: string;
+  /** Oldest first, as the API returns them; shown newest first. */
+  releases: Release[];
+  verified: boolean;
+  error?: string | null;
+  action: string;
+  quiet?: boolean;
+  disabled: boolean;
+  onApply: () => void;
+}) {
   const t = useT();
-  const latest = data.last_check?.latest;
-  // `pending` is oldest first; show the newest on top.
-  const releases = [...(data.last_check?.pending ?? [])].reverse();
-  if (!latest) {
-    return null;
-  }
-  if (releases.length === 0) {
-    releases.push(latest);
-  }
   return (
-    <section
-      className="mt-4 rounded-md border border-line"
-      aria-label={t("What this update installs")}
-    >
-      <h3 className="border-b border-line px-4 py-2.5 text-sm font-semibold text-ink">
+    <section className="mt-4 rounded-md border border-line" aria-label={title}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-4 py-3">
+        <div className="min-w-0 flex-1 basis-64">
+          <h3 className="flex flex-wrap items-center gap-2 text-sm font-semibold text-ink">
+            {title}
+            <Badge
+              value={verified ? "signature verified" : "not verified"}
+              tone={verified ? "ok" : "failed"}
+            />
+          </h3>
+          <p className="mt-1 text-sm text-muted">{description}</p>
+          {error ? <p className="mt-1 text-sm text-danger">{error}</p> : null}
+        </div>
+        <Button quiet={quiet} onClick={onApply} disabled={disabled || !verified}>
+          {action}
+        </Button>
+      </div>
+      <p className="px-4 pt-3 text-xs font-medium text-muted">
         {releases.length > 1
           ? t("What this update installs ({count} releases)", { count: releases.length })
           : t("What this update installs")}
-      </h3>
+      </p>
       <div className="max-h-96 divide-y divide-line overflow-y-auto">
-        {releases.map((release) => (
+        {[...releases].reverse().map((release) => (
           <article key={release.version} className="px-4 py-3">
             <header className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <span className="font-semibold text-ink">{release.version}</span>
@@ -474,7 +528,9 @@ function PendingReleases({ data }: { data: Overview }) {
 function UpdateSettingsForm({ data, onSaved }: { data: Overview; onSaved: () => void }) {
   const t = useT();
   const [channel, setChannel] = useState(data.channel);
-  const [autoUpdate, setAutoUpdate] = useState(data.auto_update);
+  const [automatic, setAutomatic] = useState(
+    data.auto_update ? "all" : data.auto_security_update ? "security" : "off",
+  );
   const [maintenance, setMaintenance] = useState(data.maintenance_window ?? "");
   const save = useMutation({
     mutationFn: () =>
@@ -482,7 +538,8 @@ function UpdateSettingsForm({ data, onSaved }: { data: Overview; onSaved: () => 
         method: "PUT",
         body: JSON.stringify({
           channel,
-          auto_update: autoUpdate,
+          auto_update: automatic === "all",
+          auto_security_update: automatic !== "off",
           maintenance_window: maintenance.trim() || null,
         }),
       }),
@@ -524,15 +581,18 @@ function UpdateSettingsForm({ data, onSaved }: { data: Overview; onSaved: () => 
           onChange={(event) => setMaintenance(event.target.value)}
         />
       </Field>
-      <div className="flex flex-wrap items-center gap-3 md:col-span-2">
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={autoUpdate}
-            onChange={(event) => setAutoUpdate(event.target.checked)}
-          />
-          {t("Install verified releases automatically")}
-        </label>
+      <div className="md:col-span-2">
+        <PickField
+          label={t("Install automatically")}
+          hint={t(
+            "Only releases with a valid signature are installed, inside the maintenance window, after a backup.",
+          )}
+          options={AUTO_UPDATES}
+          value={automatic}
+          onPick={setAutomatic}
+        />
+      </div>
+      <div className="md:col-span-2">
         <Button type="submit" quiet disabled={save.isPending}>
           {t("Save")}
         </Button>
