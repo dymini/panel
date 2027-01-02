@@ -24,6 +24,8 @@ env:
 jobs:
   preflight:
     runs-on: ubuntu-latest
+    outputs:
+      newest: ${{ steps.newest.outputs.newest }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,6 +38,18 @@ jobs:
           if ! sh deploy/release/changelog.sh "${GITHUB_REF_NAME#v}" >/dev/null; then
             echo "::error::add a [${GITHUB_REF_NAME#v}] section to CHANGELOG.md (rename [Unreleased]) before tagging"
             exit 1
+          fi
+          # Panels offer patch releases as security updates and may install them on their own.
+          sh deploy/release/check-kind.sh "${GITHUB_REF_NAME#v}"
+
+      - name: Is this the newest release
+        id: newest
+        run: |
+          git ls-remote --tags --refs origin 'v*' | sed 's|.*refs/tags/||' > "$RUNNER_TEMP/tags"
+          if sh deploy/release/is-newest.sh "$GITHUB_REF_NAME" < "$RUNNER_TEMP/tags"; then
+            echo "newest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "newest=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Signing configuration is present
@@ -127,7 +141,7 @@ jobs:
           path: out/${{ matrix.arch }}
 
   images:
-    needs: binaries
+    needs: [preflight, binaries]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -164,13 +178,15 @@ jobs:
 
       - name: Image names
         id: names
+        env:
+          NEWEST: ${{ needs.preflight.outputs.newest }}
         run: |
           owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
           version="${GITHUB_REF_NAME#v}"
           echo "panel=ghcr.io/$owner/panel" >> "$GITHUB_OUTPUT"
           echo "cache=ghcr.io/$owner/panel-cache" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          case "$version" in *-*) echo "latest=false" >> "$GITHUB_OUTPUT" ;; *) echo "latest=true" >> "$GITHUB_OUTPUT" ;; esac
+          echo "latest=$NEWEST" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -263,7 +279,7 @@ jobs:
           path: out-cli/${{ matrix.asset }}
 
   release:
-    needs: [binaries, cli-binaries, images]
+    needs: [preflight, binaries, cli-binaries, images]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -333,8 +349,9 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEWEST: ${{ needs.preflight.outputs.newest }}
         run: |
-          flags=""
+          flags="--latest=$NEWEST"
           case "$GITHUB_REF_NAME" in *-*) flags="--prerelease" ;; esac
           sh deploy/release/changelog.sh "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/notes.md"
           gh release create "$GITHUB_REF_NAME" dist/* --title "Dymini Panel $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" $flags
@@ -343,7 +360,8 @@ jobs:
   # release so a failed release never shows docs for a version nobody can install. Authenticates with the
   # GitHub OIDC token of this run; developers.dymini.com accepts it only for dymini/panel and this tag.
   docs:
-    needs: release
+    needs: [preflight, release]
+    if: needs.preflight.outputs.newest == 'true' || contains(github.ref_name, '-')
     runs-on: ubuntu-latest
     permissions:
       contents: read
